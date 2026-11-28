@@ -13,7 +13,7 @@ import { modelEntry, validateGeneration } from '../src/models.js';
 import { credentialId } from '../src/config.js';
 import { result } from '../src/workflow.js';
 import { assertPrivateFile } from './private-permissions.js';
-import { fixtureTransport } from './fixture-transport.js';
+import { fixtureTransport, readMultipartUpload } from './fixture-transport.js';
 
 const exec = promisify(execFile);
 const cli = resolve('scripts/aihub.mjs');
@@ -223,23 +223,27 @@ test('CLI upload validates one source, transfers the local bytes, and never repe
   let base = '';
   let mode: 'ok' | 'disconnect' | '502' = 'ok';
   let requests = 0;
-  const posts: Array<{ path: string | undefined; authorization: string | undefined; body: Record<string, unknown> }> = [];
-  const server = createServer((req, res) => {
+  const posts: Array<{ path: string | undefined; authorization: string | undefined; body: Record<string, unknown>; file?: Buffer; filename?: string }> = [];
+  const server = createServer(async (req, res) => {
     requests++;
     if (req.method === 'GET' && req.url === '/files/uploaded.bin') {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
       res.end(bytes);
       return;
     }
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      posts.push({ path: req.url, authorization: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown> });
-      if (mode === 'disconnect') { res.destroy(); return; }
-      if (mode === '502') { res.writeHead(502).end('{"error":{"message":"gateway failed after upload"}}'); return; }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ id: 'uploaded-file', filename: 'reference.bin', url: `${base}/files/uploaded.bin`, size: bytes.length, created: 1 }));
-    });
+    const post = { path: req.url, authorization: req.headers.authorization };
+    if (req.headers['content-type']?.startsWith('multipart/form-data;')) {
+      const upload = await readMultipartUpload(req);
+      posts.push({ ...post, body: Object.fromEntries(upload.form), file: upload.bytes, filename: upload.filename });
+    } else {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      posts.push({ ...post, body: JSON.parse(raw) });
+    }
+    if (mode === 'disconnect') { res.destroy(); return; }
+    if (mode === '502') { res.writeHead(502).end('{"error":{"message":"gateway failed after upload"}}'); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ id: 'uploaded-file', filename: 'reference.bin', url: `${base}/files/uploaded.bin`, size: bytes.length, created: 1 }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -268,13 +272,26 @@ test('CLI upload validates one source, transfers the local bytes, and never repe
       assert.equal(outcome.json.url, `${base}/files/uploaded.bin`);
       assert.equal(outcome.json.size, bytes.length);
       assert.equal(posts.length, 1);
-      assert.equal(posts[0]!.path, '/e/v1/files/upload/base64');
+      assert.equal(posts[0]!.path, '/e/v1/files/upload/stream');
       assert.equal(posts[0]!.authorization, `Bearer ${key}`);
+      assert.equal(posts[0]!.filename, 'reference.bin');
       assert.equal(posts[0]!.body.file_name, 'reference.bin');
-      assert.deepEqual(Buffer.from(String(posts[0]!.body.file_data), 'base64'), bytes);
+      assert.deepEqual(posts[0]!.file, bytes);
       const file = await fetch(outcome.json.url, { signal: AbortSignal.timeout(2_000) });
       assert(file.ok);
       assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+    });
+    await t.test('explicit URL and base64 inputs still return a file receipt', async () => {
+      for (const [source, path] of [
+        [{ url: `${base}/source.bin` }, '/e/v1/files/upload/url'],
+        [{ base64: bytes.toString('base64') }, '/e/v1/files/upload/base64'],
+      ] as const) {
+        await writeFile(input, JSON.stringify({ ...source, file_name: 'reference.bin' }));
+        const outcome = await command();
+        assert.equal(outcome.json.status, 'ok');
+        assert.equal(posts.at(-1)!.path, path);
+        assert.equal(posts.at(-1)!.body.file_name, 'reference.bin');
+      }
     });
     for (const failure of ['disconnect', '502'] as const) {
       await t.test(`upload ${failure} returns submission_unknown after only one POST`, async () => {

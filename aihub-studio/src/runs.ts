@@ -7,7 +7,7 @@ import { selectionPlan, type Candidate, type SelectionPlan } from './selection.j
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
 import { generate, resume, understand, nativeMusic, failureInfo, TaskPersistenceError } from './workflow.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
-import { runTranscription } from './audioRun.js';
+import { recoverAudioUpload, runTranscription } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
 import { generationModelAvailable } from './models.js';
 import { verifyReviewRecovery } from './reviewRecovery.js';
@@ -116,6 +116,27 @@ export async function startRun(cfg: LoadedConfig, request: Record<string, unknow
     plan, plan_hash: hash(plan), cursor: 0, status: 'ready', attempts: [], approvals: [] };
   await saveRun(cfg, record, run);
   return continueRun(cfg, record, waitSeconds);
+}
+
+export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, receipt: Record<string, unknown>) {
+  const record = resolve(recordInput);
+  assertOutsideInstallation(record);
+  return withJobLock(record, async () => {
+    const run = await readRun(cfg, record);
+    const attempt = run.attempts.find(row => row.index === run.cursor);
+    const candidate = run.plan.candidates[run.cursor];
+    const inputs = run.plan.request.inputs?.audios;
+    const transcriptionRecord = join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json');
+    if (cfg.skill !== 'aihub-audio' || run.confirmation || !candidate?.transcription || !candidate.params ||
+      !inputs || attempt?.state !== 'active' || attempt.audio_record !== transcriptionRecord) {
+      throw new Error('This run does not have an active Paraformer transcription to recover.');
+    }
+    const fragment = await recoverAudioUpload(cfg, transcriptionRecord, run.id, {
+      model: candidate.model, params: candidate.params, inputs, service_url: run.service_url, credential_id: run.credential_id,
+    }, receipt);
+    return { schema_version: 1, status: 'upload_recovery_ready', run_record: record, transcription_record: transcriptionRecord,
+      fragment_index: fragment, next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record, '--wait-seconds', '30'] } };
+  });
 }
 
 export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSeconds: number, confirmation?: string): Promise<Record<string, unknown>> {

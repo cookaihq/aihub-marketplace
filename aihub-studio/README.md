@@ -1,4 +1,10 @@
-# AIhub Studio Plugin 6.6.1
+## AIhub Studio Plugin 6.6.3
+
+通用本地素材、Paraformer 分片和 AIhub 结果检查使用 multipart 文件流。每次上传最多等待 120 秒，单个文件仍使用 20 MiB 客户端上限。
+
+可对 Agent 说“用原任务记录和已取得的上传回执恢复这个录音的转写，继续处理剩余片段。”Agent 会回读文件并比对 SHA-256，核验回执后接续同一个 run。上传回执仍需可访问，恢复细则见[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)。
+
+Windows 原生 Codex 0.172.0 已通过整包安装、五个 Skill 发现与 `doctor`、合成文件上传和旧转写回执恢复。按本批用户决定跳过 WorkBuddy 实测，macOS 待验。
 
 ## 6.6.2 配置保存
 

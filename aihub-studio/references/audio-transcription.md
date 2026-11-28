@@ -22,7 +22,7 @@
 
 来源：[AIhub Paraformer OpenAPI](https://docs.aihubmax.com/openapi/zh/paraformer-v2.json)，2026-10-28 核对。`cohere-transcribe` 尚无已核实的自动处理映射，本流程明确拒绝；Scribe 按上述独立合同处理，不能借用 Paraformer 的限制。
 
-本地发送使用既有 `/e/v1/files/upload/base64` 适配器，**20 MiB 是客户端上传上限**，不是所有模型的服务端限制。URL 能整段提交时直接传原 URL，不套用本地上传上限。程序先下载 URL 快照以测量并保留原音频；网络失败在提交前停止，可继续读取。URL 内容应在整个任务期间保持不变。
+本地文件通过 `/e/v1/files/upload/stream` 以 multipart 发送，单文件客户端上限为 **20 MiB**。可以整段提交的 URL 直接传给模型。程序先下载 URL 快照以测量并保留原音频，下载失败时在提交前停止。URL 内容应在整个任务期间保持不变。
 
 `plan` 不联网，展示精确候选的契约；`run` 探测音频并给出实际分段。候选切换时重新检查模型约束、采样率、格式、大小与时长，复用已保存源快照，不用新配置或修改后的原文件替换录音。用户指定模型仍固定，既有 fallback 策略继续生效。
 
@@ -38,18 +38,37 @@
 
 `run_record` 是统一恢复入口。`audio-sources/sources.json` 和源快照保存在 run 目录下；`attempt-N/transcription.json` 保存当前模型契约、源与分片哈希、边界、上传结果及各片段 `task.json`。原始结构化结果保留在对应片段任务目录。
 
-每段上传前落盘意图，禁用服务端自动清理其他素材。`upload_unknown` 或中断遗留的 `uploading` 不自动重新上传。每段生成前落盘任务记录；`submission_unknown` 不重复付费。查询/下载失败只恢复原任务，已完成片段不再次提交。`--wait-seconds` 是本轮共享等待预算；用同一个 `continue --record ...` 继续。
+每段上传前落盘意图，禁用服务端自动清理其他素材。每段生成前落盘任务记录。查询或下载失败时通过原任务 ID 恢复，已完成片段继续用于合并。
+
+`--wait-seconds` 控制本轮轮询等待，准备超过本轮预算时先保存已准备的分片。流式上传单次最多等待 120 秒。调用方的进程时限需要覆盖实际准备、上传、转写提交和轮询，进程被提前终止可能留下上传或提交不明。可以直接运行 Studio 的 `continue --record ...` 并让进程自然退出。
 
 | 状态 | 处理 |
 | --- | --- |
 | `preprocessing_failed` | 修复工具、磁盘、格式、声道或源文件问题后继续原 run |
 | `submitted` / `waiting` / `query_failed` / `download_failed` / `partial` | `continue` 恢复已有片段任务 |
-| `upload_unknown` / `submission_unknown` | 保留记录，核对远端是否接受；没有可靠证据前不重发，不另建 run 绕过 |
+| `upload_unknown` 或中断遗留的 `uploading` | 核对远端回执，使用下节的 `upload-recover` 登记同一分片 |
+| `submission_unknown` | 用已取得的任务 ID 查询，或请服务方核对原提交 |
 | `upload_rejected` | 上传明确被拒，停止计划，先处理实际拒绝原因 |
 | `merge_failed` | 保留原结果和任务编号，修复结果读取/时间戳问题后继续，不重新转写 |
 | `transcription_failed` | 已有其他片段成功，本片段终止失败；停止并保留部分结果，不重付成功片段来替换整次候选 |
 
 尚无成功片段且原策略允许的明确模型错误，才能进入下一候选。源变化、查询/下载错误、上传不明、合并或语义检查失败均不触发替换模型。
+
+### 用回执恢复分片上传
+
+在原业务工作目录用原凭证执行 `upload-recover`。使用已确认来自同一服务与凭证的本地 JSON 回执，保留其中的 URL 在本机。JSON 需要包含 `run_id`、`credential_id`、`service_url`、`endpoint`、`upload_http_status`（200）、`file`、`bytes`、`sha256` 和 `receipt`。其中 `file` 是保存的分片路径，可相对于原业务工作目录。`receipt` 包含服务返回的 `id`、`filename`、`url`、`size` 和 `created`。
+
+```powershell
+$aihubPlugin = '<Studio 6.6.3 或兼容新版的目录>'
+$asrRecord = '<原 run.json 的完整路径>'
+$uploadReceipt = '<本机上传回执 JSON 的完整路径>'
+& "$aihubPlugin/scripts/aihub.ps1" upload-recover --skill aihub-audio --record $asrRecord --receipt-file $uploadReceipt
+if ($LASTEXITCODE -ne 0) { throw '回执登记未通过。请检查返回原因。' }
+```
+
+入口核对原 run、凭证、分片内容和上传阶段，再匿名回读 URL，核对字节数和 SHA-256。返回 `upload_recovery_ready` 表示已登记。上传接口标注文件在 72 小时后过期，请在回执有效期内接续。回执失效或核验失败时，保留原阶段并重新向服务方核对。[AIhub 上传合同](https://docs.aihubmax.com/openapi/zh/upload-stream.json)
+
+实际转写沿用原任务授权。使用同一 run 执行 `continue`，程序会复用刚登记的分片，后续分片按原计划处理。
 
 ## 合并与检查
 

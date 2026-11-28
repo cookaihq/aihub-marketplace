@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer, type RequestListener } from "node:http";
 import { once } from "node:events";
-import { setImmediate as immediate } from "node:timers/promises";
+import { readFile } from "node:fs/promises";
+import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { AihubmaxClient, ApiError, PollBudgetExceededError } from "../src/apiClient.js";
 import { loadCatalog, resolveEntry } from "../src/catalog.js";
+import { readMultipartUpload } from "./fixture-transport.js";
 
 async function withGateway(listener: RequestListener, run: (client: AihubmaxClient) => Promise<void>) {
   const server = createServer(listener);
@@ -25,6 +27,26 @@ function failure(status: number, retryAfter?: string): Response {
     status, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter },
   });
 }
+
+test('a file upload can wait past the normal 30 second request timeout without sending twice', async () => {
+  const source = 'test/transport.test.ts';
+  const bytes = await readFile(source);
+  let posts = 0;
+  await withGateway(async (request, response) => {
+    posts++;
+    assert.equal(request.url, '/e/v1/files/upload/stream');
+    const received = await readMultipartUpload(request);
+    assert.deepEqual(received.bytes, bytes);
+    assert.equal(received.form.get('file_name'), '原始 文件.ts');
+    await delay(31_000);
+    response.end(JSON.stringify({ id: 'slow-file', filename: '原始 文件.ts', url: 'https://example.test/file',
+      size: received.bytes.length, created: 1 }));
+  }, async client => {
+    const receipt = await client.uploadFile(source, { fileName: '原始 文件.ts' });
+    assert.equal(receipt.id, 'slow-file');
+    assert.equal(posts, 1);
+  });
+});
 
 test("query 5xx retries exactly three attempts", async () => {
   let hits = 0;

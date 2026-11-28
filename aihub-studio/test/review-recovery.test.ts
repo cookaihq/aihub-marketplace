@@ -7,7 +7,7 @@ import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
-import { fixtureTransport } from './fixture-transport.js';
+import { fixtureTransport, readMultipartUpload } from './fixture-transport.js';
 import { runCaptured } from '../src/capturedProcess.js';
 const oldKey = 'synthetic-original-asr-key', newKey = 'synthetic-new-review-key';
 
@@ -31,9 +31,12 @@ async function fixture(legacyReview = false) {
     if (req.url === '/v1/models') return json({ data: [{ id: 'paraformer-v2' }] });
     if (req.url === '/e/v1/configs/llm_generations_models') return json({ data: [{ id: 'gemini-4-hydrogen', capabilities: ['audio'] }] });
     if (req.method === 'POST') {
+      if (req.url === '/e/v1/files/upload/stream') {
+        const { bytes, filename } = await readMultipartUpload(req);
+        return json({ id: 'upload', url: `${base}/source.wav`, size: bytes.length, filename, created: 0 });
+      }
       let raw = ''; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
-      if (req.url === '/e/v1/files/upload/base64') return json({ id: 'upload', url: `${base}/source.wav`, size: Buffer.from(body.file_data, 'base64').length, filename: 'source.wav', created: 0 });
       if (req.url === '/e/v1/llm/generations') {
         if (mode.review === 'rejected') return json({ error: { code: 'insufficient_user_quota' } }, 403);
         if (mode.review === 'unknown') return json({ error: { code: 'gateway_error' } }, 503);

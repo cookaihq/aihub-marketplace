@@ -8,7 +8,7 @@ import { validateGeneration, generationModelAvailable } from './models.js';
 import { speechParameters } from './speech.js';
 import { SUNO_MODELS, sunoParameters } from './suno.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
-import { UPLOAD_MAX_BYTES } from './audioMedia.js';
+import { UPLOAD_MAX_BYTES } from './fileUpload.js';
 import { transcriptText } from './transcript.js';
 import { ELEVEN_AUDIO_MODELS, ELEVEN_MUSIC_MODEL, ELEVEN_VOICE_MODELS, VOICE_DESIGN_MODEL, VOICE_CREATE_MODEL, SCRIBE_MODELS, elevenAudioParameters } from './elevenlabs.js';
 import { voiceObject, voiceDesign, createdVoice, previewOutput, designBinding, selectionParams, SAVE_VOICE_ID_NOTICE } from './voiceCreation.js';
@@ -786,7 +786,6 @@ export async function nativeMusic(cfg, options) {
         throw error;
     }
 }
-// Retained from the source upload guard: the endpoint accepts whole-file base64 JSON.
 export async function upload(cfg, input) {
     const supplied = ['path', 'url', 'base64'].filter(key => input[key] !== undefined);
     if (supplied.length !== 1)
@@ -807,13 +806,7 @@ export async function upload(cfg, input) {
             data = await client.uploadUrl(input.url, name);
         }
         else if (typeof input.path === 'string') {
-            const info = await stat(input.path);
-            if (!info.isFile() || info.size > UPLOAD_MAX_BYTES || info.size === 0)
-                throw new Error('Local upload must be a nonempty file no larger than 20 MiB. Use an accessible URL for larger files.');
-            const bytes = await readFile(input.path);
-            if (bytes.length > UPLOAD_MAX_BYTES)
-                throw new Error('File changed while reading; upload exceeds 20 MiB.');
-            data = await client.uploadBase64(bytes.toString('base64'), name ?? basename(input.path));
+            data = await client.uploadFile(input.path, { fileName: name });
         }
         else {
             const base64 = input.base64;

@@ -3,6 +3,7 @@ import { AIHUB_SERVICE_URL } from "./config.js";
 import { randomUUID } from 'node:crypto';
 import { observeExchange, observeRequestError, observeTerminalTask } from './diagnostics.js';
 import { redactEvidence } from './diagnosticEvidence.js';
+import { FileUploadBody, prepareFileUpload, STREAM_UPLOAD_ENDPOINT, UPLOAD_TIMEOUT_MS, verifiedReceipt } from './fileUpload.js';
 /** ambiguous=true means the caller must not submit the same write again automatically. */
 export class ApiError extends Error {
     status;
@@ -111,9 +112,10 @@ export class AihubmaxClient {
             throw new ApiError("deadline 必须是有限的绝对毫秒时间戳。", 0, "validation", "invalid_deadline");
         }
         // Serialize before sending. Circular JSON and invalid parameters are local errors.
+        const fileBody = body instanceof FileUploadBody ? body : undefined;
         const multipart = body instanceof FormData;
-        const serializedBody = multipart ? body : body === undefined ? undefined : JSON.stringify(body);
-        const evidenceBody = multipart ? Object.fromEntries([...body.entries()].map(([key, value]) => [key, typeof value === 'string' ? value : { filename: value.name, size: value.size, type: value.type }])) : body;
+        const serializedBody = multipart ? body : fileBody || body === undefined ? undefined : JSON.stringify(body);
+        const evidenceBody = fileBody?.evidence ?? (multipart ? Object.fromEntries([...body.entries()].map(([key, value]) => [key, typeof value === 'string' ? value : { filename: value.name, size: value.size, type: value.type }])) : body);
         const policy = opts.retry ?? (IDEMPOTENT_METHODS.has(method.toUpperCase()) ? "idempotent" : "non-idempotent");
         const isWrite = policy === "non-idempotent";
         const url = `${this.cfg.baseUrl}${path}`;
@@ -126,6 +128,7 @@ export class AihubmaxClient {
             let text;
             const started = Date.now();
             const headers = { Authorization: `Bearer ${this.cfg.apiKey}`,
+                ...fileBody?.headers,
                 ...(!multipart && serializedBody !== undefined ? { 'Content-Type': 'application/json' } : {}) };
             const capture = async (responseBody, retry = false, timeoutStage = null) => {
                 const delay = retry ? retryDelayMs(response, attempt) : null;
@@ -138,11 +141,15 @@ export class AihubmaxClient {
                 }, [this.cfg.apiKey]));
             };
             try {
+                const signal = AbortSignal.timeout(timeoutMs);
+                const requestBody = fileBody
+                    ? { body: fileBody.open(signal), duplex: 'half', redirect: 'error' }
+                    : serializedBody === undefined ? {} : { body: serializedBody };
                 response = await fetch(url, {
                     method,
                     headers,
-                    ...(serializedBody !== undefined ? { body: serializedBody } : {}),
-                    signal: AbortSignal.timeout(timeoutMs),
+                    ...requestBody,
+                    signal,
                 });
                 text = await response.text();
             }
@@ -305,6 +312,18 @@ export class AihubmaxClient {
             await sleep(Math.min(POLL_INTERVAL_MS, remaining));
         }
         throw new PollBudgetExceededError(taskId, lastTask);
+    }
+    async uploadFile(path, options = {}) {
+        const body = await prepareFileUpload(path, options);
+        const uploaded = await this.request('POST', STREAM_UPLOAD_ENDPOINT, body, { timeoutMs: UPLOAD_TIMEOUT_MS });
+        const receipt = verifiedReceipt(uploaded, body.size);
+        if (!receipt) {
+            const evidence = this.evidenceFor(uploaded);
+            const error = new ApiError('Upload response did not identify the local file bytes; upload outcome is unknown.', evidence?.response.http_status ?? 0, 'protocol', 'invalid_response', undefined, true);
+            await observeRequestError(error, 'POST', STREAM_UPLOAD_ENDPOINT, evidence);
+            throw error;
+        }
+        return { ...uploaded, ...receipt };
     }
     uploadBase64(fileData, fileName) {
         return this.request("POST", "/e/v1/files/upload/base64", {

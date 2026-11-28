@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { loadConfig, inspectConfig } from '../src/config.js';
 import { assertPrivateFile } from './private-permissions.js';
-import { fixtureTransport } from './fixture-transport.js';
+import { fixtureTransport, readMultipartUpload } from './fixture-transport.js';
 const exec = promisify(execFile);
 const generator = 'gpt-image-2.6-flare';
 const checker = 'gemini-4-hydrogen';
@@ -35,13 +35,14 @@ async function fixture(audio = false) {
       return json({ data: [{ id: 'text-only', capabilities: [] }, ...(state.visible ? [{ id: checker, capabilities: state.capabilities }] : [])] });
     }
     if (req.method === 'POST') {
+      if (req.url === '/e/v1/files/upload/stream') {
+        const upload = await readMultipartUpload(req);
+        state.uploads++;
+        assert.deepEqual(upload.bytes, bytes, 'review uploads the actual delivered file');
+        return json({ id: 'uploaded-artifact', filename: upload.form.get('file_name') ?? upload.filename, url: `${base}/asset`, size: bytes.length, created: 0 });
+      }
       let raw = ''; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
-      if (req.url === '/e/v1/files/upload/base64') {
-        state.uploads++;
-        assert.deepEqual(Buffer.from(body.file_data, 'base64'), bytes, 'review uploads the actual delivered file');
-        return json({ id: 'uploaded-artifact', filename: body.file_name, url: `${base}/asset`, size: bytes.length, created: 0 });
-      }
       if (req.url === '/e/v1/llm/generations') {
         state.reviewPosts++; state.lastBody = body;
         if (state.errorStatus) { res.setHeader('x-request-id', 'private-review-request'); return json({ error: { code: state.errorCode, message: 'fixture-review-secret https://private.invalid/?signature=hidden original prompt' } }, state.errorStatus); }

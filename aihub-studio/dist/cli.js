@@ -6,7 +6,7 @@ import { AihubmaxClient, ApiError } from './apiClient.js';
 import { downloadElevenlabsCatalogue } from './voiceLibrary.js';
 import { generate, createVoice, resume, adoptTask, upload, understand, nativeMusic, TaskPersistenceError, failureInfo } from './workflow.js';
 import { selectionPlan } from './selection.js';
-import { startRun, continueRun } from './runs.js';
+import { startRun, continueRun, recoverRunUpload } from './runs.js';
 import { collectRequestErrors, configureDiagnostics, existingFeedback, feedback } from './diagnostics.js';
 import { reviewTask, recoverReviewCredential, DISABLE_CHECK_HINT } from './review.js';
 import { agentDefaults } from './agentDefaults.js';
@@ -24,6 +24,7 @@ const FLAGS = {
     music: ['model', 'params-file', 'output-dir'],
     resume: ['record', 'wait-seconds'], task: ['task-id', 'media', 'output-dir', 'wait-seconds'],
     upload: ['input-file'],
+    'upload-recover': ['record', 'receipt-file'],
     plan: ['request-file'],
     run: ['request-file', 'output-dir', 'wait-seconds'],
     continue: ['record', 'confirm', 'wait-seconds'],
@@ -57,6 +58,8 @@ Commands:
   resume --record task.json [--wait-seconds 0..600]
   task --task-id ID --media TYPE --output-dir DIR [--wait-seconds 0..600]
   upload --input-file JSON
+  upload-recover --skill aihub-audio --record run.json --receipt-file JSON
+    Verify and attach a receipt to an uncertain Paraformer fragment; continue separately to submit.
 Global configuration defaults to ~/.config/aihub-studio/, then ~/.config/<skill-name>/.env.
 AIHUB_GLOBAL_CONFIG_DIR in the default global .env and AIHUB_PROJECT_CONFIG_DIR in the original cwd's
 .env.local.aihub-studio select complete roots (including settings.json); environment selectors take priority.
@@ -199,6 +202,8 @@ async function mainWithDiagnostics(argv, events) {
                 output = await startRun(cfg, await jsonFile(required(flags, 'request-file')), typeof flags['output-dir'] === 'string' ? flags['output-dir'] : 'data/aihub-studio', wait(flags, 0));
             else if (command === 'continue')
                 output = await continueRun(cfg, required(flags, 'record'), wait(flags, 30), flags.confirm);
+            else if (command === 'upload-recover')
+                output = await recoverRunUpload(cfg, required(flags, 'record'), await jsonFile(required(flags, 'receipt-file')));
             else if (command === 'review-recover')
                 output = await recoverReviewCredential(cfg, required(flags, 'record'), required(flags, 'reason'));
             else if (command === 'review' || command === 'review-submit') {
@@ -257,7 +262,7 @@ async function mainWithDiagnostics(argv, events) {
             output = sanitized(output, [cfg.apiKey]);
     }
     catch (error) {
-        const recovering = ['resume', 'task', 'continue', 'review', 'review-submit', 'review-recover'].includes(parsed?.command ?? '');
+        const recovering = ['resume', 'task', 'continue', 'upload-recover', 'review', 'review-submit', 'review-recover'].includes(parsed?.command ?? '');
         output = error instanceof TaskPersistenceError ? error.output()
             : { schema_version: 1, status: recovering ? 'recovery_failed' : 'not_submitted',
                 ...(recovering && typeof parsed?.flags.record === 'string' ? { record: parsed.flags.record } : {}),
@@ -313,7 +318,7 @@ async function mainWithDiagnostics(argv, events) {
         return 0;
     if (output.status === 'configuration_required')
         return 3;
-    if (['ok', 'review_recovery_ready', 'delivered', 'submitted', 'waiting', 'matched', 'mismatched', 'inconclusive', 'unavailable', 'disabled', 'pending', 'checking'].includes(String(output.status)))
+    if (['ok', 'upload_recovery_ready', 'review_recovery_ready', 'delivered', 'submitted', 'waiting', 'matched', 'mismatched', 'inconclusive', 'unavailable', 'disabled', 'pending', 'checking'].includes(String(output.status)))
         return 0;
     if (['not_submitted', 'remote_failed', 'failed', 'no_compatible_model', 'attempt_limit'].includes(String(output.status)))
         return 1;

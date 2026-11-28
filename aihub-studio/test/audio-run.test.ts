@@ -8,14 +8,15 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
-import { fixtureTransport } from './fixture-transport.js';
+import { fixtureTransport, readMultipartUpload } from './fixture-transport.js';
 const exec = promisify(execFile);
 async function fixture(large = false) {
   const dir = await mkdtemp(join(tmpdir(), 'aihub-audio-run-'));
   const source = join(dir, '录音.wav');
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${large ? 120 : 1}`, '-ac', '2', source]);
   const state = { uploads: 0, posts: [] as string[], queryFail: false, downloadFail: false, uploadFail: false, submitUnknown: false,
-    terminal: false, terminalAt: 0, inline: false, visible: ['paraformer-v2','paraformer-8k-v2'], uploadSizes: [] as number[] };
+    terminal: false, terminalAt: 0, inline: false, visible: ['paraformer-v2','paraformer-8k-v2'], uploadSizes: [] as number[],
+    receiptGets: 0, receiptStatus: 200, receiptBytes: Buffer.alloc(0), submittedUrls: [] as string[] };
   let base = '';
   const terminal = (id:string, model:string) => (state.terminal && model === 'paraformer-v2') || Number(id) === state.terminalAt;
   const task = (id: string, model: string, completed: boolean) => ({ id, model, status: terminal(id,model) ? 'failed' : completed ? 'completed' : 'pending',
@@ -24,15 +25,22 @@ async function fixture(large = false) {
   const server = createServer(async (req,res) => {
     const json = (value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (req.url === '/v1/models') return json({ data: state.visible.map(id => ({ id })) });
+    if (req.method === 'GET' && req.url === '/recovered.wav?signature=synthetic-receipt') {
+      state.receiptGets++;
+      assert.equal(req.headers.authorization, undefined);
+      return res.writeHead(state.receiptStatus).end(state.receiptBytes);
+    }
     if (req.method === 'POST') {
-      let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
-      if (req.url === '/e/v1/files/upload/base64') {
-        state.uploads++; const bytes = Buffer.from(body.file_data, 'base64'); state.uploadSizes.push(bytes.length);
-        assert.equal(body.auto_cleanup, false);
+      if (req.url === '/e/v1/files/upload/stream') {
+        const { bytes, form, filename } = await readMultipartUpload(req);
+        state.uploads++; state.uploadSizes.push(bytes.length);
+        assert.equal(form.get('auto_cleanup'), 'false');
         if (state.uploadFail) return json({ error: { code: 'uncertain' } }, 503);
-        return json({ id: `file-${state.uploads}`, size: bytes.length, filename: body.file_name, url: `${base}/uploaded/${state.uploads}`, created: 0 });
+        return json({ id: `file-${state.uploads}`, size: bytes.length, filename, url: `${base}/uploaded/${state.uploads}`, created: 0 });
       }
+      let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
       state.posts.push(body.model);
+      state.submittedUrls.push(body.file_urls[0]);
       if (state.submitUnknown) return json({ error: { code: 'uncertain' } }, 503);
       return json(task(String(state.posts.length), body.model, state.inline || state.terminal));
     }
@@ -59,7 +67,7 @@ async function fixture(large = false) {
     catch(error) { stdout = (error as {stdout:string}).stdout; }
     assert.ok(!stdout.includes('synthetic-audio-key')); return JSON.parse(stdout);
   };
-  return { dir, source, state, call, start:()=>call('run','--request-file',request,'--output-dir',dir),
+  return { dir, source, state, call, base, start:()=>call('run','--request-file',request,'--output-dir',dir),
     close:async()=>{ server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); await rm(dir,{recursive:true,force:true}); } };
 }
 
@@ -102,6 +110,70 @@ test('upload/submission uncertainty persists across native CLI processes without
       assert.equal(next.status,first.status); assert.equal(f.state.uploads,1); assert.equal(f.state.posts.length,phase==='upload'?0:1);
     } finally { await f.close(); }
   }
+});
+
+test('registers a checked stream receipt for an interrupted old run and reuses it on the same run exactly once', async () => {
+  const f = await fixture(true);
+  try {
+    f.state.uploadFail = true;
+    const first = await f.start();
+    assert.equal(first.status, 'upload_unknown', JSON.stringify(first));
+    const run = JSON.parse(await readFile(first.run_record, 'utf8'));
+    const audioPath = run.attempts[0].audio_record;
+    const audio = JSON.parse(await readFile(audioPath, 'utf8'));
+    // Match the on-disk 6.6.2 child contract and state after the caller was killed.
+    audio.contract.upload.endpoint = '/e/v1/files/upload/base64';
+    audio.parts[0].upload = { state: 'uploading' };
+    await writeFile(audioPath, JSON.stringify(audio));
+    const part = audio.parts[0];
+    const receiptPath = join(f.dir, 'stream-receipt.json');
+    const receiptUrl = `${f.base}/recovered.wav?signature=synthetic-receipt`;
+    const evidence = { run_id: run.id, credential_id: run.credential_id, service_url: run.service_url,
+      endpoint: '/e/v1/files/upload/stream', upload_http_status: 200, file: part.path, bytes: part.bytes, sha256: part.sha256,
+      receipt: { id: 'reconciled', filename: 'part-1.wav', url: receiptUrl, size: part.bytes, created: 1795810719 } };
+    const recover = async (receipt: typeof evidence) => {
+      await writeFile(receiptPath, JSON.stringify(receipt));
+      return f.call('upload-recover', '--record', first.run_record, '--receipt-file', receiptPath);
+    };
+    assert.equal((await recover({ ...evidence, run_id: 'wrong' })).status, 'recovery_failed');
+    assert.equal((await recover({ ...evidence, credential_id: 'wrong' })).status, 'recovery_failed');
+    assert.equal(f.state.receiptGets, 0);
+
+    f.state.receiptStatus = 403;
+    const inaccessible = await recover(evidence);
+    assert.equal(inaccessible.status, 'recovery_failed');
+    assert.ok(!JSON.stringify(inaccessible).includes('synthetic-receipt'));
+    f.state.receiptStatus = 200;
+    f.state.receiptBytes = Buffer.alloc(part.bytes, 1);
+    const altered = await recover(evidence);
+    assert.equal(altered.status, 'recovery_failed');
+    assert.match(altered.error, /SHA-256/);
+    assert.equal(JSON.parse(await readFile(audioPath, 'utf8')).parts[0].upload.state, 'uploading');
+    assert.equal(f.state.posts.length, 0);
+
+    f.state.receiptBytes = await readFile(part.path);
+    const ready = await recover(evidence);
+    assert.equal(ready.status, 'upload_recovery_ready', JSON.stringify(ready));
+    assert.equal(ready.fragment_index, 0);
+    assert.ok(!JSON.stringify(ready).includes('synthetic-receipt'));
+    assert.equal((await recover(evidence)).status, 'upload_recovery_ready');
+    assert.equal(f.state.uploads, 1);
+    assert.equal(f.state.posts.length, 0);
+    assert.equal(JSON.parse(await readFile(first.run_record, 'utf8')).attempts[0].submitted, false);
+
+    const more = () => f.call('continue', '--record', first.run_record, '--wait-seconds', '0');
+    f.state.uploadFail = false;
+    f.state.inline = true;
+    let done = await more();
+    for (let i = 0; i < 4 && done.status !== 'delivered'; i++) done = await more();
+    assert.equal(done.status, 'delivered', JSON.stringify(done));
+    assert.equal(done.run_record, first.run_record);
+    assert.equal(f.state.submittedUrls[0], receiptUrl);
+    assert.equal(f.state.posts.length, audio.parts.length);
+    assert.equal(f.state.uploads, audio.parts.length); // First POST was uncertain; only remaining fragments uploaded.
+    assert.equal((await more()).status, 'delivered');
+    assert.equal(f.state.posts.length, audio.parts.length);
+  } finally { await f.close(); }
 });
 
 test('whole small audio stays one file; permitted fallback rechecks 8 kHz constraints and inline JSON remains resumable', async () => {

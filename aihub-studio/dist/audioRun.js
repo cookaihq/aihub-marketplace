@@ -1,21 +1,29 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AihubmaxClient, ApiError } from './apiClient.js';
 import { credentialId, sanitized } from './config.js';
 import { downloadAssets } from './download.js';
+import { STREAM_UPLOAD_ENDPOINT, UPLOAD_TIMEOUT_MS, verifiedReceipt } from './fileUpload.js';
 import { audioContract, audioHash, checkAudioTools, prepareParts, probeAudio, remoteAudio, snapshotAudio, SOURCE_MAX_BYTES } from './audioMedia.js';
 import { mergeTranscripts } from './transcript.js';
 import { outputDirectory, withAuxiliaryOutputs } from './taskInfo.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord, writePrivateText } from './state.js';
 import { adoptTask, failureInfo, generate, resume, TaskPersistenceError } from './workflow.js';
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const LEGACY_UPLOAD_ENDPOINT = '/e/v1/files/upload/base64';
 const preparationHash = (v) => hash({ sources: v.sources,
     parts: v.parts.map(({ upload: _upload, result: _result, task_record: _task, ...part }) => part) });
 export function assertAudioRunBinding(value, expected) {
     const { model, params, inputs } = expected;
+    const contract = audioContract(model);
+    // Schema 1 runs prepared by 6.5/6.6 stored the previous upload endpoint.
+    // Accept that exact contract for recovery while sending new files via stream.
+    const legacyContract = { ...contract, upload: { ...contract.upload, endpoint: LEGACY_UPLOAD_ENDPOINT } };
+    const storedContract = hash(value.contract);
     if (value.binding !== hash({ model, params, inputs }) || value.service_url !== expected.service_url ||
-        value.credential_id !== expected.credential_id || value.model !== model || hash(value.contract) !== hash(audioContract(model))) {
+        value.credential_id !== expected.credential_id || value.model !== model ||
+        (storedContract !== hash(contract) && storedContract !== hash(legacyContract))) {
         throw new Error('Transcription model, contract, inputs or account changed; restore the saved context instead of editing an active run.');
     }
     if (value.prepared && value.preparation_hash !== preparationHash(value))
@@ -39,6 +47,81 @@ export async function readAudioRun(path) {
             owned(part.task_record, dirname(path));
     }
     return value;
+}
+async function verifyUploadedBytes(url, part) {
+    let response;
+    try {
+        response = await fetch(url, {
+            redirect: 'error', signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+            headers: { 'Accept-Encoding': 'identity' },
+        });
+    }
+    catch {
+        throw new Error('Could not read the uploaded fragment URL. Verify the receipt is still available.');
+    }
+    if (response.status !== 200 || !response.body) {
+        await response.body?.cancel().catch(() => { });
+        throw new Error(`Uploaded fragment is unavailable (HTTP ${response.status}).`);
+    }
+    const stream = response.body.getReader();
+    const digest = createHash('sha256');
+    let bytes = 0;
+    try {
+        for (;;) {
+            const chunk = await stream.read();
+            if (chunk.done)
+                break;
+            bytes += chunk.value.byteLength;
+            if (bytes > part.bytes)
+                break;
+            digest.update(chunk.value);
+        }
+    }
+    catch {
+        throw new Error('The uploaded fragment could not be read in full.');
+    }
+    finally {
+        await stream.cancel().catch(() => { });
+    }
+    if (bytes !== part.bytes || digest.digest('hex') !== part.sha256) {
+        throw new Error('Uploaded bytes or SHA-256 do not match the saved fragment.');
+    }
+}
+export async function recoverAudioUpload(cfg, record, runId, binding, evidence) {
+    return withJobLock(record, async () => {
+        const value = await readAudioRun(record);
+        assertAudioRunBinding(value, binding);
+        if (!value.prepared || evidence.run_id !== runId || evidence.credential_id !== value.credential_id ||
+            evidence.service_url !== value.service_url || evidence.upload_http_status !== 200 ||
+            ![STREAM_UPLOAD_ENDPOINT, LEGACY_UPLOAD_ENDPOINT].some(endpoint => endpoint === evidence.endpoint) ||
+            typeof evidence.file !== 'string' || !evidence.file) {
+            throw new Error('The upload receipt does not match this prepared run, service or original credential.');
+        }
+        const file = resolve(evidence.file);
+        const part = value.parts.find(fragment => relative(fragment.path, file) === '');
+        if (!part || part.bytes !== evidence.bytes || part.sha256 !== evidence.sha256 || part.task_record || part.result) {
+            throw new Error('The receipt must match one saved fragment before any transcription submission for that fragment.');
+        }
+        const receipt = verifiedReceipt(evidence.receipt, part.bytes);
+        if (!receipt)
+            throw new Error('The upload receipt is missing a valid file ID, URL, filename, size or creation time.');
+        const state = part.upload?.state;
+        const repeated = state === 'known' && part.upload?.recovered_at && part.upload.url === receipt.url && part.upload.result?.id === receipt.id;
+        if (state !== 'unknown' && state !== 'uploading' && !repeated) {
+            throw new Error('Only an uncertain upload can be recovered with a receipt.');
+        }
+        owned(await realpath(part.path), await realpath(dirname(dirname(record))));
+        const info = await stat(part.path);
+        if (!info.isFile() || info.size !== part.bytes || await audioHash(part.path) !== part.sha256) {
+            throw new Error('Prepared audio changed. Restore the saved fragment before importing the receipt.');
+        }
+        await verifyUploadedBytes(receipt.url, part);
+        if (!repeated) {
+            part.upload = { state: 'known', url: receipt.url, result: { ...receipt }, recovered_at: new Date().toISOString() };
+            await writePrivateRecord(record, sanitized(value, [cfg.apiKey]));
+        }
+        return part.index;
+    });
 }
 async function sourceSnapshots(inputs, directory) {
     const record = join(directory, 'sources.json');
@@ -87,22 +170,23 @@ function present(value, record, detail) {
 export async function runTranscription(cfg, options) {
     const record = join(resolve(options.outputDir), 'transcription.json');
     assertOutsideInstallation(record);
+    await mkdir(options.outputDir, { recursive: true });
     const contract = audioContract(options.model); // Each actual candidate gets its own contract and fresh capacity checks.
     const binding = hash({ model: options.model, params: options.params, inputs: options.inputs });
-    let value;
-    try {
-        value = await readAudioRun(record);
-    }
-    catch (error) {
-        if (error.code !== 'ENOENT')
-            throw error;
-        value = { schema_version: 1, kind: 'aihub-transcription', model: options.model, binding, service_url: cfg.baseUrl,
-            credential_id: credentialId(cfg.apiKey), contract, sources: [], parts: [], prepared: false, status: 'preparing', files: [] };
-        await writePrivateRecord(record, value);
-    }
-    assertAudioRunBinding(value, { ...options, service_url: cfg.baseUrl, credential_id: credentialId(cfg.apiKey) });
-    await options.onRecord(record);
     return withJobLock(record, async () => {
+        let value;
+        try {
+            value = await readAudioRun(record);
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+            value = { schema_version: 1, kind: 'aihub-transcription', model: options.model, binding, service_url: cfg.baseUrl,
+                credential_id: credentialId(cfg.apiKey), contract, sources: [], parts: [], prepared: false, status: 'preparing', files: [] };
+            await writePrivateRecord(record, value);
+        }
+        assertAudioRunBinding(value, { ...options, service_url: cfg.baseUrl, credential_id: credentialId(cfg.apiKey) });
+        await options.onRecord(record);
         const save = () => writePrivateRecord(record, sanitized(value, [cfg.apiKey]));
         const finish = async (status, detail) => { value.status = status; await save(); return present(value, record, detail); };
         const deadline = Date.now() + options.waitSeconds * 1000;
@@ -124,6 +208,8 @@ export async function runTranscription(cfg, options) {
                 value.prepared = true;
                 value.preparation_hash = preparationHash(value);
                 await save();
+                if (options.waitSeconds > 0 && Date.now() >= deadline)
+                    return finish('waiting');
             }
         }
         catch (error) {
@@ -165,13 +251,8 @@ export async function runTranscription(cfg, options) {
                             part.upload = { state: 'uploading' };
                             await save();
                             try {
-                                const uploaded = await new AihubmaxClient(cfg).request('POST', contract.upload.endpoint, { file_data: (await readFile(part.path)).toString('base64'), file_name: basename(part.path), auto_cleanup: false }, { timeoutMs: 120_000 });
-                                const url = typeof uploaded.url === 'string' ? new URL(uploaded.url) : undefined;
-                                if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || uploaded.size !== part.bytes) {
-                                    throw new ApiError('Upload response did not identify the measured audio bytes; upload outcome is unknown.', 200, 'protocol', 'invalid_response', undefined, true);
-                                }
-                                part.upload = { state: 'known', url: url.href, result: uploaded };
-                                await save();
+                                const uploaded = await new AihubmaxClient(cfg).uploadFile(part.path, { autoCleanup: false, expectedBytes: part.bytes });
+                                part.upload = { state: 'known', url: uploaded.url, result: { ...uploaded } };
                             }
                             catch (error) {
                                 const unknown = !(error instanceof ApiError) || error.ambiguous;
