@@ -13,7 +13,8 @@ import { adoptTask, failureInfo, generate, resume, TaskPersistenceError } from '
 
 export interface AudioSource extends AudioInfo { original: string; global_start: number }
 interface PartState extends AudioPart {
-  upload?: { state: 'uploading' | 'known' | 'unknown' | 'rejected'; url?: string; result?: Record<string, unknown>; recovered_at?: string };
+  upload?: { state: 'uploading' | 'known' | 'unknown' | 'rejected' | 'retry_ready';
+    url?: string; result?: Record<string, unknown>; recovered_at?: string; retry_not_before?: number };
   task_record?: string; result?: Record<string, unknown>;
 }
 export interface AudioRunRecord {
@@ -92,38 +93,63 @@ async function verifyUploadedBytes(url: string, part: AudioPart): Promise<void> 
   }
 }
 
+export type AudioUploadRecovery = { receipt: Record<string, unknown> } | { retryFragment: number };
+
+async function verifySavedFragment(part: AudioPart, record: string): Promise<void> {
+  owned(await realpath(part.path), await realpath(dirname(dirname(record))));
+  const info = await stat(part.path);
+  if (!info.isFile() || info.size !== part.bytes || await audioHash(part.path) !== part.sha256) {
+    throw new Error('Prepared audio changed. Restore the saved fragment before recovering the upload.');
+  }
+}
+
 export async function recoverAudioUpload(cfg: LoadedConfig, record: string, runId: string, binding: AudioRunBinding,
-  evidence: Record<string, unknown>): Promise<number> {
+  recovery: AudioUploadRecovery, previousRejection: boolean): Promise<number> {
   return withJobLock(record, async () => {
     const value = await readAudioRun(record);
     assertAudioRunBinding(value, binding);
-    if (!value.prepared || evidence.run_id !== runId || evidence.credential_id !== value.credential_id ||
+    const part = value.parts.find(fragment => fragment.result?.status !== 'delivered');
+    if (!value.prepared || (previousRejection && value.status !== 'upload_rejected') || !part?.upload || part.task_record || part.result) {
+      throw new Error('Recovery requires the current saved fragment before any transcription submission for it.');
+    }
+    const upload = part.upload;
+    const save = () => writePrivateRecord(record, sanitized(value, [cfg.apiKey]));
+    if ('retryFragment' in recovery) {
+      const failure = upload.result?.failure as { http_status?: number } | undefined;
+      if (part.index !== recovery.retryFragment || !['rejected', 'retry_ready'].includes(upload.state) || failure?.http_status === 408) {
+        throw new Error('Only the current definitely rejected fragment can be selected for retry.');
+      }
+      if (upload.retry_not_before !== undefined && Date.now() < upload.retry_not_before) {
+        throw new Error(`The upload service requires waiting until ${new Date(upload.retry_not_before).toISOString()} before retrying.`);
+      }
+      await verifySavedFragment(part, record);
+      if (upload.state !== 'retry_ready') {
+        upload.state = 'retry_ready';
+        await save();
+      }
+      return part.index;
+    }
+    const evidence = recovery.receipt;
+    if (evidence.run_id !== runId || evidence.credential_id !== value.credential_id ||
       evidence.service_url !== value.service_url || evidence.upload_http_status !== 200 ||
       ![STREAM_UPLOAD_ENDPOINT, LEGACY_UPLOAD_ENDPOINT].some(endpoint => endpoint === evidence.endpoint) ||
       typeof evidence.file !== 'string' || !evidence.file) {
       throw new Error('The upload receipt does not match this prepared run, service or original credential.');
     }
-    const file = resolve(evidence.file);
-    const part = value.parts.find(fragment => relative(fragment.path, file) === '');
-    if (!part || part.bytes !== evidence.bytes || part.sha256 !== evidence.sha256 || part.task_record || part.result) {
-      throw new Error('The receipt must match one saved fragment before any transcription submission for that fragment.');
+    if (relative(part.path, resolve(evidence.file)) !== '' || part.bytes !== evidence.bytes || part.sha256 !== evidence.sha256) {
+      throw new Error('The receipt must match the bytes and SHA-256 of the current saved fragment.');
     }
     const receipt = verifiedReceipt(evidence.receipt, part.bytes);
     if (!receipt) throw new Error('The upload receipt is missing a valid file ID, URL, filename, size or creation time.');
-    const state = part.upload?.state;
-    const repeated = state === 'known' && part.upload?.recovered_at && part.upload.url === receipt.url && part.upload.result?.id === receipt.id;
-    if (state !== 'unknown' && state !== 'uploading' && !repeated) {
-      throw new Error('Only an uncertain upload can be recovered with a receipt.');
+    const repeated = upload.state === 'known' && upload.recovered_at && upload.url === receipt.url && upload.result?.id === receipt.id;
+    if (!['unknown', 'uploading', 'rejected', 'retry_ready'].includes(upload.state) && !repeated) {
+      throw new Error('The current fragment has no rejected or uncertain upload to recover with a receipt.');
     }
-    owned(await realpath(part.path), await realpath(dirname(dirname(record))));
-    const info = await stat(part.path);
-    if (!info.isFile() || info.size !== part.bytes || await audioHash(part.path) !== part.sha256) {
-      throw new Error('Prepared audio changed. Restore the saved fragment before importing the receipt.');
-    }
+    await verifySavedFragment(part, record);
     await verifyUploadedBytes(receipt.url, part);
     if (!repeated) {
       part.upload = { state: 'known', url: receipt.url, result: { ...receipt }, recovered_at: new Date().toISOString() };
-      await writePrivateRecord(record, sanitized(value, [cfg.apiKey]));
+      await save();
     }
     return part.index;
   });
@@ -222,9 +248,11 @@ export async function runTranscription(cfg: LoadedConfig, options: {
           if (typeof part.result.record === 'string') part.task_record = part.result.record;
         } else if (part.task_record) part.result = await withAuxiliaryOutputs(() => resume(cfg, part.task_record!, remaining()));
         else {
-          if (await audioHash(part.path) !== part.sha256 || (await stat(part.path)).size !== part.bytes) return finish('preprocessing_failed', { error: 'Prepared audio changed; restore saved fragments before continuing.' });
-          if (part.upload && part.upload.state !== 'known') return finish(part.upload.state === 'rejected' ? 'upload_rejected' : 'upload_unknown', part.upload.result);
-          if (!part.upload) {
+          await verifySavedFragment(part, record);
+          if (part.upload && part.upload.state !== 'known' && part.upload.state !== 'retry_ready') {
+            return finish(part.upload.state === 'rejected' ? 'upload_rejected' : 'upload_unknown', { ...part.upload.result, fragment_index: part.index });
+          }
+          if (!part.upload || part.upload.state === 'retry_ready') {
             const source = value.sources[part.source_index]!;
             if (part.boundary === 'whole' && remoteAudio(source.original)) part.upload = { state: 'known', url: source.original };
             else {
@@ -234,9 +262,11 @@ export async function runTranscription(cfg: LoadedConfig, options: {
                 const uploaded = await new AihubmaxClient(cfg).uploadFile(part.path, { autoCleanup: false, expectedBytes: part.bytes });
                 part.upload = { state: 'known', url: uploaded.url, result: { ...uploaded } };
               } catch (error) {
-                const unknown = !(error instanceof ApiError) || error.ambiguous;
-                part.upload = { state: unknown ? 'unknown' : 'rejected', result: { error: (error as Error).message, failure: failureInfo(error, cfg) } };
-                return finish(unknown ? 'upload_unknown' : 'upload_rejected', part.upload.result);
+                const unknown = !(error instanceof ApiError) || error.ambiguous || error.status === 408;
+                part.upload = { state: unknown ? 'unknown' : 'rejected',
+                  result: { error: (error as Error).message, failure: { ...failureInfo(error, cfg), ambiguous: unknown } },
+                  ...(!unknown && error.retryNotBefore !== undefined ? { retry_not_before: error.retryNotBefore } : {}) };
+                return finish(unknown ? 'upload_unknown' : 'upload_rejected', { ...part.upload.result, fragment_index: part.index });
               }
             }
             await save();

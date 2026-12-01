@@ -1,4 +1,12 @@
-## AIhub Studio Plugin 6.6.4
+## AIhub Studio Plugin 6.6.5
+
+Paraformer 现在可接续因分片上传被拒而停止的旧任务。可以对 Agent 说：“用原转写记录和这个上传回执接着处理，保留已完成的片段。”如果没有可用回执，可以在解决拒绝原因后，请 Agent 重传原来被拒的那一片。[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)
+
+新任务需要转换或分段时优先用 FLAC 压缩音频，复用原波形切分规则。已生成分片的任务继续使用原文件。音频 Skill 随整包更新到 6.5.4。
+
+Windows 原生 Codex 0.172.0 已通过整包安装、五个 Skill 发现与 `doctor`、合成旧任务的接续，以及新 FLAC 分片转写的离线闭环。WorkBuddy 本批按用户选择跳过，macOS 待验。
+
+## 6.6.4 Windows 子进程捕获
 
 Windows 子进程捕获将临时文件写入工作目录中已有的 `.tmp/`。未找到实际的 `.tmp/` 目录时，会在工作目录直接创建本次调用独有的临时目录。结束后只清理本次调用创建的目录，项目根目录不会再出现由捕获创建的 `tmp/`。
 
@@ -8,7 +16,7 @@ Windows 原生 Codex 0.172.0 的工作区沙箱已通过五个 Skill 的离线 `
 
 可对 Agent 说“用原任务记录和已取得的上传回执恢复这个录音的转写，继续处理剩余片段。”Agent 会回读文件并比对 SHA-256，核验回执后接续同一个 run。上传回执仍需可访问，恢复细则见[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)。
 
-Windows 原生 Codex 0.172.0 已通过整包安装、五个 Skill 发现与 `doctor`、合成文件上传和旧转写回执恢复。按本批用户决定跳过 WorkBuddy 实测，macOS 待验。
+6.6.3 在 Windows 原生 Codex 0.172.0 上通过整包安装、五个 Skill 发现与 `doctor`、合成文件上传和旧转写回执恢复。该批的 WorkBuddy 实测按用户决定跳过，macOS 待验。
 
 ## 6.6.2 配置保存
 

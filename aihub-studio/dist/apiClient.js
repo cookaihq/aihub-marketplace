@@ -13,7 +13,8 @@ export class ApiError extends Error {
     ambiguous;
     retryable;
     details;
-    constructor(message, status, type, code, requestId, ambiguous = false, retryable = false, details) {
+    retryNotBefore;
+    constructor(message, status, type, code, requestId, ambiguous = false, retryable = false, details, retryNotBefore) {
         super(message);
         this.status = status;
         this.type = type;
@@ -22,6 +23,7 @@ export class ApiError extends Error {
         this.ambiguous = ambiguous;
         this.retryable = retryable;
         this.details = details;
+        this.retryNotBefore = retryNotBefore;
         this.name = "ApiError";
     }
 }
@@ -69,24 +71,28 @@ function isTransientNetworkError(error) {
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
-function retryDelayMs(response, failedAttempt) {
-    const fallback = 1_000 * 2 ** failedAttempt;
-    if (response?.status !== 429)
-        return fallback;
+function retryAfterMs(response) {
     const raw = response.headers.get("retry-after")?.trim();
     if (!raw)
-        return fallback;
+        return undefined;
     const seconds = Number(raw);
     if (!Number.isNaN(seconds)) {
-        return Number.isFinite(seconds) && seconds >= 0
+        return Number.isFinite(seconds) && seconds >= 0 && seconds <= Number.MAX_SAFE_INTEGER / 1_000
             ? seconds * 1_000
-            : fallback;
+            : undefined;
     }
     // HTTP-date form, while rejecting nonfinite numeric spellings such as NaN.
     if (!/[A-Za-z]{3},/.test(raw))
-        return fallback;
+        return undefined;
     const date = Date.parse(raw);
-    return Number.isFinite(date) ? Math.max(0, date - Date.now()) : fallback;
+    return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+function retryDelayMs(response, failedAttempt) {
+    return (response?.status === 429 ? retryAfterMs(response) : undefined) ?? 1_000 * 2 ** failedAttempt;
+}
+function uploadRetryNotBefore(fileBody, response) {
+    const delay = fileBody ? retryAfterMs(response) : undefined;
+    return delay === undefined ? undefined : Math.min(8.64e15, Date.now() + delay);
 }
 export class AihubmaxClient {
     cfg;
@@ -156,7 +162,7 @@ export class AihubmaxClient {
             catch (cause) {
                 // A known deterministic HTTP rejection stays terminal even if its body disconnects.
                 if (response && response.status >= 400 && response.status < 500 && response.status !== 429) {
-                    const error = this.toApiError(response.status, "服务端拒绝请求，错误响应体未完整收到。", false);
+                    const error = this.toApiError(response.status, "服务端拒绝请求，错误响应体未完整收到。", false, response.headers.get('x-request-id') ?? undefined, uploadRetryNotBefore(fileBody, response));
                     await observeRequestError(error, method, path, await capture(null));
                     throw error;
                 }
@@ -197,7 +203,8 @@ export class AihubmaxClient {
             }
             // No verified idempotency or rejection guarantee exists for AIhub generation POSTs.
             // In particular, HTTP 429 does not justify automatically repeating a paid submission.
-            const error = this.toApiError(response.status, text, isWrite && (response.status >= 500 || response.status === 429), response.headers.get('x-request-id') ?? undefined);
+            const ambiguous = isWrite && (response.status >= 500 || response.status === 429);
+            const error = this.toApiError(response.status, text, ambiguous, response.headers.get('x-request-id') ?? undefined, uploadRetryNotBefore(fileBody, response));
             let responseBody = text;
             try {
                 responseBody = JSON.parse(text);
@@ -227,7 +234,7 @@ export class AihubmaxClient {
     redact(value) {
         return redactEvidence(value, [this.cfg.apiKey]);
     }
-    toApiError(status, text, ambiguous, headerRequestId) {
+    toApiError(status, text, ambiguous, headerRequestId, retryNotBefore) {
         // Redact before truncating: slicing through a key would otherwise leave a
         // secret fragment that no longer matches the full configured key.
         let message = this.redact(text).slice(0, 400);
@@ -259,7 +266,7 @@ export class AihubmaxClient {
             429: "服务端限流。",
         };
         return new ApiError(this.redact(`请求失败（HTTP ${status}）：${hints[status] ?? ""}${message}` +
-            (ambiguous ? " 写入结果不明，请勿自动重新提交。" : "")), status, type, code, requestId ? this.redact(requestId) : undefined, ambiguous, !ambiguous && (status === 429 || status >= 500), details);
+            (ambiguous ? " 写入结果不明，请勿自动重新提交。" : "")), status, type, code, requestId ? this.redact(requestId) : undefined, ambiguous, !ambiguous && (status === 429 || status >= 500), details, retryNotBefore);
     }
     async submitGeneration(path, params, opts) {
         const result = await this.request("POST", path, params, opts);

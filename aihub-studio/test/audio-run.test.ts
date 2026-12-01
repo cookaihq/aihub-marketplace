@@ -14,7 +14,8 @@ async function fixture(large = false) {
   const dir = await mkdtemp(join(tmpdir(), 'aihub-audio-run-'));
   const source = join(dir, '录音.wav');
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${large ? 120 : 1}`, '-ac', '2', source]);
-  const state = { uploads: 0, posts: [] as string[], queryFail: false, downloadFail: false, uploadFail: false, submitUnknown: false,
+  const state = { uploads: 0, posts: [] as string[], queries: [] as string[], queryFail: false, downloadFail: false, uploadFail: false,
+    rejectUploadAt: 0, retryAfter: '', submitUnknown: false,
     terminal: false, terminalAt: 0, inline: false, visible: ['paraformer-v2','paraformer-8k-v2'], uploadSizes: [] as number[],
     receiptGets: 0, receiptStatus: 200, receiptBytes: Buffer.alloc(0), submittedUrls: [] as string[] };
   let base = '';
@@ -36,6 +37,10 @@ async function fixture(large = false) {
         state.uploads++; state.uploadSizes.push(bytes.length);
         assert.equal(form.get('auto_cleanup'), 'false');
         if (state.uploadFail) return json({ error: { code: 'uncertain' } }, 503);
+        if (state.uploads === state.rejectUploadAt) {
+          if (state.retryAfter) res.setHeader('Retry-After', state.retryAfter);
+          return json({ error: { code: 'storage_quota_exceeded' } }, 403);
+        }
         return json({ id: `file-${state.uploads}`, size: bytes.length, filename, url: `${base}/uploaded/${state.uploads}`, created: 0 });
       }
       let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
@@ -45,6 +50,7 @@ async function fixture(large = false) {
       return json(task(String(state.posts.length), body.model, state.inline || state.terminal));
     }
     if (req.url?.startsWith('/e/v1/tasks/')) {
+      state.queries.push(req.url);
       if (state.queryFail) return json({ error: { code: 'denied' } }, 403);
       const id = req.url.split('/').at(-1)!; return json(task(id, state.posts[Number(id)-1]!, true));
     }
@@ -67,7 +73,7 @@ async function fixture(large = false) {
     catch(error) { stdout = (error as {stdout:string}).stdout; }
     assert.ok(!stdout.includes('synthetic-audio-key')); return JSON.parse(stdout);
   };
-  return { dir, source, state, call, base, start:()=>call('run','--request-file',request,'--output-dir',dir),
+  return { dir, source, request, state, call, base, start:(...args: string[])=>call('run','--request-file',request,'--output-dir',dir,...args),
     close:async()=>{ server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); await rm(dir,{recursive:true,force:true}); } };
 }
 
@@ -76,6 +82,8 @@ test('native packaged entry splits over 20 MiB, resumes query/download failures 
   try {
     const start = await f.start(); assert.equal(start.status,'submitted', JSON.stringify(start)); assert.equal(f.state.posts.length,1);
     assert.ok(start.result.fragments.length > 1); assert.ok(start.result.fragments.every((p: any)=>p.bytes <= 20*1024**2*0.9));
+    assert.ok(start.result.fragments.every((p: {path: string}) => p.path.endsWith('.flac')));
+    assert.ok(start.result.fragments.reduce((total: number, p: {bytes: number}) => total + p.bytes, 0) < start.result.sources[0].bytes);
     const more = ()=>f.call('continue','--record',start.run_record,'--wait-seconds','0');
     f.state.queryFail = true; assert.equal((await more()).status,'query_failed'); assert.equal(f.state.posts.length,1);
     f.state.queryFail = false; f.state.downloadFail = true; assert.equal((await more()).status,'download_failed'); assert.equal(f.state.posts.length,1);
@@ -106,6 +114,7 @@ test('upload/submission uncertainty persists across native CLI processes without
       f.state.uploadFail = phase==='upload'; f.state.submitUnknown = phase==='submit';
       const first = await f.start(); assert.equal(first.status,phase==='upload'?'upload_unknown':'submission_unknown');
       f.state.uploadFail=false; f.state.submitUnknown=false;
+      assert.equal((await f.call('upload-recover','--record',first.run_record,'--retry-fragment','0')).status, 'recovery_failed');
       const next = await f.call('continue','--record',first.run_record,'--wait-seconds','0');
       assert.equal(next.status,first.status); assert.equal(f.state.uploads,1); assert.equal(f.state.posts.length,phase==='upload'?0:1);
     } finally { await f.close(); }
@@ -156,7 +165,9 @@ test('registers a checked stream receipt for an interrupted old run and reuses i
     assert.equal(ready.status, 'upload_recovery_ready', JSON.stringify(ready));
     assert.equal(ready.fragment_index, 0);
     assert.ok(!JSON.stringify(ready).includes('synthetic-receipt'));
+    const recoveredRecord = await readFile(audioPath, 'utf8');
     assert.equal((await recover(evidence)).status, 'upload_recovery_ready');
+    assert.equal(await readFile(audioPath, 'utf8'), recoveredRecord);
     assert.equal(f.state.uploads, 1);
     assert.equal(f.state.posts.length, 0);
     assert.equal(JSON.parse(await readFile(first.run_record, 'utf8')).attempts[0].submitted, false);
@@ -173,6 +184,120 @@ test('registers a checked stream receipt for an interrupted old run and reuses i
     assert.equal(f.state.uploads, audio.parts.length); // First POST was uncertain; only remaining fragments uploaded.
     assert.equal((await more()).status, 'delivered');
     assert.equal(f.state.posts.length, audio.parts.length);
+  } finally { await f.close(); }
+});
+
+test('reopens a legacy failed run at the 12th upload and survives an interruption between record writes', async () => {
+  const f = await fixture();
+  try {
+    f.state.inline = true;
+    f.state.rejectUploadAt = 12;
+    await writeFile(f.request, JSON.stringify({ operation: 'audio-transcribe', original_request: '接续原录音',
+      inputs: { audios: Array<string>(13).fill(f.source) } }));
+    let first = await f.start('--wait-seconds', '60');
+    for (let i = 0; first.status === 'waiting' && i < 5; i++) {
+      first = await f.call('continue', '--record', first.run_record, '--wait-seconds', '60');
+    }
+    assert.equal(first.status, 'upload_rejected', JSON.stringify(first));
+    assert.equal(first.result.fragment_index, 11);
+    assert.equal(first.next_action, undefined);
+    assert.equal(f.state.posts.length, 11);
+    assert.equal(f.state.uploads, 12);
+    const run = JSON.parse(await readFile(first.run_record, 'utf8'));
+    assert.equal(run.attempts[0].state, 'active');
+    const audioPath = run.attempts[0].audio_record;
+    const audio = JSON.parse(await readFile(audioPath, 'utf8'));
+    assert.equal(audio.status, 'upload_rejected');
+    assert.equal(audio.parts[11].upload.state, 'rejected');
+    assert.ok(audio.parts.slice(0, 11).every((p: {result: {status: string}}) => p.result.status === 'delivered'));
+    run.status = 'failed';
+    run.attempts[0].state = 'finished';
+    const legacy = JSON.stringify(run);
+    await writeFile(first.run_record, legacy);
+
+    const part = audio.parts[11];
+    const receiptPath = join(f.dir, 'receipt.json');
+    const receiptUrl = `${f.base}/recovered.wav?signature=synthetic-receipt`;
+    const evidence = { run_id: run.id, credential_id: run.credential_id, service_url: run.service_url,
+      endpoint: '/e/v1/files/upload/stream', upload_http_status: 200, file: part.path, bytes: part.bytes, sha256: part.sha256,
+      receipt: { id: 'reconciled-twelve', filename: 'part-12.wav', url: receiptUrl, size: part.bytes, created: 1795810719 } };
+    const more = () => f.call('continue','--record',first.run_record,'--wait-seconds','60');
+    assert.equal((await more()).status, 'failed');
+    const recover = async (receipt = evidence) => {
+      await writeFile(receiptPath, JSON.stringify(receipt));
+      return f.call('upload-recover', '--record', first.run_record, '--receipt-file', receiptPath);
+    };
+    const originalBytes = await readFile(part.path);
+    await writeFile(part.path, Buffer.alloc(part.bytes));
+    assert.match((await recover()).error, /Prepared audio changed/);
+    await writeFile(part.path, originalBytes);
+    assert.equal((await recover({ ...evidence, sha256: 'altered' })).status, 'recovery_failed');
+    assert.equal((await recover({ ...evidence, service_url: 'https://different.invalid' })).status, 'recovery_failed');
+    assert.equal((await recover({ ...evidence, file: audio.parts[12].path })).status, 'recovery_failed');
+    assert.equal(f.state.receiptGets, 0);
+    assert.equal(await readFile(first.run_record, 'utf8'), legacy);
+
+    f.state.receiptBytes = originalBytes;
+    const ready = await recover();
+    assert.equal(ready.status, 'upload_recovery_ready', JSON.stringify(ready));
+    assert.equal(ready.fragment_index, 11);
+    const childAfterRecovery = await readFile(audioPath, 'utf8');
+    const parentAfterRecovery = await readFile(first.run_record, 'utf8');
+    assert.equal(JSON.parse(parentAfterRecovery).attempts[0].state, 'active');
+    await writeFile(first.run_record, legacy); // Simulate termination after saving the receipt but before reopening the attempt.
+    assert.equal((await recover()).status, 'upload_recovery_ready');
+    assert.equal(await readFile(first.run_record, 'utf8'), parentAfterRecovery);
+    assert.equal(await readFile(audioPath, 'utf8'), childAfterRecovery);
+    assert.equal(f.state.receiptGets, 2);
+    assert.equal(f.state.uploads, 12);
+    assert.equal(f.state.posts.length, 11);
+
+    const result = await more();
+    assert.equal(result.status, 'delivered', JSON.stringify(result));
+    assert.equal(result.run_record, first.run_record);
+    assert.equal(f.state.submittedUrls[11], receiptUrl);
+    assert.equal(f.state.uploads, 13);
+    assert.equal(f.state.posts.length, 13);
+    assert.equal(f.state.queries.length, 0);
+    assert.equal(JSON.parse(await readFile(first.run_record, 'utf8')).id, run.id);
+    const completed = JSON.parse(await readFile(audioPath, 'utf8'));
+    assert.deepEqual(completed.parts.slice(0, 11), audio.parts.slice(0, 11));
+    assert.deepEqual(result.result.fragments.map((p: {path: string}) => p.path), audio.parts.map((p: {path: string}) => p.path));
+    assert.equal((await more()).status, 'delivered');
+    assert.equal(f.state.posts.length, 13);
+    assert.equal((await recover()).status, 'recovery_failed');
+  } finally { await f.close(); }
+});
+
+test('definite rejection waits for an explicit same-fragment retry and respects the server cooldown', async () => {
+  const f = await fixture();
+  try {
+    f.state.inline = true;
+    f.state.rejectUploadAt = 1;
+    f.state.retryAfter = '120';
+    const first = await f.start();
+    assert.equal(first.status, 'upload_rejected', JSON.stringify(first));
+    const more = () => f.call('continue','--record',first.run_record,'--wait-seconds','0');
+    const retry = (index: string) => f.call('upload-recover','--record',first.run_record,'--retry-fragment',index);
+    assert.equal((await more()).status, 'upload_rejected');
+    assert.match((await retry('1')).error, /current definitely rejected fragment/);
+    assert.match((await retry('0')).error, /waiting until/);
+    assert.equal(f.state.uploads, 1);
+    assert.equal(f.state.posts.length, 0);
+
+    const audioPath = first.result.transcription_record;
+    const audio = JSON.parse(await readFile(audioPath, 'utf8'));
+    audio.parts[0].upload.retry_not_before = Date.now() - 1; // Simulate the persisted cooldown expiring.
+    await writeFile(audioPath, JSON.stringify(audio));
+    assert.equal((await retry('0')).status, 'upload_recovery_ready');
+    const retryRecord = await readFile(audioPath, 'utf8');
+    assert.equal((await retry('0')).status, 'upload_recovery_ready');
+    assert.equal(await readFile(audioPath, 'utf8'), retryRecord);
+    assert.equal(f.state.uploads, 1);
+    assert.equal((await more()).status, 'delivered');
+    assert.equal((await more()).status, 'delivered');
+    assert.equal(f.state.uploads, 2);
+    assert.equal(f.state.posts.length, 1);
   } finally { await f.close(); }
 });
 

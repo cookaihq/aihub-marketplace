@@ -137,7 +137,16 @@ export function chooseBoundary(frames: EnergyFrame[], earliest: number, latest: 
   const low = eligible.reduce((a,b) => b.rms < a.rms || (b.rms === a.rms && b.time > a.time) ? b : a);
   return { time: low.time, kind: 'low_energy' };
 }
-/** PCM makes the capacity estimate independent of compression, then ffprobe/stat verify every output. */
+async function supportsFlac(source: AudioInfo, rate: number, contract: AudioContract): Promise<boolean> {
+  if (source.channels > 8 || rate > 655_350 || !contract.formats.includes('flac')) return false;
+  const options = { timeout: 10_000, windowsHide: true };
+  const { stdout: encoders } = await exec('ffmpeg', ['-hide_banner', '-encoders'], options);
+  if (!/^\s*A\S{5}\s+flac\s/m.test(encoders)) return false;
+  const { stdout: muxers } = await exec('ffmpeg', ['-hide_banner', '-muxers'], options);
+  return /^\s*E\s+flac\s/m.test(muxers);
+}
+
+/** Plan against PCM capacity, then measure the encoded bytes and verify coverage. */
 export async function prepareParts(source: AudioInfo, sourceIndex: number, contract: AudioContract, directory: string, remote = false): Promise<AudioPart[]> {
   assertOutsideInstallation(directory);
   if (canSendWhole(source, contract, remote)) return [{ ...source, index: 0, source_index: sourceIndex, start: 0, end: source.duration,
@@ -150,6 +159,7 @@ export async function prepareParts(source: AudioInfo, sourceIndex: number, contr
   const parts: AudioPart[] = [];
   let coreStart = 0; let overlapBefore = 0;
   const deadline = Date.now() + 30 * 60_000;
+  const useFlac = await supportsFlac(source, rate, contract);
   while (coreStart < source.duration - 0.0001) {
     if (parts.length >= 10_000 || Date.now() >= deadline) throw new Error('Audio preparation resource budget exhausted; no transcription was submitted.');
     const start = Math.max(0, coreStart - overlapBefore);
@@ -165,12 +175,25 @@ export async function prepareParts(source: AudioInfo, sourceIndex: number, contr
       overlapAfter = boundary === 'low_energy' ? OVERLAP_SECONDS : 0;
       end = coreEnd + overlapAfter;
     }
-    const path = join(directory, `part-${parts.length + 1}.wav`);
-    await emptyPrivateFile(path);
-    await exec('ffmpeg', ['-nostdin', '-v', 'error', ...INPUT_GUARDS, '-ss', String(start), '-i', source.path,
-      '-t', String(end-start), '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', '-ar', String(rate), '-y', path],
-    { timeout: Math.ceil(Math.min(10 * 60_000, Math.max(30_000, (end-start) * 1000))), maxBuffer: 1024 * 1024, windowsHide: true });
-    const actual = await probeAudio(path);
+    const encode = async (format: 'flac' | 'wav') => {
+      const timeout = Math.ceil(Math.min(deadline - Date.now(), 10 * 60_000, Math.max(30_000, (end-start) * 1000)));
+      if (timeout <= 0) throw new Error('Audio preparation resource budget exhausted; no transcription was submitted.');
+      const path = join(directory, `part-${parts.length + 1}.${format}`);
+      const codec = format === 'flac' ? ['-c:a', 'flac', '-sample_fmt', 's16', '-metadata_header_padding', '0'] : ['-c:a', 'pcm_s16le'];
+      await emptyPrivateFile(path);
+      await exec('ffmpeg', ['-nostdin', '-v', 'error', ...INPUT_GUARDS, '-ss', String(start), '-i', source.path,
+        '-t', String(end-start), '-map', '0:a:0', '-vn', ...codec, '-ar', String(rate), '-y', path],
+      { timeout, maxBuffer: 1024 * 1024, windowsHide: true });
+      const actual = await probeAudio(path);
+      if (actual.format !== format) throw new Error('Encoded fragment has an unexpected container.');
+      return actual;
+    };
+    let actual = await encode(useFlac ? 'flac' : 'wav');
+    if (actual.format === 'flac' && actual.bytes > byteBudget) {
+      // Incompressible PCM can grow in FLAC. Keep the same waveform boundary.
+      await rm(actual.path);
+      actual = await encode('wav');
+    }
     if (actual.bytes > byteBudget || actual.duration > contract.max_seconds * MARGIN || Math.abs(actual.duration - (end-start)) > 0.025 ||
       actual.channels !== source.channels || actual.sample_rate !== rate) throw new Error('Encoded fragment failed its measured size, duration, channels or coverage check; no upload was attempted.');
     parts.push({ ...actual, index: parts.length, source_index: sourceIndex, start, end, core_start: coreStart, core_end: coreEnd, boundary });

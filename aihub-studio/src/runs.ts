@@ -7,7 +7,7 @@ import { selectionPlan, type Candidate, type SelectionPlan } from './selection.j
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
 import { generate, resume, understand, nativeMusic, failureInfo, TaskPersistenceError } from './workflow.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
-import { recoverAudioUpload, runTranscription } from './audioRun.js';
+import { recoverAudioUpload, runTranscription, type AudioUploadRecovery } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
 import { generationModelAvailable } from './models.js';
 import { verifyReviewRecovery } from './reviewRecovery.js';
@@ -68,7 +68,7 @@ function output(run: RunRecord, record: string): Record<string, unknown> {
     attempts: run.attempts, excluded: run.plan.excluded,
     ...(last ? { result: last, files: last.files ?? [], model: last.model ?? run.attempts.at(-1)?.model, ...(last.task_id ? { task_id: last.task_id } : {}) } : {}),
     ...(run.confirmation ? { confirmation: run.confirmation } : {}),
-    ...(!['delivered', 'failed', 'no_compatible_model', 'attempt_limit'].includes(run.status)
+    ...(!['delivered', 'failed', 'no_compatible_model', 'attempt_limit', 'upload_rejected'].includes(run.status)
       ? { next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record,
         ...(run.confirmation ? ['--confirm', run.confirmation.token] : []), '--wait-seconds', '30'] } } : {}),
   };
@@ -91,7 +91,7 @@ async function available(client: AihubmaxClient, candidate: Candidate): Promise<
 /** A terminal task failure is distinct from a failed request, query or download. */
 function disposition(result: Record<string, unknown>): 'next' | 'stop' | 'recover' | 'done' {
   if (result.status === 'delivered') return 'done';
-  if (result.status === 'transcription_failed' || result.status === 'upload_rejected') return 'stop';
+  if (result.status === 'transcription_failed') return 'stop';
   if (result.status === 'remote_failed') {
     // The task is terminal, but an explicit error may be account/input/policy-wide.
     // Gateway public_task_error maps exhausted model channels/credentials to model_unavailable.
@@ -118,7 +118,7 @@ export async function startRun(cfg: LoadedConfig, request: Record<string, unknow
   return continueRun(cfg, record, waitSeconds);
 }
 
-export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, receipt: Record<string, unknown>) {
+export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, recovery: AudioUploadRecovery) {
   const record = resolve(recordInput);
   assertOutsideInstallation(record);
   return withJobLock(record, async () => {
@@ -127,13 +127,24 @@ export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, r
     const candidate = run.plan.candidates[run.cursor];
     const inputs = run.plan.request.inputs?.audios;
     const transcriptionRecord = join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json');
+    // Earlier releases stopped the outer attempt after a definite upload rejection.
+    const previousRejection = run.status === 'failed' && attempt?.state === 'finished' && attempt.result?.status === 'upload_rejected';
+    const activeUpload = attempt?.state === 'active' && !['failed', 'delivered', 'attempt_limit', 'no_compatible_model'].includes(run.status);
     if (cfg.skill !== 'aihub-audio' || run.confirmation || !candidate?.transcription || !candidate.params ||
-      !inputs || attempt?.state !== 'active' || attempt.audio_record !== transcriptionRecord) {
-      throw new Error('This run does not have an active Paraformer transcription to recover.');
+      !inputs || !attempt || attempt.model !== candidate.model || attempt.audio_record !== transcriptionRecord ||
+      (!activeUpload && !previousRejection)) {
+      throw new Error('This run does not have a recoverable Paraformer upload.');
     }
     const fragment = await recoverAudioUpload(cfg, transcriptionRecord, run.id, {
       model: candidate.model, params: candidate.params, inputs, service_url: run.service_url, credential_id: run.credential_id,
-    }, receipt);
+    }, recovery, previousRejection);
+    // Save the child first. Repeating recovery after an interruption between the two
+    // writes verifies the same receipt or retry and completes reopening the parent.
+    if (previousRejection) {
+      attempt.state = 'active';
+      run.status = 'upload_recovery_ready';
+      await saveRun(cfg, record, run);
+    }
     return { schema_version: 1, status: 'upload_recovery_ready', run_record: record, transcription_record: transcriptionRecord,
       fragment_index: fragment, next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record, '--wait-seconds', '30'] } };
   });

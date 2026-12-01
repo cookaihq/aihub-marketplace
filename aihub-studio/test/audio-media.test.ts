@@ -23,6 +23,7 @@ test('waveform segmentation prefers a longer pause, keeps all channels, and veri
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i]!;
       assert.ok(part.bytes <= contract.max_bytes * 0.9); assert.equal(part.channels, 2);
+      assert.equal(part.format, 'flac'); assert.equal(part.sample_rate, source.sample_rate);
       assert.ok(Math.abs(part.duration - (part.end-part.start)) < 0.025);
       if (i) assert.equal(part.core_start, parts[i-1]!.core_end);
     }
@@ -41,6 +42,35 @@ test('continuous opposite-phase stereo uses low-energy overlap, never cancellati
     assert.ok(parts[1]!.start < parts[0]!.end);
     assert.ok(parts[0]!.end-parts[1]!.start <= 0.801);
     assert.equal(parts.at(-1)!.end, 12);
+    for (const part of parts) {
+      const hashArgs = ['-c:a', 'pcm_s16le', '-f', 'hash', '-hash', 'sha256', 'pipe:1'];
+      const decoded = await exec('ffmpeg', ['-v', 'error', '-i', part.path, ...hashArgs]);
+      const original = await exec('ffmpeg', ['-v', 'error', '-ss', String(part.start), '-i', path,
+        '-t', String(part.end - part.start), ...hashArgs]);
+      assert.equal(part.format, 'flac');
+      assert.equal(decoded.stdout, original.stdout);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('falls back to WAV for channel counts FLAC cannot encode, preserving rate and coverage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aihub-multichannel-'));
+  try {
+    const path = join(dir, 'multichannel.wav');
+    await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'aevalsrc=0|0|0|0|0|0|0|0|0:s=8000:d=6', '-c:a', 'pcm_s16le', path]);
+    const source = await probeAudio(path);
+    const contract = audioContract('paraformer-v2'); contract.max_bytes = 700_000;
+    const parts = await prepareParts(source, 0, contract, join(dir, 'parts'));
+    assert.ok(parts.length > 1);
+    for (const part of parts) {
+      assert.equal(part.format, 'wav');
+      assert.equal(part.channels, 9);
+      assert.equal(part.sample_rate, 8000);
+      assert.ok(part.bytes <= contract.max_bytes * 0.9);
+    }
+    assert.equal(parts[0]!.core_start, 0);
+    assert.equal(parts.at(-1)!.core_end, source.duration);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

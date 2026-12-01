@@ -200,6 +200,9 @@ export function summarizeFeedback(output: RecordValue, events: readonly FailureE
   const stages: FailureEvent['stage'][] | undefined = status === 'remote_failed' ? ['remote_execution']
     : status === 'preflight_failed' ? ['registry'] : status === 'upload_rejected' ? ['upload'] : undefined;
   const explanation = cause(current, events, stages);
+  const recovery = status === 'upload_rejected' && typeof output.run_record === 'string'
+    ? '已完成的片段会保留。由 Agent 核验本片的已有上传回执，或在拒绝原因解决后为本片登记显式重传，然后继续同一转写。'
+    : '';
   const outcomes: Record<string, string> = {
     remote_failed: `${task}已被服务标记为执行失败，未取得完整结果。`,
     preflight_failed: `${task}在提交前的检查阶段未完成。`,
@@ -210,6 +213,6 @@ export function summarizeFeedback(output: RecordValue, events: readonly FailureE
     no_compatible_model: `${task}未找到满足当前要求的可用模型。`,
     attempt_limit: `${task}已达到本次允许的模型尝试次数，尚未取得完整结果。`,
   };
-  return finish(outcomes[status] ?? `${task}尚未完成，需要核对当前结果。`, explanation.advice, explanation.reason,
+  return finish(outcomes[status] ?? `${task}尚未完成，需要核对当前结果。`, explanation.advice + recovery, explanation.reason,
     operationContext({ ...current, ...(current.model ? {} : { model: output.model }) }, events.filter(e => !stages || stages.includes(e.stage)), keySource));
 }

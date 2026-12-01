@@ -96,7 +96,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" upload --skill "${AIHUB_CALLER}" \
   --input-file "/任务目录/upload-input.json"
 ```
 
-JSON 中 `path`、`url`、`base64` 必须且只能选一个。可选 `file_name`。本地 `path` 使用 multipart 文件流，须提供非空且不超过 20 MiB 的文件。需要转写录音时，将原路径交给 `audio-transcribe` 的 `plan/run`。Paraformer 的分片上传中断时，可使用已取得的回执通过 `upload-recover` 继续同一个 run。[大文件转写与恢复](audio-transcription.md)
+JSON 中 `path`、`url`、`base64` 必须且只能选一个。可选 `file_name`。本地 `path` 使用 multipart 文件流，须提供非空且不超过 20 MiB 的文件。需要转写录音时，将原路径交给 `audio-transcribe` 的 `plan/run`。Paraformer 分片上传中断或被拒时，使用 `upload-recover --receipt-file` 核验已有回执。明确被拒的分片可在排除原因后使用 `upload-recover --retry-fragment` 指定原片。返回 `upload_recovery_ready` 后通过 `continue` 接续同一 run。[大文件转写与恢复](audio-transcription.md)
 
 ```json
 {

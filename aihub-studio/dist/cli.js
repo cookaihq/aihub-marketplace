@@ -24,7 +24,7 @@ const FLAGS = {
     music: ['model', 'params-file', 'output-dir'],
     resume: ['record', 'wait-seconds'], task: ['task-id', 'media', 'output-dir', 'wait-seconds'],
     upload: ['input-file'],
-    'upload-recover': ['record', 'receipt-file'],
+    'upload-recover': ['record', 'receipt-file', 'retry-fragment'],
     plan: ['request-file'],
     run: ['request-file', 'output-dir', 'wait-seconds'],
     continue: ['record', 'confirm', 'wait-seconds'],
@@ -58,8 +58,9 @@ Commands:
   resume --record task.json [--wait-seconds 0..600]
   task --task-id ID --media TYPE --output-dir DIR [--wait-seconds 0..600]
   upload --input-file JSON
-  upload-recover --skill aihub-audio --record run.json --receipt-file JSON
-    Verify and attach a receipt to an uncertain Paraformer fragment; continue separately to submit.
+  upload-recover --skill aihub-audio --record run.json (--receipt-file JSON | --retry-fragment INDEX)
+    Attach a verified receipt or select the current definitively rejected fragment (zero-based).
+    Continue separately to perform the selected retry or submit transcription.
 Global configuration defaults to ~/.config/aihub-studio/, then ~/.config/<skill-name>/.env.
 AIHUB_GLOBAL_CONFIG_DIR in the default global .env and AIHUB_PROJECT_CONFIG_DIR in the original cwd's
 .env.local.aihub-studio select complete roots (including settings.json); environment selectors take priority.
@@ -202,8 +203,18 @@ async function mainWithDiagnostics(argv, events) {
                 output = await startRun(cfg, await jsonFile(required(flags, 'request-file')), typeof flags['output-dir'] === 'string' ? flags['output-dir'] : 'data/aihub-studio', wait(flags, 0));
             else if (command === 'continue')
                 output = await continueRun(cfg, required(flags, 'record'), wait(flags, 30), flags.confirm);
-            else if (command === 'upload-recover')
-                output = await recoverRunUpload(cfg, required(flags, 'record'), await jsonFile(required(flags, 'receipt-file')));
+            else if (command === 'upload-recover') {
+                const record = required(flags, 'record');
+                if (flags['retry-fragment'] !== undefined) {
+                    const index = String(flags['retry-fragment']);
+                    if (flags['receipt-file'] || !/^\d+$/.test(index) || !Number.isSafeInteger(Number(index))) {
+                        throw new Error('--retry-fragment requires a zero-based fragment index and cannot be combined with --receipt-file.');
+                    }
+                    output = await recoverRunUpload(cfg, record, { retryFragment: Number(index) });
+                }
+                else
+                    output = await recoverRunUpload(cfg, record, { receipt: await jsonFile(required(flags, 'receipt-file')) });
+            }
             else if (command === 'review-recover')
                 output = await recoverReviewCredential(cfg, required(flags, 'record'), required(flags, 'reason'));
             else if (command === 'review' || command === 'review-submit') {
