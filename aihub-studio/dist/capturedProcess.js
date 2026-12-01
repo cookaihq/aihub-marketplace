@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { join, resolve, toNamespacedPath } from 'node:path';
 import { promisify } from 'node:util';
 const exec = promisify(execFile);
@@ -18,7 +18,7 @@ export async function runCaptured(file, args, options = {}) {
         const { prepareCapture: _, ...native } = options;
         return exec(file, [...args], { ...native, encoding: options.encoding === 'buffer' ? 'buffer' : options.encoding ?? 'utf8', maxBuffer, timeout });
     }
-    const parent = resolve(options.cwd ?? process.cwd(), 'tmp', 'aihub-studio-process');
+    const cwd = resolve(options.cwd ?? process.cwd());
     const cancellation = new AbortController();
     const onUserAbort = () => cancellation.abort(abortError(options.signal));
     options.signal?.addEventListener('abort', onUserAbort, { once: true });
@@ -27,10 +27,16 @@ export async function runCaptured(file, args, options = {}) {
     let failed = false;
     const handles = [];
     try {
-        await mkdir(parent, { recursive: true });
-        // mkdtemp needs an extended-length Windows path even when mkdir succeeds
-        // with the same long parent. Preserve the actual project/cwd location.
-        directory = await mkdtemp(join(toNamespacedPath(parent), 'capture-'));
+        const projectTemp = join(cwd, '.tmp');
+        const tempEntry = await lstat(toNamespacedPath(projectTemp)).catch((error) => {
+            if (error.code === 'ENOENT')
+                return undefined;
+            throw error;
+        });
+        // Use a real project temp directory when available. Otherwise the
+        // workspace itself can hold a capture directory with no shared parent.
+        const parent = tempEntry?.isDirectory() ? projectTemp : cwd;
+        directory = await mkdtemp(join(toNamespacedPath(parent), '.aihub-studio-capture-'));
         const paths = [join(directory, 'stdout'), join(directory, 'stderr')];
         await options.prepareCapture?.(...paths, cancellation.signal);
         for (const path of paths)
@@ -39,7 +45,7 @@ export async function runCaptured(file, args, options = {}) {
             throw cancellation.signal.reason;
         const stdoutHandle = handles[0];
         const stderrHandle = handles[1];
-        const child = spawn(file, [...args], { cwd: options.cwd === undefined ? undefined : toNamespacedPath(resolve(options.cwd)), env: options.env,
+        const child = spawn(file, [...args], { cwd: options.cwd === undefined ? undefined : toNamespacedPath(cwd), env: options.env,
             windowsHide: options.windowsHide ?? true, stdio: ['ignore', stdoutHandle.fd, stderrHandle.fd] });
         let failure;
         let closed = false;

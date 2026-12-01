@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { runCaptured } from '../src/capturedProcess.js';
 import { runLocalTool } from '../src/localProcess.js';
 import { createPrivateFile } from '../src/privateFile.js';
@@ -14,11 +14,9 @@ async function workspace(run: (cwd: string) => Promise<void>): Promise<void> {
   try {
     await run(cwd);
     if (process.platform === 'win32') {
-      const entries = await readdir(join(cwd, 'tmp/aihub-studio-process')).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
-      });
-      assert.deepEqual(entries, []);
+      const entries = await readdir(cwd);
+      assert.ok(!entries.includes('tmp'), 'capture must not create a root tmp directory');
+      assert.deepEqual(entries.filter(name => name.startsWith('.aihub-studio-capture-')), []);
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
@@ -74,6 +72,45 @@ test('concurrent captures keep output isolated and remove temporary files', asyn
   const results = await Promise.all(Array.from({ length: 8 }, (_, i) => runCaptured(process.execPath,
     nodeArgs('setTimeout(()=>{process.stdout.write(process.argv[1]);process.stderr.write(process.argv[1]+"!")},Math.random()*20)', `job-${i}`), { cwd })));
   results.forEach((r, i) => { assert.equal(r.stdout, `job-${i}`); assert.equal(r.stderr, `job-${i}!`); });
+  assert.deepEqual(await readdir(cwd), []);
+}));
+
+test('Windows captures use an existing .tmp directory and preserve its contents', { skip: process.platform !== 'win32' }, async () => workspace(async cwd => {
+  const temp = join(cwd, '.tmp');
+  await mkdir(temp);
+  await writeFile(join(temp, 'keep'), 'existing project data');
+  const result = await runCaptured(process.execPath, nodeArgs('process.stdout.write("captured")'), {
+    cwd,
+    prepareCapture: async (stdout, stderr) => {
+      const directory = dirname(stdout);
+      assert.equal(dirname(directory), toNamespacedPath(temp));
+      assert.match(basename(directory), /^\.aihub-studio-capture-/);
+      assert.equal(dirname(stderr), directory);
+      await writeFile(stdout, '');
+      await writeFile(stderr, '');
+    },
+  });
+  assert.equal(result.stdout, 'captured');
+  assert.deepEqual(await readdir(temp), ['keep']);
+  assert.equal(await readFile(join(temp, 'keep'), 'utf8'), 'existing project data');
+}));
+
+test('Windows captures stay in cwd when .tmp is a junction', { skip: process.platform !== 'win32' }, async () => workspace(async cwd => {
+  const target = join(cwd, 'junction-target');
+  await mkdir(target);
+  await symlink(target, join(cwd, '.tmp'), 'junction');
+  const result = await runCaptured(process.execPath, nodeArgs('process.stdout.write("captured")'), {
+    cwd,
+    prepareCapture: async (stdout, stderr) => {
+      assert.equal(dirname(dirname(stdout)), toNamespacedPath(cwd));
+      assert.deepEqual(await readdir(target), []);
+      await writeFile(stdout, '');
+      await writeFile(stderr, '');
+    },
+  });
+  assert.equal(result.stdout, 'captured');
+  assert.deepEqual(await readdir(target), []);
+  assert.deepEqual((await readdir(cwd)).sort(), ['.tmp', 'junction-target']);
 }));
 
 test('private creation refuses existing files; protected captures and atomic records remain readable', async () => workspace(async cwd => {
@@ -91,6 +128,8 @@ test('private files, atomic records and protected captures work in deep Unicode 
   let deep = cwd;
   while (deep.length < 310) deep = join(deep, '中文 space deep segment');
   await mkdir(deep, { recursive: true });
+  const temp = join(deep, '.tmp');
+  await mkdir(temp);
   const file = join(deep, 'private 文件.json');
   await createPrivateFile(file);
   await writeFile(file, 'private');
@@ -101,7 +140,8 @@ test('private files, atomic records and protected captures work in deep Unicode 
   assert.equal(JSON.parse(await readFile(record, 'utf8')).revision, 2);
   const result = await runLocalTool(process.execPath, nodeArgs('process.stdout.write(process.argv[1])', 'deep 中文 output'), { cwd: deep });
   assert.equal(result.stdout, 'deep 中文 output');
-  if (process.platform === 'win32') assert.deepEqual(await readdir(join(deep, 'tmp/aihub-studio-process')), []);
+  assert.deepEqual((await readdir(deep)).sort(), ['.tmp', 'private 文件.json', 'record.json']);
+  assert.deepEqual(await readdir(temp), []);
 }));
 
 test('Windows time and cancellation budgets include private capture preparation', { skip: process.platform !== 'win32' }, async () => workspace(async cwd => {
@@ -117,7 +157,10 @@ test('Windows time and cancellation budgets include private capture preparation'
 
 test('failed capture preparation retains its original error and cleans partial files', { skip: process.platform !== 'win32' }, async () => workspace(async cwd => {
   const original = new Error('private preparation failed');
+  const temp = join(cwd, '.tmp');
+  await mkdir(temp);
   await assert.rejects(runCaptured(process.execPath, nodeArgs('process.exit(0)'), {
     cwd, prepareCapture: async stdout => { await writeFile(stdout, ''); throw original; },
   }), error => error === original);
+  assert.deepEqual(await readdir(temp), []);
 }));

@@ -1,4 +1,8 @@
-## AIhub Studio Plugin 6.6.3
+## AIhub Studio Plugin 6.6.4
+
+Windows 子进程捕获将临时文件写入工作目录中已有的 `.tmp/`。未找到实际的 `.tmp/` 目录时，会在工作目录直接创建本次调用独有的临时目录。结束后只清理本次调用创建的目录，项目根目录不会再出现由捕获创建的 `tmp/`。
+
+Windows 原生 Codex 0.172.0 的工作区沙箱已通过五个 Skill 的离线 `doctor`、合成音频处理及 11 项捕获回归。WorkBuddy 按用户确认本次跳过，macOS 待验。
 
 通用本地素材、Paraformer 分片和 AIhub 结果检查使用 multipart 文件流。每次上传最多等待 120 秒，单个文件仍使用 20 MiB 客户端上限。
 

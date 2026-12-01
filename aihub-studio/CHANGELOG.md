@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.6.4 — 2026-12-01
+
+- Windows 子进程捕获优先使用已有的实际 `.tmp/` 目录。没有可用的实际 `.tmp/` 时，在工作目录创建每次调用独有的临时目录，关闭句柄后清理。
+- 回归覆盖并发捕获、已有 `.tmp/` 内容保留、junction、准备失败清理和 Windows 长路径。
+- Windows 原生 Codex 0.172.0 工作区沙箱下，五个 Skill 的离线 `doctor`、合成音频处理和 11 项捕获回归通过。WorkBuddy 按用户确认本次跳过，macOS 待验。
+
 ## 6.6.3 — 2026-11-28
 
 - 通用本地上传、Paraformer 音频分片及 AIhub 结果检查使用 `/e/v1/files/upload/stream`。单文件客户端上限为 20 MiB，上传最长等待 120 秒。
