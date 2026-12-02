@@ -31,9 +31,11 @@ async function fixture(legacyReview = false) {
     if (req.url === '/v1/models') return json({ data: [{ id: 'paraformer-v2' }] });
     if (req.url === '/e/v1/configs/llm_generations_models') return json({ data: [{ id: 'gemini-4-hydrogen', capabilities: ['audio'] }] });
     if (req.method === 'POST') {
-      if (req.url === '/e/v1/files/upload/stream') {
-        const { bytes, filename } = await readMultipartUpload(req);
-        return json({ id: 'upload', url: `${base}/source.wav`, size: bytes.length, filename, created: 0 });
+      if (req.url === '/v3/task/submit') {
+        const { bytes, form, filename } = await readMultipartUpload(req);
+        assert.equal(form.get('model'), 'aihub-file-upload');
+        assert.equal(form.get('auto_cleanup'), null);
+        return json({ id: 'upload', url: `${base}/source.wav`, size: bytes.length, filename, created: 0, expires_at: 86400 });
       }
       let raw = ''; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);

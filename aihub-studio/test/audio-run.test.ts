@@ -13,7 +13,7 @@ const exec = promisify(execFile);
 async function fixture(large = false) {
   const dir = await mkdtemp(join(tmpdir(), 'aihub-audio-run-'));
   const source = join(dir, '录音.wav');
-  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${large ? 120 : 1}`, '-ac', '2', source]);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${large ? 300 : 1}`, '-ac', '2', source]);
   const state = { uploads: 0, posts: [] as string[], queries: [] as string[], queryFail: false, downloadFail: false, uploadFail: false,
     rejectUploadAt: 0, retryAfter: '', submitUnknown: false,
     terminal: false, terminalAt: 0, inline: false, visible: ['paraformer-v2','paraformer-8k-v2'], uploadSizes: [] as number[],
@@ -32,16 +32,17 @@ async function fixture(large = false) {
       return res.writeHead(state.receiptStatus).end(state.receiptBytes);
     }
     if (req.method === 'POST') {
-      if (req.url === '/e/v1/files/upload/stream') {
+      if (req.url === '/v3/task/submit') {
         const { bytes, form, filename } = await readMultipartUpload(req);
         state.uploads++; state.uploadSizes.push(bytes.length);
-        assert.equal(form.get('auto_cleanup'), 'false');
+        assert.equal(form.get('model'), 'aihub-file-upload');
+        assert.equal(form.get('auto_cleanup'), null);
         if (state.uploadFail) return json({ error: { code: 'uncertain' } }, 503);
         if (state.uploads === state.rejectUploadAt) {
           if (state.retryAfter) res.setHeader('Retry-After', state.retryAfter);
           return json({ error: { code: 'storage_quota_exceeded' } }, 403);
         }
-        return json({ id: `file-${state.uploads}`, size: bytes.length, filename, url: `${base}/uploaded/${state.uploads}`, created: 0 });
+        return json({ id: `file-${state.uploads}`, size: bytes.length, filename, url: `${base}/uploaded/${state.uploads}`, created: 0, expires_at: 86400 });
       }
       let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
       state.posts.push(body.model);
@@ -77,11 +78,11 @@ async function fixture(large = false) {
     close:async()=>{ server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); await rm(dir,{recursive:true,force:true}); } };
 }
 
-test('native packaged entry splits over 20 MiB, resumes query/download failures once, and delivers full structured text', async () => {
+test('native packaged entry splits over 50 MiB, resumes query/download failures once, and delivers full structured text', async () => {
   const f = await fixture(true);
   try {
     const start = await f.start(); assert.equal(start.status,'submitted', JSON.stringify(start)); assert.equal(f.state.posts.length,1);
-    assert.ok(start.result.fragments.length > 1); assert.ok(start.result.fragments.every((p: any)=>p.bytes <= 20*1024**2*0.9));
+    assert.ok(start.result.fragments.length > 1); assert.ok(start.result.fragments.every((p: any)=>p.bytes <= 50*1024**2*0.9));
     assert.ok(start.result.fragments.every((p: {path: string}) => p.path.endsWith('.flac')));
     assert.ok(start.result.fragments.reduce((total: number, p: {bytes: number}) => total + p.bytes, 0) < start.result.sources[0].bytes);
     const more = ()=>f.call('continue','--record',start.run_record,'--wait-seconds','0');
@@ -92,8 +93,8 @@ test('native packaged entry splits over 20 MiB, resumes query/download failures 
     assert.equal(done.status,'delivered'); assert.equal(f.state.posts.length,start.result.fragments.length); assert.equal(f.state.uploads,f.state.posts.length);
     const merged = JSON.parse(await readFile(done.files.find((file:any)=>file.mime_type==='application/json').path,'utf8'));
     assert.ok(merged.text.includes('片段1全文。\n后一句。')); assert.ok(merged.text.includes('片段2全文。\n后一句。'));
-    assert.ok(merged.segments[2].start > 80); assert.notEqual(merged.segments[0].speaker,merged.segments[2].speaker);
-    assert.ok(done.result_check.sources[0].path); assert.equal(done.result_check.sources[0].measurements.duration_seconds,120);
+    assert.ok(merged.segments[2].start > 200); assert.notEqual(merged.segments[0].speaker,merged.segments[2].speaker);
+    assert.ok(done.result_check.sources[0].path); assert.equal(done.result_check.sources[0].measurements.duration_seconds,300);
     const review = done.result_check;
     const assets = [...review.artifacts, ...review.sources];
     const report = join(f.dir,'partial-review.json');
@@ -132,6 +133,7 @@ test('registers a checked stream receipt for an interrupted old run and reuses i
     const audio = JSON.parse(await readFile(audioPath, 'utf8'));
     // Match the on-disk 6.6.2 child contract and state after the caller was killed.
     audio.contract.upload.endpoint = '/e/v1/files/upload/base64';
+    audio.contract.upload.max_bytes = 20 * 1024 * 1024;
     audio.parts[0].upload = { state: 'uploading' };
     await writeFile(audioPath, JSON.stringify(audio));
     const part = audio.parts[0];
@@ -331,5 +333,39 @@ test('a terminal failure after partial success preserves completed parts without
     assert.ok(first.files.length > 0);
     const next = await f.call('continue','--record',first.run_record);
     assert.equal(next.status,'failed'); assert.equal(f.state.posts.length,2);
+  } finally { await f.close(); }
+});
+
+test('retries a rejected fragment on a legacy 6.6.5 stream-contract run via aihub-file-upload without re-submitting delivered fragments', async () => {
+  const f = await fixture();
+  try {
+    f.state.inline = true;
+    f.state.rejectUploadAt = 2;
+    await writeFile(f.request, JSON.stringify({ operation: 'audio-transcribe', original_request: '接续 6.6.5 遗留长录音',
+      inputs: { audios: [f.source, f.source] } }));
+    const first = await f.start('--wait-seconds', '60');
+    assert.equal(first.status, 'upload_rejected', JSON.stringify(first));
+    assert.equal(first.result.fragment_index, 1);
+    assert.equal(f.state.posts.length, 1);
+    assert.equal(f.state.uploads, 2);
+
+    const run = JSON.parse(await readFile(first.run_record, 'utf8'));
+    const audioPath = run.attempts[0].audio_record;
+    const audio = JSON.parse(await readFile(audioPath, 'utf8'));
+    // Replicate a 6.6.3/6.6.5 on-disk transcription contract (20 MiB stream upload).
+    audio.contract.upload = { endpoint: '/e/v1/files/upload/stream', max_bytes: 20 * 1024 * 1024, basis: 'client-adapter-bound' };
+    await writeFile(audioPath, JSON.stringify(audio));
+
+    const ready = await f.call('upload-recover', '--record', first.run_record, '--retry-fragment', '1');
+    assert.equal(ready.status, 'upload_recovery_ready', JSON.stringify(ready));
+    assert.equal(ready.fragment_index, 1);
+
+    const done = await f.call('continue', '--record', first.run_record, '--wait-seconds', '60');
+    assert.equal(done.status, 'delivered', JSON.stringify(done));
+    assert.equal(f.state.uploads, 3);
+    assert.equal(f.state.posts.length, 2);
+    const completed = JSON.parse(await readFile(audioPath, 'utf8'));
+    assert.deepEqual(completed.parts[0], audio.parts[0]);
+    assert.equal(completed.parts[1].upload.result.expires_at, 86400);
   } finally { await f.close(); }
 });

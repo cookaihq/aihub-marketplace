@@ -3,9 +3,13 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 
-export const STREAM_UPLOAD_ENDPOINT = '/e/v1/files/upload/stream';
-export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+export const FILE_UPLOAD_ENDPOINT = '/v3/task/submit';
+export const FILE_UPLOAD_MODEL = 'aihub-file-upload';
+export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 export const UPLOAD_TIMEOUT_MS = 120_000;
+export const LEGACY_STREAM_UPLOAD_ENDPOINT = '/e/v1/files/upload/stream';
+export const LEGACY_BASE64_UPLOAD_ENDPOINT = '/e/v1/files/upload/base64';
+export const LEGACY_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
 export interface UploadReceipt {
   id: string;
@@ -13,6 +17,14 @@ export interface UploadReceipt {
   url: string;
   size: number;
   created: number;
+  expires_at?: number;
+}
+
+export function validateUploadFileName(raw: string): string {
+  if (!raw || raw.length > 255 || raw === '.' || raw === '..' || /[/\\\x00-\x1f\x7f]/.test(raw)) {
+    throw new Error('file_name must be a valid file name (1-255 characters, without path separators, "."/"..", or control characters).');
+  }
+  return raw;
 }
 
 export function verifiedReceipt(value: unknown, size: number): UploadReceipt | undefined {
@@ -21,10 +33,19 @@ export function verifiedReceipt(value: unknown, size: number): UploadReceipt | u
   if (typeof file.id !== 'string' || !file.id.trim() || typeof file.filename !== 'string' || !file.filename.trim() ||
     typeof file.created !== 'number' || !Number.isSafeInteger(file.created) || file.created < 0 ||
     file.size !== size || typeof file.url !== 'string') return;
+  if (file.expires_at !== undefined &&
+    (typeof file.expires_at !== 'number' || !Number.isSafeInteger(file.expires_at) || file.expires_at < 0)) return;
   try {
     const url = new URL(file.url);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
-    return { id: file.id, filename: file.filename, url: url.href, size, created: file.created };
+    return {
+      id: file.id,
+      filename: file.filename,
+      url: url.href,
+      size,
+      created: file.created,
+      ...(file.expires_at !== undefined ? { expires_at: file.expires_at } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -68,16 +89,17 @@ export class FileUploadBody {
   }
 }
 
-export async function prepareFileUpload(path: string, options: { fileName?: string; autoCleanup?: boolean; expectedBytes?: number }) {
+export async function prepareFileUpload(path: string, options: { fileName?: string; expectedBytes?: number } = {}) {
+  const fileName = validateUploadFileName(options.fileName !== undefined ? options.fileName : basename(path));
   const info = await stat(path);
   if (!info.isFile() || !info.size || info.size > UPLOAD_MAX_BYTES) {
-    throw new Error('Local upload must be a nonempty file no larger than 20 MiB. Use an accessible URL for larger files.');
+    throw new Error('Local upload must be a nonempty file no larger than 50 MiB (52,428,800 bytes). Use an accessible URL for larger files.');
   }
   if (options.expectedBytes !== undefined && info.size !== options.expectedBytes) {
     throw new Error('Local file no longer matches the prepared fragment size.');
   }
   return new FileUploadBody(path, info.size, info.mtimeMs, {
-    file_name: options.fileName || basename(path),
-    ...(options.autoCleanup !== undefined ? { auto_cleanup: String(options.autoCleanup) } : {}),
+    model: FILE_UPLOAD_MODEL,
+    file_name: fileName,
   });
 }

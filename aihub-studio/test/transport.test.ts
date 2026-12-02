@@ -6,6 +6,8 @@ import { setImmediate as immediate, setTimeout as delay } from "node:timers/prom
 import test from "node:test";
 import { AihubmaxClient, ApiError, PollBudgetExceededError } from "../src/apiClient.js";
 import { loadCatalog, resolveEntry } from "../src/catalog.js";
+import { collectRequestErrors } from "../src/diagnostics.js";
+import { prepareFileUpload, UPLOAD_MAX_BYTES, verifiedReceipt } from "../src/fileUpload.js";
 import { readMultipartUpload } from "./fixture-transport.js";
 
 async function withGateway(listener: RequestListener, run: (client: AihubmaxClient) => Promise<void>) {
@@ -28,23 +30,51 @@ function failure(status: number, retryAfter?: string): Response {
   });
 }
 
-test('a file upload can wait past the normal 30 second request timeout without sending twice', async () => {
+test('a file upload uses aihub-file-upload, preserves expires_at, and waits past the normal 30 second timeout without sending twice', async () => {
   const source = 'test/transport.test.ts';
   const bytes = await readFile(source);
   let posts = 0;
   await withGateway(async (request, response) => {
     posts++;
-    assert.equal(request.url, '/e/v1/files/upload/stream');
+    assert.equal(request.url, '/v3/task/submit');
     const received = await readMultipartUpload(request);
     assert.deepEqual(received.bytes, bytes);
+    assert.equal(received.form.get('model'), 'aihub-file-upload');
     assert.equal(received.form.get('file_name'), '原始 文件.ts');
+    assert.equal(received.form.get('auto_cleanup'), null);
     await delay(31_000);
     response.end(JSON.stringify({ id: 'slow-file', filename: '原始 文件.ts', url: 'https://example.test/file',
-      size: received.bytes.length, created: 1 }));
+      size: received.bytes.length, created: 1, expires_at: 86401 }));
   }, async client => {
     const receipt = await client.uploadFile(source, { fileName: '原始 文件.ts' });
     assert.equal(receipt.id, 'slow-file');
+    assert.equal(receipt.expires_at, 86401);
     assert.equal(posts, 1);
+  });
+});
+
+test('file upload validates file_name, receipt expires_at, and classifies /v3/task/submit upload errors as upload stage', async () => {
+  const source = 'test/transport.test.ts';
+  assert.equal(UPLOAD_MAX_BYTES, 50 * 1024 * 1024);
+  for (const invalidName of ['', '.', '..', 'a/b.png', 'a\\b.png', 'bad\nname.png', 'x'.repeat(256)]) {
+    await assert.rejects(prepareFileUpload(source, { fileName: invalidName }), /file_name must be a valid file name/);
+  }
+  assert.equal(verifiedReceipt({ id: 'f1', filename: 'a.bin', url: 'https://example.test/a', size: 10, created: 1, expires_at: 86401 }, 10)?.expires_at, 86401);
+  assert.equal(verifiedReceipt({ id: 'f1', filename: 'a.bin', url: 'https://example.test/a', size: 10, created: 1, expires_at: -1 }, 10), undefined);
+  assert.equal(verifiedReceipt({ id: 'f1', filename: 'a.bin', url: 'https://example.test/a', size: 10, created: 1, expires_at: 'bad' }, 10), undefined);
+  await withGateway((request, response) => {
+    assert.equal(request.url, '/v3/task/submit');
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { code: 'bad_request', message: 'Uploaded file exceeds the 50 MB limit' } }));
+    });
+  }, async client => {
+    const stages = await collectRequestErrors(async events => {
+      await assert.rejects(client.uploadFile(source), (error: unknown) => error instanceof ApiError && error.status === 400);
+      return events.map(event => event.stage);
+    });
+    assert.deepEqual(stages, ['upload']);
   });
 });
 

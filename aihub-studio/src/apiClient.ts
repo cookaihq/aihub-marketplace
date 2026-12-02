@@ -1,9 +1,9 @@
 /** HTTP contracts migrated from aihub-mcp f027798; no MCP runtime dependency. */
 import { AIHUB_SERVICE_URL, type Config } from "./config.js";
 import { randomUUID } from 'node:crypto';
-import { observeExchange, observeRequestError, observeTerminalTask } from './diagnostics.js';
+import { observeExchange, observeRequestError, observeTerminalTask, type Stage } from './diagnostics.js';
 import { redactEvidence, type HttpEvidence } from './diagnosticEvidence.js';
-import { FileUploadBody, prepareFileUpload, STREAM_UPLOAD_ENDPOINT, UPLOAD_TIMEOUT_MS, verifiedReceipt, type UploadReceipt } from './fileUpload.js';
+import { FILE_UPLOAD_ENDPOINT, FileUploadBody, prepareFileUpload, UPLOAD_TIMEOUT_MS, verifiedReceipt, type UploadReceipt } from './fileUpload.js';
 
 export type TaskStatus = "pending" | "processing" | "completed" | "failed";
 
@@ -99,6 +99,8 @@ export interface RequestOptions {
   deadline?: number;
   /** Headers from the final, successfully parsed response only. */
   onResponseHeaders?: (headers: Headers) => void;
+  /** Explicit diagnostic stage override when endpoint path is shared across capabilities. */
+  stage?: Stage;
 }
 
 const MAX_ATTEMPTS = 3;
@@ -188,6 +190,7 @@ export class AihubmaxClient {
     }
     // Serialize before sending. Circular JSON and invalid parameters are local errors.
     const fileBody = body instanceof FileUploadBody ? body : undefined;
+    const errorStage = opts.stage ?? (fileBody ? 'upload' : undefined);
     const multipart = body instanceof FormData;
     const serializedBody = multipart ? body : fileBody || body === undefined ? undefined : JSON.stringify(body);
     const evidenceBody = fileBody?.evidence ?? (multipart ? Object.fromEntries([...body.entries()].map(([key, value]) =>
@@ -233,7 +236,7 @@ export class AihubmaxClient {
         if (response && response.status >= 400 && response.status < 500 && response.status !== 429) {
           const error = this.toApiError(response.status, "服务端拒绝请求，错误响应体未完整收到。", false,
             response.headers.get('x-request-id') ?? undefined, uploadRetryNotBefore(fileBody, response));
-          await observeRequestError(error, method, path, await capture(null));
+          await observeRequestError(error, method, path, await capture(null), errorStage);
           throw error;
         }
         const definitelyNotSent = !response && isPreSendNetworkError(cause);
@@ -246,7 +249,7 @@ export class AihubmaxClient {
           response?.status ?? 0, "network", ambiguous ? "ambiguous" : "network_error", undefined, ambiguous, retryable);
         const timeoutStage = errorChain(cause).some(item => /timeout|abort/i.test(`${item.name} ${item.code}`))
           ? (response ? 'response_body' : 'request_before_response_headers') : null;
-        await observeRequestError(error, method, path, await capture(null, retryable && attempt + 1 < MAX_ATTEMPTS, timeoutStage));
+        await observeRequestError(error, method, path, await capture(null, retryable && attempt + 1 < MAX_ATTEMPTS, timeoutStage), errorStage);
         if (retryable && attempt + 1 < MAX_ATTEMPTS) {
           await this.waitForRetry(retryDelayMs(response, attempt), attempt, error, opts);
           continue;
@@ -265,7 +268,7 @@ export class AihubmaxClient {
             `服务地址固定为 ${AIHUB_SERVICE_URL}，请检查网络代理或服务响应。` +
             (isWrite ? "写入结果不明，请勿自动重新提交。" : "")),
             response.status, "protocol", "invalid_response", undefined, isWrite);
-          await observeRequestError(error, method, path, await capture(text));
+          await observeRequestError(error, method, path, await capture(text), errorStage);
           throw error;
         }
         const evidence = await capture(parsed);
@@ -281,7 +284,7 @@ export class AihubmaxClient {
         uploadRetryNotBefore(fileBody, response));
       let responseBody: unknown = text;
       try { responseBody = JSON.parse(text); } catch { /* Preserve non-JSON response as text. */ }
-      await observeRequestError(error, method, path, await capture(responseBody, error.retryable && !isWrite && attempt + 1 < MAX_ATTEMPTS));
+      await observeRequestError(error, method, path, await capture(responseBody, error.retryable && !isWrite && attempt + 1 < MAX_ATTEMPTS), errorStage);
       if (error.retryable && !isWrite && attempt + 1 < MAX_ATTEMPTS) {
         await this.waitForRetry(retryDelayMs(response, attempt), attempt, error, opts);
         continue;
@@ -394,15 +397,15 @@ export class AihubmaxClient {
     throw new PollBudgetExceededError(taskId, lastTask);
   }
 
-  async uploadFile(path: string, options: { fileName?: string; autoCleanup?: boolean; expectedBytes?: number } = {}): Promise<UploadReceipt> {
+  async uploadFile(path: string, options: { fileName?: string; expectedBytes?: number } = {}): Promise<UploadReceipt> {
     const body = await prepareFileUpload(path, options);
-    const uploaded = await this.request<UploadReceipt>('POST', STREAM_UPLOAD_ENDPOINT, body, { timeoutMs: UPLOAD_TIMEOUT_MS });
+    const uploaded = await this.request<UploadReceipt>('POST', FILE_UPLOAD_ENDPOINT, body, { timeoutMs: UPLOAD_TIMEOUT_MS, stage: 'upload' });
     const receipt = verifiedReceipt(uploaded, body.size);
     if (!receipt) {
       const evidence = this.evidenceFor(uploaded);
       const error = new ApiError('Upload response did not identify the local file bytes; upload outcome is unknown.',
         evidence?.response.http_status ?? 0, 'protocol', 'invalid_response', undefined, true);
-      await observeRequestError(error, 'POST', STREAM_UPLOAD_ENDPOINT, evidence);
+      await observeRequestError(error, 'POST', FILE_UPLOAD_ENDPOINT, evidence, 'upload');
       throw error;
     }
     return { ...uploaded, ...receipt };

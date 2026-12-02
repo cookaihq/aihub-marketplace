@@ -243,7 +243,7 @@ test('CLI upload validates one source, transfers the local bytes, and never repe
     if (mode === 'disconnect') { res.destroy(); return; }
     if (mode === '502') { res.writeHead(502).end('{"error":{"message":"gateway failed after upload"}}'); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ id: 'uploaded-file', filename: 'reference.bin', url: `${base}/files/uploaded.bin`, size: bytes.length, created: 1 }));
+    res.end(JSON.stringify({ id: 'uploaded-file', filename: 'reference.bin', url: `${base}/files/uploaded.bin`, size: bytes.length, created: 1, expires_at: 86401 }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -271,11 +271,14 @@ test('CLI upload validates one source, transfers the local bytes, and never repe
       assert.equal(outcome.json.id, 'uploaded-file');
       assert.equal(outcome.json.url, `${base}/files/uploaded.bin`);
       assert.equal(outcome.json.size, bytes.length);
+      assert.equal(outcome.json.expires_at, 86401);
       assert.equal(posts.length, 1);
-      assert.equal(posts[0]!.path, '/e/v1/files/upload/stream');
+      assert.equal(posts[0]!.path, '/v3/task/submit');
       assert.equal(posts[0]!.authorization, `Bearer ${key}`);
       assert.equal(posts[0]!.filename, 'reference.bin');
+      assert.equal(posts[0]!.body.model, 'aihub-file-upload');
       assert.equal(posts[0]!.body.file_name, 'reference.bin');
+      assert.equal(posts[0]!.body.auto_cleanup, undefined);
       assert.deepEqual(posts[0]!.file, bytes);
       const file = await fetch(outcome.json.url, { signal: AbortSignal.timeout(2_000) });
       assert(file.ok);

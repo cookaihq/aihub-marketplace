@@ -9,6 +9,7 @@ import { extractDocumentText } from './documentText.js';
 import { readRunForLocalReview, readRunMetadata, assertRunScope, type RunRecord } from './runs.js';
 import { appendRecoveryEvent, recoveryRecord, localFileHash, verifyLocalFile, type ReviewRecoveryBinding } from './reviewRecovery.js';
 import { bindDiagnosticRecord, observedErrorStage } from './diagnostics.js';
+import { UPLOAD_MAX_BYTES } from './fileUpload.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord, type SavedFile } from './state.js';
 import { resume, understand, upload, adoptTask, failureInfo, TaskPersistenceError } from './workflow.js';
 import { assertAudioRunBinding, readAudioRun } from './audioRun.js';
@@ -232,15 +233,15 @@ async function runExternal(cfg: LoadedConfig, review: ReviewRecord, path: string
     review.provider = 'aihub';
     review.stage = 'local_inspection';
     const settings = cfg.resultCheck ?? RESULT_CHECK_DEFAULTS;
-    if (review.sources.some(s => s.path && (s.bytes ?? Infinity) > 20 * 1024 * 1024)) {
-      review.status = 'unavailable'; review.reason = '原录音超过检查上传器的 20 MiB 限制；请由宿主检查保存的完整录音和分段覆盖，不能用转写成功或抽样代表全量语义检查。'; return;
+    if (review.sources.some(s => s.path && (s.bytes ?? Infinity) > UPLOAD_MAX_BYTES)) {
+      review.status = 'unavailable'; review.reason = '原录音超过检查上传器的 50 MiB 限制；请由宿主检查保存的完整录音和分段覆盖，不能用转写成功或抽样代表全量语义检查。'; return;
     }
     const content: Array<Record<string, unknown>> = [];
     const needed = new Set(review.sources.map(s => s.type.replace('_url', '').replace('image', 'vision')));
     for (const a of review.artifacts) {
       const kind = a.mime_type.split('/')[0]!;
       if (['image', 'video', 'audio'].includes(kind)) {
-        if (a.bytes > 20 * 1024 * 1024) { review.status = 'unavailable'; review.reason = '产物超过现有 20 MiB 本地上传限制；请用宿主工具检查，不能缩小或截断产物后宣称完整检查。'; return; }
+        if (a.bytes > UPLOAD_MAX_BYTES) { review.status = 'unavailable'; review.reason = '产物超过现有 50 MiB 本地上传限制；请用宿主工具检查，不能缩小或截断产物后宣称完整检查。'; return; }
         needed.add(kind === 'image' ? 'vision' : kind);
       }
       else if (a.text === undefined) { review.status = 'unavailable'; review.reason = '没有可读取的文档/文本内容；不能直接向多模态接口发送未验证支持的 ZIP/DOCX。'; return; }

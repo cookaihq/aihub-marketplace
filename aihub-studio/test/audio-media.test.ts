@@ -75,8 +75,9 @@ test('falls back to WAV for channel counts FLAC cannot encode, preserving rate a
 });
 
 test('whole-file eligibility uses actual model, format, duration and upload channel independently', () => {
-  const info = { path: '/recording.wav', bytes: 25*1024**2, duration: 600, sample_rate: 16000, channels: 1, format: 'wav', sha256: 'fixture' };
+  const info = { path: '/recording.wav', bytes: 55*1024**2, duration: 600, sample_rate: 16000, channels: 1, format: 'wav', sha256: 'fixture' };
   const standard = audioContract('paraformer-v2');
+  assert.equal(canSendWhole({ ...info, bytes: 50*1024**2 }, standard, false), true);
   assert.equal(canSendWhole(info, standard, false), false);
   assert.equal(canSendWhole(info, standard, true), true);
   assert.equal(canSendWhole({ ...info, duration: 43201 }, standard, true), false);

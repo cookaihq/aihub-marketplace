@@ -88,11 +88,11 @@ export function observedErrorStage(error) {
     return [...(context.getStore()?.events ?? [])].reverse().find(e => e.code === (error.code ?? 'unknown_error') &&
         e.message === error.message && e.request_id === (error.requestId ?? null))?.stage;
 }
-export async function observeRequestError(error, method, path, evidence) {
+export async function observeRequestError(error, method, path, evidence, stageOverride) {
     const c = context.getStore();
     if (!c || error.type === 'validation' || error.code === 'deadline_exceeded')
         return;
-    const stage = stageFor(method, path);
+    const stage = stageOverride ?? stageFor(method, path);
     const taskId = stage === 'query' ? decodeURIComponent(path.split('?')[0].split('/').at(-1)) : undefined;
     c.events.push({ id: evidence?.id ?? randomUUID(), at: evidence?.at ?? new Date().toISOString(), stage,
         http_status: evidence?.response.http_status ?? null, http_status_source: evidence?.response.http_status ? 'client_response' : 'not_observed',

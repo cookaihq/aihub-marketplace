@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { runLocalTool as exec } from './localProcess.js';
 import { createPrivateFile } from './privateFile.js';
 import { assertOutsideInstallation } from './state.js';
-import { STREAM_UPLOAD_ENDPOINT, UPLOAD_MAX_BYTES } from './fileUpload.js';
+import { FILE_UPLOAD_ENDPOINT, UPLOAD_MAX_BYTES } from './fileUpload.js';
 
 export const SOURCE_MAX_BYTES = 8 * 1024 ** 3;
 const MARGIN = 0.9;
@@ -25,7 +25,7 @@ export function audioContract(model: string): AudioContract {
   return { model, max_bytes: 2_000_000_000, max_seconds: 12 * 3600,
     formats: ['aac', 'amr', 'avi', 'flac', 'flv', 'm4a', 'mkv', 'mov', 'mp3', 'mp4', 'mpeg', 'ogg', 'opus', 'wav', 'webm', 'wma', 'wmv'],
     ...(model === 'paraformer-8k-v2' ? { sample_rate: 8000 } : {}),
-    upload: { endpoint: STREAM_UPLOAD_ENDPOINT, max_bytes: UPLOAD_MAX_BYTES, basis: 'client-adapter-bound' },
+    upload: { endpoint: FILE_UPLOAD_ENDPOINT, max_bytes: UPLOAD_MAX_BYTES, basis: 'client-adapter-bound' },
     source: 'https://docs.aihubmax.com/openapi/zh/paraformer-v2.json' };
 }
 export function remoteAudio(input: string): boolean { return /^https?:\/\//i.test(input); }

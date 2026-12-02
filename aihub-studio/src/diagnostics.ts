@@ -8,7 +8,7 @@ import { assertOutsideInstallation, withJobLock, writePrivateRecord, writePrivat
 import { jsonBlock, localLink, redactEvidence, upstreamEvidence, type HttpEvidence } from './diagnosticEvidence.js';
 import { summarizeFeedback } from './userFeedback.js';
 
-type Stage = 'registry' | 'submission' | 'query' | 'upload' | 'remote_execution' | 'other';
+export type Stage = 'registry' | 'submission' | 'query' | 'upload' | 'remote_execution' | 'other';
 export interface FailureEvent {
   id: string; at: string; stage: Stage; http_status: number | null; http_status_source: string;
   code: string; message: string | null; ambiguous: boolean; request_id?: string | null; task_id?: string;
@@ -79,10 +79,10 @@ export function observedErrorStage(error: ApiError): Stage | undefined {
   return [...(context.getStore()?.events ?? [])].reverse().find(e => e.code === (error.code ?? 'unknown_error') &&
     e.message === error.message && e.request_id === (error.requestId ?? null))?.stage;
 }
-export async function observeRequestError(error: ApiError, method: string, path: string, evidence?: HttpEvidence): Promise<void> {
+export async function observeRequestError(error: ApiError, method: string, path: string, evidence?: HttpEvidence, stageOverride?: Stage): Promise<void> {
   const c = context.getStore();
   if (!c || error.type === 'validation' || error.code === 'deadline_exceeded') return;
-  const stage = stageFor(method, path);
+  const stage = stageOverride ?? stageFor(method, path);
   const taskId = stage === 'query' ? decodeURIComponent(path.split('?')[0]!.split('/').at(-1)!) : undefined;
   c.events.push({ id: evidence?.id ?? randomUUID(), at: evidence?.at ?? new Date().toISOString(), stage,
     http_status: evidence?.response.http_status ?? null, http_status_source: evidence?.response.http_status ? 'client_response' : 'not_observed',

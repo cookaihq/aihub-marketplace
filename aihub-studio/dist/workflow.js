@@ -8,7 +8,7 @@ import { validateGeneration, generationModelAvailable } from './models.js';
 import { speechParameters } from './speech.js';
 import { SUNO_MODELS, sunoParameters } from './suno.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
-import { UPLOAD_MAX_BYTES } from './fileUpload.js';
+import { LEGACY_UPLOAD_MAX_BYTES } from './fileUpload.js';
 import { transcriptText } from './transcript.js';
 import { ELEVEN_AUDIO_MODELS, ELEVEN_MUSIC_MODEL, ELEVEN_VOICE_MODELS, VOICE_DESIGN_MODEL, VOICE_CREATE_MODEL, SCRIBE_MODELS, elevenAudioParameters } from './elevenlabs.js';
 import { voiceObject, voiceDesign, createdVoice, previewOutput, designBinding, selectionParams, SAVE_VOICE_ID_NOTICE } from './voiceCreation.js';
@@ -810,7 +810,7 @@ export async function upload(cfg, input) {
         }
         else {
             const base64 = input.base64;
-            if (base64.length > Math.ceil(UPLOAD_MAX_BYTES / 3) * 4 + 256)
+            if (base64.length > Math.ceil(LEGACY_UPLOAD_MAX_BYTES / 3) * 4 + 256)
                 throw new Error('Base64 upload exceeds the 20 MiB limit.');
             data = await client.uploadBase64(base64, name);
         }

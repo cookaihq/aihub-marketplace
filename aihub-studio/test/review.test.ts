@@ -35,11 +35,13 @@ async function fixture(audio = false) {
       return json({ data: [{ id: 'text-only', capabilities: [] }, ...(state.visible ? [{ id: checker, capabilities: state.capabilities }] : [])] });
     }
     if (req.method === 'POST') {
-      if (req.url === '/e/v1/files/upload/stream') {
+      if (req.url === '/v3/task/submit') {
         const upload = await readMultipartUpload(req);
+        assert.equal(upload.form.get('model'), 'aihub-file-upload');
+        assert.equal(upload.form.get('auto_cleanup'), null);
         state.uploads++;
         assert.deepEqual(upload.bytes, bytes, 'review uploads the actual delivered file');
-        return json({ id: 'uploaded-artifact', filename: upload.form.get('file_name') ?? upload.filename, url: `${base}/asset`, size: bytes.length, created: 0 });
+        return json({ id: 'uploaded-artifact', filename: upload.form.get('file_name') ?? upload.filename, url: `${base}/asset`, size: bytes.length, created: 0, expires_at: 86400 });
       }
       let raw = ''; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);

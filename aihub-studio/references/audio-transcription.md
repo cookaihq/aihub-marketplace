@@ -22,7 +22,7 @@
 
 来源：[AIhub Paraformer OpenAPI](https://docs.aihubmax.com/openapi/zh/paraformer-v2.json)，2026-10-28 核对。`cohere-transcribe` 尚无已核实的自动处理映射，本流程明确拒绝；Scribe 按上述独立合同处理，不能借用 Paraformer 的限制。
 
-本地文件通过 `/e/v1/files/upload/stream` 以 multipart 发送，单文件客户端上限为 **20 MiB**。可以整段提交的 URL 直接传给模型。程序先下载 URL 快照以测量并保留原音频，下载失败时在提交前停止。URL 内容应在整个任务期间保持不变。
+本地文件通过 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`）发送，单文件客户端上限为 **50 MiB**（52,428,800 字节），返回公开直链与默认 24 小时过期时间（`expires_at`）。可以整段提交的 URL 直接传给模型。程序先下载 URL 快照以测量并保留原音频，下载失败时在提交前停止。URL 内容应在整个任务期间保持不变。
 
 `plan` 不联网，展示精确候选的契约；`run` 探测音频并给出实际分段。候选切换时重新检查模型约束、采样率、格式、大小与时长，复用已保存源快照，不用新配置或修改后的原文件替换录音。用户指定模型仍固定，既有 fallback 策略继续生效。
 
@@ -38,7 +38,7 @@
 
 `run_record` 是统一恢复入口。`audio-sources/sources.json` 和源快照保存在 run 目录下；`attempt-N/transcription.json` 保存当前模型契约、源与分片哈希、边界、上传结果及各片段 `task.json`。原始结构化结果保留在对应片段任务目录。
 
-每段上传前落盘意图，禁用服务端自动清理其他素材。每段生成前落盘任务记录。查询或下载失败时通过原任务 ID 恢复，已完成片段继续用于合并。
+每段上传前落盘意图；通过 `aihub-file-upload` 临时上传不占用旧 TempStore 配额。每段生成前落盘任务记录。查询或下载失败时通过原任务 ID 恢复，已完成片段继续用于合并。
 
 `--wait-seconds` 控制本轮轮询等待，准备超过本轮预算时先保存已准备的分片。流式上传单次最多等待 120 秒。调用方的进程时限需要覆盖实际准备、上传、转写提交和轮询，进程被提前终止可能留下上传或提交不明。可以直接运行 Studio 的 `continue --record ...` 并让进程自然退出。
 
@@ -59,14 +59,14 @@
 在原业务工作目录用原凭证执行 `upload-recover`。使用已确认来自同一服务与凭证的本地 JSON 回执，保留其中的 URL 在本机。JSON 需要包含 `run_id`、`credential_id`、`service_url`、`endpoint`、`upload_http_status`（200）、`file`、`bytes`、`sha256` 和 `receipt`。其中 `file` 是保存的分片路径，可相对于原业务工作目录。`receipt` 包含服务返回的 `id`、`filename`、`url`、`size` 和 `created`。
 
 ```powershell
-$aihubPlugin = '<Studio 6.6.5 或兼容新版的目录>'
+$aihubPlugin = '<Studio 6.6.6 或兼容新版的目录>'
 $asrRecord = '<原 run.json 的完整路径>'
 $uploadReceipt = '<本机上传回执 JSON 的完整路径>'
 & "$aihubPlugin/scripts/aihub.ps1" upload-recover --skill aihub-audio --record $asrRecord --receipt-file $uploadReceipt
 if ($LASTEXITCODE -ne 0) { throw '回执登记未通过。请检查返回原因。' }
 ```
 
-入口核对原 run、凭证和当前尚无转写提交的分片，再匿名回读 URL，核对字节数和 SHA-256。可恢复上传结果不明、上传中断和明确被拒的分片，也可重新打开旧版因 `upload_rejected` 结束的原尝试。返回 `upload_recovery_ready` 后用 `continue` 接续，复用已完成片段和刚登记的上传文件。两份记录的保存之间若中断，使用同一回执再登记一次。上传接口标注文件在 72 小时后过期，请在有效期内核验并接续。[AIhub 上传合同](https://docs.aihubmax.com/openapi/zh/upload-stream.json)
+入口核对原 run、凭证和当前尚无转写提交的分片，再匿名回读 URL，核对字节数和 SHA-256。可恢复上传结果不明、上传中断和明确被拒的分片，也可重新打开旧版因 `upload_rejected` 结束的原尝试，同时兼容 6.5/6.6 旧契约记录与回执。返回 `upload_recovery_ready` 后用 `continue` 接续，复用已完成片段和刚登记的上传文件。两份记录的保存之间若中断，使用同一回执再登记一次。`aihub-file-upload` 临时文件默认至少保留 24 小时（`expires_at`），请在有效期内核验并接续。[AIhub File Upload 说明](https://api.aihubmax.com/pricing/aihub-file-upload)
 
 #### 显式重传被拒的当前分片
 
@@ -78,7 +78,7 @@ if ($LASTEXITCODE -ne 0) { throw '回执登记未通过。请检查返回原因�
 
 重叠先按实际重叠区间、文字和时间去重；没有可用词时间时仅消除边界精确重复，不能全篇删同句。无法可靠匹配时保留两侧并提示复核，删除记录在 `duplicates`。说话人标识包含源、片段、声道；`speaker_alignment=fragment-local` 表示同号 speaker 不能证明跨片段为同一个人。
 
-结果检查读取完整源快照及产物。转写成功、分片覆盖校验或抽听均不代表全量语义检查通过。`review.sources` 给出原录音路径、哈希和时长；完整覆盖要求实际听过的完整时间区间及 `audio_checked`。AIhub 检查上传器仍有 20 MiB 上限，完整原录音超过时报告 `unavailable`，由宿主检查并披露观察范围。
+结果检查读取完整源快照及产物。转写成功、分片覆盖校验或抽听均不代表全量语义检查通过。`review.sources` 给出原录音路径、哈希和时长；完整覆盖要求实际听过的完整时间区间及 `audio_checked`。AIhub 检查上传器有 50 MiB 上限，完整原录音超过时报告 `unavailable`，由宿主检查并披露观察范围。
 
 ### 已交付转写更换检查凭证
 

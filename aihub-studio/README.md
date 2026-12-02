@@ -1,4 +1,10 @@
-## AIhub Studio Plugin 6.6.5
+## AIhub Studio Plugin 6.6.6
+
+全插件本地文件上传（CLI `upload --path`、Paraformer 音频分片及 AIhub 外部结果检查）已切换为免费配套的 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`）。单文件客户端上限提升至 50 MiB（52,428,800 字节），不再受旧 300 MB TempStore 配额约束，同步返回公开直链与默认 24 小时过期时间（`expires_at`）。已创建的 6.5/6.6 历史转写 run 可通过 `upload-recover` + `continue` 保留已完成片段，改用新接口续传剩余分片。五个内置 Skill 同步更新：Audio 6.5.5、Image / Video 3.4.7、Music 5.3.7、Understanding 3.3.7。
+
+Windows 原生 Codex 0.172.0 工作区沙箱已通过整包安装、五个 Skill 发现与 `doctor`、本地上传、旧 6.6.5 拒绝分片续传及 50 MiB 以上 FLAC 分片转写离线闭环。按 2026-12-02 规则不使用 WorkBuddy 测试，macOS 待验。
+
+## 6.6.5 上传拒绝恢复与 FLAC 分片
 
 Paraformer 现在可接续因分片上传被拒而停止的旧任务。可以对 Agent 说：“用原转写记录和这个上传回执接着处理，保留已完成的片段。”如果没有可用回执，可以在解决拒绝原因后，请 Agent 重传原来被拒的那一片。[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)
 
@@ -298,7 +304,7 @@ Design 按实际返回试听文本的 Unicode 字符收费，基础价 USD 0.08 
 - **账号与 Key：**只需配置 `AIHUB_API_KEY`（调用服务的密钥），服务地址固定为 `https://api.aihubmax.com`。实际调用还取决于这把 Key 的模型授权、账号额度与所需模型能力；账号可用不代表每把 Key 都能调用同一模型。
 - **运行工具：**添加插件市场需要 Git；运行任务需要 Node.js 18 或更新版本，以及 FFmpeg 中的 `ffprobe`；录音转写还需要 `ffmpeg` 分析与处理音频。可以让 Agent 检查并指导安装；Plugin 本身不会自动安装系统工具或本机模型，也不需要另行启动 MCP 服务。
 - **Windows 文件保护：**保存私有任务、诊断或检查记录时需要系统自带的 Windows PowerShell 5.1 和支持访问权限的文件系统。程序在写入内容前限制为当前用户与 SYSTEM 可访问；无法设置或回读权限时停止保存并报告原因。只读配置检查不要求 FFmpeg 或这一步保存能力。
-- **输入素材：**把文件放在 Agent 能访问的位置，或提供服务能访问的链接。录音转写可直接提供大文件，程序会按模型及上传限制自动处理；其他任务的本地上传仍限 20 MiB，更大素材使用模型支持的远程链接。
+- **输入素材：**把文件放在 Agent 能访问的位置，或提供服务能访问的链接。录音转写可直接提供大文件，程序会按模型及上传限制自动处理；其他任务的本地上传限 50 MiB（52,428,800 字节），更大素材使用模型支持的远程链接。
 
 **历史 1.2.0 验证范围：**Windows 原生已通过三宿主完整 Plugin 安装与 Skill 发现；Codex 默认沙箱及 WorkBuddy 已通过凭证缺项转交、手填、恢复与最小回退，Claude Code 已通过自然请求触发，配置闭环未实测。Secret Book 2.5.2 真实表配置、恢复与清理已通过。这些结果只覆盖配置能力，不代表新的 `setup-api-key` 转交已完成宿主验收。历史版本在 macOS 上直接运行共用程序，已完成部分图片生成、语音、转写、音乐、图片理解和 PDF 转换请求；Seedance 2.5、音画同步与数字人、Gemini 原生音乐，以及三宿主中的完整媒体业务仍需各自验收。Linux、WSL 与本版 macOS 流程尚未验证。
 
@@ -499,7 +505,7 @@ AIHUB_RESULT_CHECK_MODELS=gemini-4-hydrogen
 
 开关只接受 `1` 或 `0`。provider 可为 `auto`（上述默认流程）、`host`（只用 Agent 自身能力）或 `aihub`（直接使用 AIhub）。模型可配置逗号分隔的有序列表，程序在提交前选择首个可见且能力匹配的型号；检查失败后不会自动再调用第二个型号。明确要求重新检查时才会提交新检查请求。
 
-AIhub 检查需要上传实际产物，单个产物沿用 20 MiB 限制，超过时需宿主直接检查。文档正文提取不能证明排版、嵌入图片或公式完全保真，Agent 会说明实际检查范围。操作和限制详见 [结果检查说明](references/result-checks.md)。
+AIhub 检查需要上传实际产物，单个产物沿用 50 MiB 限制，超过时需宿主直接检查。文档正文提取不能证明排版、嵌入图片或公式完全保真，Agent 会说明实际检查范围。操作和限制详见 [结果检查说明](references/result-checks.md)。
 
 ## 请求出错后的本地报告
 

@@ -4,26 +4,30 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { AihubmaxClient, ApiError } from './apiClient.js';
 import { credentialId, sanitized } from './config.js';
 import { downloadAssets } from './download.js';
-import { STREAM_UPLOAD_ENDPOINT, UPLOAD_TIMEOUT_MS, verifiedReceipt } from './fileUpload.js';
+import { FILE_UPLOAD_ENDPOINT, LEGACY_BASE64_UPLOAD_ENDPOINT, LEGACY_STREAM_UPLOAD_ENDPOINT, LEGACY_UPLOAD_MAX_BYTES, UPLOAD_TIMEOUT_MS, verifiedReceipt, } from './fileUpload.js';
 import { audioContract, audioHash, checkAudioTools, prepareParts, probeAudio, remoteAudio, snapshotAudio, SOURCE_MAX_BYTES } from './audioMedia.js';
 import { mergeTranscripts } from './transcript.js';
 import { outputDirectory, withAuxiliaryOutputs } from './taskInfo.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord, writePrivateText } from './state.js';
 import { adoptTask, failureInfo, generate, resume, TaskPersistenceError } from './workflow.js';
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const LEGACY_UPLOAD_ENDPOINT = '/e/v1/files/upload/base64';
+const ACCEPTED_UPLOAD_ENDPOINTS = [FILE_UPLOAD_ENDPOINT, LEGACY_STREAM_UPLOAD_ENDPOINT, LEGACY_BASE64_UPLOAD_ENDPOINT];
 const preparationHash = (v) => hash({ sources: v.sources,
     parts: v.parts.map(({ upload: _upload, result: _result, task_record: _task, ...part }) => part) });
 export function assertAudioRunBinding(value, expected) {
     const { model, params, inputs } = expected;
     const contract = audioContract(model);
-    // Schema 1 runs prepared by 6.5/6.6 stored the previous upload endpoint.
-    // Accept that exact contract for recovery while sending new files via stream.
-    const legacyContract = { ...contract, upload: { ...contract.upload, endpoint: LEGACY_UPLOAD_ENDPOINT } };
+    // Schema 1 runs prepared by 6.5/6.6 stored the previous 20 MiB upload endpoints.
+    // Accept those exact contracts for recovery while sending new files via aihub-file-upload.
+    const acceptedContracts = [
+        contract,
+        { ...contract, upload: { endpoint: LEGACY_STREAM_UPLOAD_ENDPOINT, max_bytes: LEGACY_UPLOAD_MAX_BYTES, basis: contract.upload.basis } },
+        { ...contract, upload: { endpoint: LEGACY_BASE64_UPLOAD_ENDPOINT, max_bytes: LEGACY_UPLOAD_MAX_BYTES, basis: contract.upload.basis } },
+    ];
     const storedContract = hash(value.contract);
     if (value.binding !== hash({ model, params, inputs }) || value.service_url !== expected.service_url ||
         value.credential_id !== expected.credential_id || value.model !== model ||
-        (storedContract !== hash(contract) && storedContract !== hash(legacyContract))) {
+        !acceptedContracts.some(item => storedContract === hash(item))) {
         throw new Error('Transcription model, contract, inputs or account changed; restore the saved context instead of editing an active run.');
     }
     if (value.prepared && value.preparation_hash !== preparationHash(value))
@@ -122,7 +126,7 @@ export async function recoverAudioUpload(cfg, record, runId, binding, recovery, 
         const evidence = recovery.receipt;
         if (evidence.run_id !== runId || evidence.credential_id !== value.credential_id ||
             evidence.service_url !== value.service_url || evidence.upload_http_status !== 200 ||
-            ![STREAM_UPLOAD_ENDPOINT, LEGACY_UPLOAD_ENDPOINT].some(endpoint => endpoint === evidence.endpoint) ||
+            !ACCEPTED_UPLOAD_ENDPOINTS.some(endpoint => endpoint === evidence.endpoint) ||
             typeof evidence.file !== 'string' || !evidence.file) {
             throw new Error('The upload receipt does not match this prepared run, service or original credential.');
         }
@@ -273,7 +277,7 @@ export async function runTranscription(cfg, options) {
                             part.upload = { state: 'uploading' };
                             await save();
                             try {
-                                const uploaded = await new AihubmaxClient(cfg).uploadFile(part.path, { autoCleanup: false, expectedBytes: part.bytes });
+                                const uploaded = await new AihubmaxClient(cfg).uploadFile(part.path, { expectedBytes: part.bytes });
                                 part.upload = { state: 'known', url: uploaded.url, result: { ...uploaded } };
                             }
                             catch (error) {

@@ -1,3 +1,10 @@
+## 6.6.6 — 2026-12-02
+
+- 全插件本地文件上传（CLI `upload --path`、Paraformer 音频分片及 AIhub 外部结果检查）切换为 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`），单文件客户端上限提升至 50 MiB（52,428,800 字节），移除 `auto_cleanup`，校验 `file_name`，保留回执 `expires_at` 并将上传错误继续归类为 `stage: 'upload'`。`upload --url` 与 `upload --base64` 保持原接口。
+- 兼容既有 6.5/6.6 转写 run 契约（`stream`/`base64` 20 MiB），历史 `upload_rejected` / 中断任务可通过 `upload-recover` + `continue` 保留已完成片段并用新接口续传剩余分片。
+- 五个内置 Skill 同步升 PATCH：Audio 6.5.5、Image / Video 3.4.7、Music 5.3.7、Understanding 3.3.7。
+- Windows 原生 Codex 0.172.0 工作区沙箱通过整包安装、五个 Skill 发现与 `doctor`、本地上传、旧 6.6.5 拒绝分片续传与新 FLAC 分片合成验收。按 2026-12-02 规则不使用 WorkBuddy 测试，macOS 待验。
+
 ## 6.6.5 — 2026-12-02
 
 - `upload-recover` 支持为旧 `failed` run 中明确被拒的 Paraformer 分片登记回执，核验原凭证、分片字节和 SHA-256 后接续同一 run。复用已交付片段及原分片计划。
