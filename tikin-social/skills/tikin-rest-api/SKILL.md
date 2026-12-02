@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "4.2.2"
-description: v4.2.2｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、/api/v1/{platform}/... 路径、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "4.2.3"
+description: v4.2.3｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、/api/v1/{platform}/... 路径、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -135,13 +135,15 @@ every tikin skill.** Other skills point here instead of restating the numbers.
 ### Timeouts and retries
 
 The shared helper implements 30-second API requests and a 90-second invocation budget.
-At most 3 attempts are allowed in a transient failure sequence for verified reads explicitly
-marked `side_effects: false`, using 1s/2s fallback backoff. Valid numeric/date Retry-After
+At most 3 attempts are allowed in a transient failure sequence for verified reads, using 1s/2s
+fallback backoff. Set `side_effects: false` when constructing a verified read. Valid numeric/date Retry-After
 is honored in full and persists across processes. A wait beyond the time budget returns
 `cooldown` with the next allowed time. Temporary connection errors, HTTP 429/5xx and
-recognized temporary JSON business errors share this limit. Parameter, authentication,
-permission, balance, certificate and terminal task failures stop; unknown business
-codes are not assumed retryable. Deterministic 4xx stop. Unknown operations and
+recognized temporary JSON business errors share this limit. For HTTP 400, the helper requires
+Tikin's JSON `detail.message` to start with `Request failed. Please retry.` and include
+`You won't be charged for this request.` An explicit validation error takes precedence.
+Other HTTP 400 responses, HTTP 422, and parameter, authentication, permission, balance,
+certificate and terminal task errors stop. Unknown operations and
 GET calls that may create tasks retain write protection; only DNS failure or connection
 refusal proves nothing was sent. An ambiguous result preserves the original record and
 must not be replayed. Use an existing task's query if available.

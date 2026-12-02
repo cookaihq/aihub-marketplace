@@ -1,5 +1,11 @@
 # tikin Social
 
+## 4.3.2 可重试的 HTTP 400
+
+当 Tikin 的 HTTP 400 响应明确提示重试且本次未扣费时，共享请求工具会对已确认可安全重放的读取自动退避，最多尝试三次。参数校验错误、其他 HTTP 400 和可能产生副作用的请求遇到这类错误时直接结束。重试用尽后，本地报告会显示实际 HTTP 状态、尝试次数和服务端请求 ID（如有）。
+
+Windows 原生 146 项自动化测试通过。Codex 0.172.0 通过原生安装入口加载候选包，在默认沙箱中使用本机合成服务完成重试恢复和耗尽验证。macOS 待验。
+
 ## 4.3.1 错误反馈与自动重试
 
 失败回复会点明 aihub-tikin，简短说明任务影响、已确认原因和下一步，最多附一个“查看错误详情”链接。正文不会再被诊断文件的完整路径占满；完整证据继续保存在本机，已有可用内容会先交付。
@@ -77,7 +83,7 @@ posts, profiles, comments, search results and trends, download media, and analyz
 TikTok, Douyin, Instagram, YouTube, Twitter/X, Threads, Xiaohongshu and more through
 [tikin](https://tikin.net). The `tikin-social` Plugin includes 17 `tikin-*` Skills.
 
-Plugin version: **4.3.1**. `tikin-setup` is **4.3.1**, the 15 other business Skills are **4.2.2**, and `tikin-endpoint-discovery` is **3.2.2**. All 17 entries support the configuration shortcut and continue to ship as one Plugin.
+Plugin version: **4.3.2**. `tikin-setup` is **4.3.2**, the 15 business Skills are **4.2.3**, and `tikin-endpoint-discovery` is **3.2.3**. All 17 entries support the configuration shortcut and ship as one Plugin.
 
 New API runs require the Agent to supply a concise task name; existing records resume by their saved paths. The retained second-batch catalog contains 1029 operations and the first-batch catalog contains 919. Neither catalog is evidence of live availability.
 

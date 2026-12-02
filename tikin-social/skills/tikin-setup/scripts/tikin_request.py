@@ -159,9 +159,22 @@ def business_error(body, path=''):
     return None, None
 
 
-def failure_kind(status, error, business, remote_failed):
-    """Only explicit error codes establish a retryable business failure."""
+def retryable_tikin_400(body):
+    """Match the Tikin HTTP 400 envelope that promises a retry without a charge."""
+    detail = body.get('detail') if isinstance(body, dict) else None
+    if not isinstance(detail, dict):
+        return False
+    message = detail.get('message')
+    return (body.get('code', 400) in (400, '400') and detail.get('code', 400) in (400, '400')
+            and isinstance(message, str) and message.lstrip().startswith('Request failed. Please retry.')
+            and "You won't be charged for this request." in message)
+
+
+def failure_kind(status, error, business, remote_failed, body):
     code = str(business.get('code', '') if isinstance(business, dict) else business or '').strip().lower()
+    if (status == 400 and error is None and not remote_failed and code in ('', '400')
+            and retryable_tikin_400(body)):
+        return 'service'
     for kind, codes in PERMANENT_ERRORS.items():
         if str(status) in codes or code in codes:
             return kind
@@ -396,8 +409,10 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             remote_failed = bool(task_id and business) or isinstance(task_body, dict) and task_body.get('status') in ('failed', 'error')
             failed = error is not None or status is None or not 200 <= status < 300 or business is not None
             not_sent = status is None and isinstance(error, (socket.gaierror, ConnectionRefusedError))
-            kind = failure_kind(status, error, business, remote_failed) if failed else None
-            transient = kind in ('timeout', 'connection', 'network', 'rate_limited', 'service')
+            kind = failure_kind(status, error, business, remote_failed, result_body) if failed else None
+            # The HTTP 400 retry contract applies only to replay-safe reads.
+            transient = (kind in ('timeout', 'connection', 'network', 'rate_limited', 'service')
+                         and (status != 400 or replay_safe))
             ambiguous = not replay_safe and not not_sent and (error is not None or transient or (status is not None and status >= 500))
             if regression and not not_sent and error is not None:
                 ambiguous = True
@@ -432,11 +447,15 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 state['pending_writes'] = sorted(pending)
             if failed:
                 detail = business if isinstance(business, dict) else {'message': business}
+                request_id = response_headers.get('x-request-id')
+                if status == 400 and kind == 'service':
+                    detail = result_body['detail']
+                    request_id = request_id or detail.get('request_id')
                 event = redact({'id': 'task-' + hashlib.sha256(str(task_id).encode()).hexdigest() if task_id else evidence['id'],
                                 'at': at, 'stage': 'remote_execution' if remote_failed else 'request',
                                 'http_status': status, 'http_status_source': 'client_response' if status else 'not_received',
                                 'task_id': task_id, 'task_status': task_body.get('status') if remote_failed else None,
-                                'request_id': response_headers.get('x-request-id'), 'ambiguous': ambiguous,
+                                'request_id': request_id, 'ambiguous': ambiguous,
                                 'failure_kind': kind, 'timeout_stage': timeout_stage,
                                 'code': detail.get('code'), 'message': detail.get('message') or (str(error) if error else None),
                                 'exchange_id': evidence['id'], 'upstream': upstream_fields(result_body)}, secrets)

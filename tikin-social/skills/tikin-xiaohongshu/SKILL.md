@@ -1,8 +1,8 @@
 ---
 name: tikin-xiaohongshu
 metadata:
-  version: "4.2.2"
-description: v4.2.2｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
+  version: "4.2.3"
+description: v4.2.3｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
 ---
 
 # Xiaohongshu / RedNote / 小红书 (via tikin)
@@ -74,6 +74,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 {
   "original_request": "<用户原始需求原文>",
   "method": "GET",
+  "side_effects": false,
   "path": "/api/v1/xiaohongshu/app_v2/search_notes",
   "query": {
     "keyword": "护肤",
@@ -94,8 +95,8 @@ section. When the budget ends the loop, report it as `budget exhausted` — page
 whether more remains, and the cursor/page to resume from — instead of presenting a partial pull as
 complete.
 
-Transient errors (429/5xx/timeouts): follow the **Reliability** section in `tikin-rest-api` —
-let the shared executor enforce side effects, the full cooldown and remaining attempt budget.
+For temporary errors, let the shared request helper enforce replay safety, the full cooldown
+and remaining attempt budget. See [Reliability](../tikin-rest-api/SKILL.md#reliability).
 Do not add an outer retry loop or resubmit an unknown operation.
 
 ## Hand off to task skills

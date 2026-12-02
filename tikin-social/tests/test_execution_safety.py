@@ -16,6 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'skills/tikin-setup/scripts/tikin-config'
+RETRYABLE_400 = {'detail': {'code': 400, 'request_id': 'synthetic-tikin-request', 'message': (
+    'Request failed. Please retry. Check the docs below to verify your parameters, test with the default '
+    "demo parameters, and send the response JSON to support. You won't be charged for this request.")}}
 
 
 class ExecutionSafetyTests(unittest.TestCase):
@@ -157,6 +160,89 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertGreater(result['retry_after_seconds'], 290)
         self.assertEqual(result['response_headers']['retry-after'], date)
         self.assertEqual(len(self.calls), 1)
+
+    def test_tikin_http_400_retries_the_same_read_and_recovers(self):
+        self.responses = [(400, {}, RETRYABLE_400), (200, {}, {'data': {'text': 'recovered'}})]
+        result = self.request({'side_effects': False, 'query': {'note_id': 'synthetic-note'},
+                               'path': '/api/v1/xiaohongshu/app_v2/get_video_note_detail'})
+        self.assertEqual((result['status'], result['attempts']), ('ok', 2))
+        self.assertEqual(result['response']['data']['text'], 'recovered')
+        self.assertFalse(result['feedback']['show_notice'])
+        self.assertEqual(self.calls, [('GET', '/api/v1/xiaohongshu/app_v2/get_video_note_detail?note_id=synthetic-note', b'')] * 2)
+        record = json.loads(Path(result['record']).read_text(encoding='utf-8'))
+        first = record['exchanges'][0]
+        self.assertEqual(first['failure_kind'], 'service')
+        self.assertTrue(first['retry_scheduled'])
+        self.assertGreaterEqual(first['retry_delay_ms'], 1000)
+
+    def test_tikin_http_400_exhaustion_retains_the_actual_error_and_attempt_count(self):
+        self.responses = [(400, {'Retry-After': '0'}, RETRYABLE_400)]
+        spec = {'side_effects': False}
+        result = self.request(spec)
+        self.assertEqual((result['status'], result['http_status'], result['attempts']), ('failed', 400, 3))
+        self.assertIn('aihub-tikin 返回暂时性服务错误，已自动尝试 3 次', result['feedback']['user_notice'])
+        diagnostic = json.loads(Path(result['feedback']['diagnostic']).read_text(encoding='utf-8'))
+        self.assertEqual([item['retry_scheduled'] for item in diagnostic['exchanges']], [True, True, False])
+        latest = diagnostic['events'][-1]
+        self.assertEqual(latest['http_status_source'], 'client_response')
+        self.assertEqual(latest['failure_kind'], 'service')
+        self.assertFalse(latest['ambiguous'])
+        self.assertEqual(latest['code'], 400)
+        self.assertEqual(latest['request_id'], RETRYABLE_400['detail']['request_id'])
+        self.assertEqual(latest['message'], RETRYABLE_400['detail']['message'])
+        self.assertNotIn(latest['message'], json.dumps(result['response']))
+        self.assertEqual(self.request(spec, result['record'])['status'], 'retry_exhausted')
+        self.assertEqual(len(self.calls), 3)
+
+    def test_tikin_http_400_cooldown_is_preserved_on_resume(self):
+        self.responses = [(400, {'Retry-After': '3600'}, RETRYABLE_400)]
+        spec = {'side_effects': False, 'time_budget_seconds': 1}
+        result = self.request(spec)
+        self.assertEqual(result['status'], 'cooldown')
+        self.assertGreater(result['retry_after_seconds'], 3500)
+        record = json.loads(Path(result['record']).read_text(encoding='utf-8'))
+        self.assertFalse(record['exchanges'][0]['retry_scheduled'])
+        self.assertEqual(record['exchanges'][0]['retry_blocked_reason'], 'time_budget')
+        self.assertEqual(self.request(spec, result['record'])['status'], 'cooldown')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_client_errors_without_the_tikin_http_400_contract_stop(self):
+        detail = RETRYABLE_400['detail']
+        cases = (
+            (400, {'detail': 'invalid URL'}),
+            (400, b'Bad Request'),
+            (400, {'detail': {'message': 'Request failed. Please retry.'}}),
+            (400, {'detail': {'message': "You won't be charged for this request."}}),
+            (400, {'message': detail['message']}),
+            (400, {'detail': {**detail, 'code': 'validation_error'}}),
+            (400, {**RETRYABLE_400, 'error': {'code': 'invalid_parameter'}}),
+            (400, {**RETRYABLE_400, 'code': 'invalid_parameter'}),
+            (422, {'detail': [{'loc': ['query', 'note_id'], 'type': 'missing'}]}),
+            (422, RETRYABLE_400),
+        )
+        for status, payload in cases:
+            with self.subTest(status=status, payload=payload):
+                self.responses = [(status, {}, payload)]
+                before = len(self.calls)
+                result = self.request({'side_effects': False})
+                self.assertEqual((result['status'], result['http_status'], result['attempts']), ('failed', status, 1))
+                self.assertIn('aihub-tikin 返回参数错误', result['feedback']['user_notice'])
+                self.assertEqual(len(self.calls), before + 1)
+
+    def test_tikin_http_400_does_not_replay_operations_that_may_write(self):
+        self.responses = [(400, {}, RETRYABLE_400)]
+        cases = ({'method': 'POST', 'side_effects': False}, {'side_effects': True},
+                 {'path': '/api/v1/youtube/web_v2/get_video_captions', 'side_effects': False})
+        for spec in cases:
+            with self.subTest(spec=spec):
+                before = len(self.calls)
+                result = self.request(spec)
+                self.assertEqual((result['status'], result['http_status'], result['attempts']), ('failed', 400, 1))
+                state = json.loads(Path(result['record']).read_text(encoding='utf-8'))
+                first = state['exchanges'][0]
+                self.assertEqual(first['retry_policy'], 'may-have-side-effects')
+                self.assertFalse(first['retry_scheduled'])
+                self.assertEqual(len(self.calls), before + 1)
 
     def test_disconnect_before_headers_is_retried_and_recovers_through_the_cli(self):
         self.responses = [(None, {}, None), (200, {}, {'data': {'text': 'available'}})]

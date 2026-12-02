@@ -61,8 +61,8 @@ verified reads, with 1s/2s fallback backoff and the complete valid numeric/date
 `Retry-After`. It never shortens a server cooldown. When the wait exceeds the time
 budget it returns `cooldown`, `not_before` and `retry_after_seconds`; continue with
 the same record after that time. The attempt count and cooldown survive process
-replacement. Timeouts, disconnects, HTTP 429/5xx and explicitly recognized temporary
-JSON business errors are retried only when replay is safe. Parameter, authentication,
+replacement. Timeouts, disconnects, HTTP 429/5xx, [Tikin's retryable HTTP 400 response](../../tikin-rest-api/SKILL.md#timeouts-and-retries),
+and explicitly recognized temporary JSON business errors use the same retry budget for verified reads. Parameter, authentication,
 permission, balance and terminal task errors stop without retry; unknown business
 codes are not assumed temporary. Deterministic 4xx are not retried. Only DNS failure or connection refusal
 proves a write was not sent. HTTP 5xx/429, a timeout or disconnect can leave writes,
