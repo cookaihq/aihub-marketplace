@@ -142,7 +142,7 @@ class Integration(unittest.TestCase):
         for caller in ('aihub-image', 'aihub-audio', 'aihub-video', 'aihub-music', 'aihub-understanding', None):
             adapter.options['skill'] = caller
             fields = self.fields(adapter.snapshot())
-            self.assertEqual(len(fields), 20)
+            self.assertEqual(len(fields), 17)
             self.assertEqual(fields[key]['effective']['value'], 'audio-voice')
             self.assertEqual(fields[key]['effective']['source'], self.target(audio))
             self.assertNotIn(self.target(image), fields[key]['targets'])
@@ -358,14 +358,14 @@ class Integration(unittest.TestCase):
         folder = user / '.config/aihub-studio'
         folder.mkdir(parents=True)
         global_file = folder / '.env'
-        global_file.write_text('AIHUB_API_KEY=synthetic-global-secret\nAIHUB_IMAGE_MODELS=global-model\nAIHUB_RESULT_CHECK_ENABLED=0\nAIHUB_MODEL_FALLBACK_POLICY=off\n')
+        global_file.write_text('AIHUB_API_KEY=synthetic-global-secret\nAIHUB_IMAGE_MODELS=global-model\nAIHUB_MODEL_FALLBACK_POLICY=off\n')
         local = self.project / '.env.local'
         local.write_text('AIHUB_API_KEY=synthetic-project-secret\n')
         initial = adapter.snapshot()
         fields = self.fields(initial)
         self.assertEqual(fields['AIHUB_API_KEY']['effective']['source'], self.target(local))
         self.assertEqual(fields['AIHUB_IMAGE_MODELS']['effective']['source'], self.target(global_file))
-        self.assertIs(fields['AIHUB_RESULT_CHECK_ENABLED']['effective']['value'], False)
+        self.assertEqual(fields['AIHUB_MODEL_FALLBACK_POLICY']['effective']['value'], 'off')
         before = {p: p.read_bytes() for p in [local, global_file]}
         for change in [{'op': 'unset'}, {'op': 'set', 'value': ''}]:
             preview = self.preview(adapter, {'AIHUB_API_KEY': change}, initial['revision'], self.target(local))

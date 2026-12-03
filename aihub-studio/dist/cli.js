@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { loadConfig, inspectConfig, ConfigurationError, CREDENTIAL_SETUP_HINT, redact, sanitized, RESULT_CHECK_DEFAULTS } from './config.js';
+import { loadConfig, inspectConfig, ConfigurationError, CREDENTIAL_SETUP_HINT, redact, sanitized } from './config.js';
 import { checkMediaTools } from './download.js';
 import { models, describe } from './models.js';
 import { AihubmaxClient, ApiError } from './apiClient.js';
@@ -8,7 +8,7 @@ import { generate, createVoice, resume, adoptTask, upload, understand, nativeMus
 import { selectionPlan } from './selection.js';
 import { startRun, continueRun, recoverRunUpload } from './runs.js';
 import { collectRequestErrors, configureDiagnostics, existingFeedback, feedback } from './diagnostics.js';
-import { reviewTask, recoverReviewCredential, DISABLE_CHECK_HINT } from './review.js';
+import { checkDeliveredRun } from './deliveryCheck.js';
 import { agentDefaults } from './agentDefaults.js';
 import { artifactWarnings, registerOutputs, touchTask, withArtifactContext } from './taskInfo.js';
 const SKILLS = ['aihub-image', 'aihub-video', 'aihub-audio', 'aihub-music', 'aihub-understanding'];
@@ -28,9 +28,6 @@ const FLAGS = {
     plan: ['request-file'],
     run: ['request-file', 'output-dir', 'wait-seconds'],
     continue: ['record', 'confirm', 'wait-seconds'],
-    review: ['record', 'provider', 'wait-seconds', 'recheck'],
-    'review-recover': ['record', 'reason'],
-    'review-submit': ['record', 'review-file', 'review-token'],
 };
 const HELP = `AIhub media Plugin CLI
 Usage: node <plugin>/scripts/aihub.mjs COMMAND --skill NAME [options]
@@ -43,10 +40,6 @@ Commands:
   plan --request-file JSON
   run --request-file JSON [--output-dir DIR] [--wait-seconds 0..600]
   continue --record run.json [--confirm TOKEN] [--wait-seconds 0..600]
-  review --record run.json [--provider host|aihub] [--wait-seconds 0..600] [--recheck]
-  review-submit --record run.json --review-file JSON --review-token TOKEN
-  review-recover --record run.json --reason TEXT
-    Explicitly authorize the current credential for delivered local ASR review; offline, audited, no ASR rebinding.
   models [--media image|video|audio|understanding] [--keyword TEXT]
   describe --model ID
   voices --skill aihub-audio (ElevenLabs catalog, authenticated read; no generation)
@@ -79,12 +72,10 @@ explicit approval of the pending model and parameters. plan performs no network 
 Optional model configuration: AIHUB_<IMAGE|VIDEO|AUDIO|MUSIC|UNDERSTANDING>_MODELS
 (ordered comma-separated exact IDs), AIHUB_MODEL_FALLBACK_POLICY=auto|confirm|off|preflight_only,
 AIHUB_MODEL_MAX_ATTEMPTS (positive integer, includes first model). Only AIHUB_API_KEY is required.
-Result checks: AIHUB_RESULT_CHECK_ENABLED=1|0 (default 1), AIHUB_RESULT_CHECK_PROVIDER=auto|host|aihub
-(default auto: the Skill uses actual host media tools first), AIHUB_RESULT_CHECK_MODELS
-(ordered IDs; default gemini-4-hydrogen; preflight selection only, one external review submission).
+Delivery checks: delivered runs run local deterministic checks (readability, SHA-256, output count,
+dimensions, aspect ratio, format, duration, audio track) without calling external models.
 Feedback: AIHUB_ERROR_REPORT_THRESHOLD (positive integer, default 3), AIHUB_SUPPORT_URL (optional).
-Review failures never regenerate media. Completed checks include a reminder that users can
-disable checks through conversation. No Issue or administrator message is sent automatically.
+No Issue or administrator message is sent automatically.
 `;
 function parse(argv) {
     const command = argv[0];
@@ -98,7 +89,7 @@ function parse(argv) {
         const key = token.slice(2);
         if (![...FLAGS[command], 'skill', 'use-global-config', 'no-global-config', 'task-name', 'context-file'].includes(key) || key in flags)
             throw new Error(`Unknown or duplicate option: --${key}`);
-        if (key === 'use-global-config' || key === 'no-global-config' || key === 'recheck' || key === 'credentials-only' || key === 'plugin-only')
+        if (key === 'use-global-config' || key === 'no-global-config' || key === 'credentials-only' || key === 'plugin-only')
             flags[key] = true;
         else {
             const value = argv[++i];
@@ -195,7 +186,7 @@ async function mainWithDiagnostics(argv, events) {
             if (command === 'doctor') {
                 await checkMediaTools();
                 output = { schema_version: 1, status: 'ok', skill, node: process.version, media_tools: 'available', service_url: cfg.baseUrl, config_sources: cfg.sources, model_selection: cfg.modelSelection,
-                    result_check: cfg.resultCheck, error_feedback: cfg.feedback, note: 'Local preflight only; key authentication and generation channel availability have not been tested.' };
+                    error_feedback: cfg.feedback, note: 'Local preflight only; key authentication and generation channel availability have not been tested.' };
             }
             else if (command === 'plan')
                 output = { schema_version: 1, status: 'ok', ...selectionPlan(cfg, await jsonFile(required(flags, 'request-file'))), model_selection: cfg.modelSelection };
@@ -214,15 +205,6 @@ async function mainWithDiagnostics(argv, events) {
                 }
                 else
                     output = await recoverRunUpload(cfg, record, { receipt: await jsonFile(required(flags, 'receipt-file')) });
-            }
-            else if (command === 'review-recover')
-                output = await recoverReviewCredential(cfg, required(flags, 'record'), required(flags, 'reason'));
-            else if (command === 'review' || command === 'review-submit') {
-                if (flags.provider && !['host', 'aihub'].includes(String(flags.provider)))
-                    throw new Error('--provider must be host or aihub.');
-                output = await reviewTask(cfg, required(flags, 'record'), command === 'review-submit'
-                    ? { report: await jsonFile(required(flags, 'review-file')), reviewToken: required(flags, 'review-token') }
-                    : { provider: flags.provider, waitSeconds: wait(flags, 30), recheck: flags.recheck === true });
             }
             else if (command === 'models')
                 output = { schema_version: 1, ...await models(new AihubmaxClient(cfg), flags.media ? media(flags) : undefined, flags.keyword), model_selection: cfg.modelSelection };
@@ -273,7 +255,7 @@ async function mainWithDiagnostics(argv, events) {
             output = sanitized(output, [cfg.apiKey]);
     }
     catch (error) {
-        const recovering = ['resume', 'task', 'continue', 'upload-recover', 'review', 'review-submit', 'review-recover'].includes(parsed?.command ?? '');
+        const recovering = ['resume', 'task', 'continue', 'upload-recover'].includes(parsed?.command ?? '');
         output = error instanceof TaskPersistenceError ? error.output()
             : { schema_version: 1, status: recovering ? 'recovery_failed' : 'not_submitted',
                 ...(recovering && typeof parsed?.flags.record === 'string' ? { record: parsed.flags.record } : {}),
@@ -286,15 +268,12 @@ async function mainWithDiagnostics(argv, events) {
         if (cfg)
             output = sanitized(output, [cfg.apiKey]);
     }
-    if (cfg && output.status === 'delivered') {
-        const enabled = (cfg.resultCheck ?? RESULT_CHECK_DEFAULTS).enabled;
+    if (cfg && output.status === 'delivered' && typeof output.run_record === 'string') {
         try {
-            output.result_check = typeof output.run_record === 'string'
-                ? await reviewTask(cfg, output.run_record)
-                : { status: enabled ? 'unavailable' : 'disabled', reason: '旧单任务记录没有保存用户原始需求，无法据此证明需求匹配。新任务请使用 plan/run。', ...(enabled ? { user_notice: DISABLE_CHECK_HINT } : {}) };
+            output.delivery_check = await checkDeliveredRun(cfg, output.run_record);
         }
         catch {
-            output.result_check = { status: enabled ? 'unavailable' : 'disabled', reason: '检查记录或文件绑定无法验证；生成文件仍可交付。', ...(enabled ? { user_notice: DISABLE_CHECK_HINT } : {}) };
+            output.delivery_check = { schema_version: 1, status: 'unavailable', artifacts: [], checks: [], reason: '本地交付文件校验未完成；生成文件仍保留在原路径。' };
         }
     }
     if (cfg) {
@@ -329,7 +308,7 @@ async function mainWithDiagnostics(argv, events) {
         return 0;
     if (output.status === 'configuration_required')
         return 3;
-    if (['ok', 'upload_recovery_ready', 'review_recovery_ready', 'delivered', 'submitted', 'waiting', 'matched', 'mismatched', 'inconclusive', 'unavailable', 'disabled', 'pending', 'checking'].includes(String(output.status)))
+    if (['ok', 'upload_recovery_ready', 'delivered', 'submitted', 'waiting'].includes(String(output.status)))
         return 0;
     if (['not_submitted', 'remote_failed', 'failed', 'no_compatible_model', 'attempt_limit'].includes(String(output.status)))
         return 1;

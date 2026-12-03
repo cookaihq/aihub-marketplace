@@ -25,8 +25,6 @@ export interface TaskRequest {
   image_priority?: 'speed' | 'detail';
   inputs?: { images?: string[]; videos?: string[]; audios?: string[]; files?: string[]; mask?: string };
   requirements?: Record<string, unknown>;
-  review_requirements?: Array<{ id: string; text: string; priority: 'required' | 'preference' }>;
-  requirement_revisions?: Array<{ request: string; user_confirmation: string }>;
 }
 export interface Candidate {
   model: string;
@@ -55,7 +53,7 @@ function assertKeys(value: Record<string, unknown>, allowed: string[], label: st
   for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${label}.${key} is not supported; no input or requirement may be silently discarded.`);
 }
 export function readTaskRequest(value: Record<string, unknown>, skill: string): TaskRequest {
-  assertKeys(value, ['operation', 'original_request', 'prompt', 'model', 'image_priority', 'inputs', 'requirements', 'review_requirements', 'requirement_revisions'], 'request');
+  assertKeys(value, ['operation', 'original_request', 'prompt', 'model', 'image_priority', 'inputs', 'requirements'], 'request');
   if (typeof value.operation !== 'string' || !Object.hasOwn(OPERATIONS, value.operation) || OPERATIONS[value.operation as Operation] !== skill) {
     throw new Error(`operation must belong to ${skill}. Supported operations: ${Object.entries(OPERATIONS).filter(([, owner]) => owner === skill).map(([op]) => op).join(', ')}`);
   }
@@ -63,16 +61,6 @@ export function readTaskRequest(value: Record<string, unknown>, skill: string): 
   for (const key of ['prompt', 'model']) if (value[key] !== undefined && (typeof value[key] !== 'string' || !String(value[key]).trim())) throw new Error(`${key} must be a nonempty string.`);
   if (value.image_priority !== undefined && !['speed', 'detail'].includes(String(value.image_priority))) throw new Error('image_priority must be speed or detail.');
   if (value.requirements !== undefined && !object(value.requirements)) throw new Error('requirements must be an object.');
-  if (value.review_requirements !== undefined) {
-    const checks = value.review_requirements;
-    if (!Array.isArray(checks) || checks.some(item => !object(item) || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
-      typeof item.text !== 'string' || !item.text.trim() || !['required', 'preference'].includes(String(item.priority))) ||
-      new Set(checks.map(item => item.id)).size !== checks.length) throw new Error('review_requirements must contain distinct IDs, nonempty text and required/preference priority.');
-  }
-  if (value.requirement_revisions !== undefined && (!Array.isArray(value.requirement_revisions) || value.requirement_revisions.some(item =>
-    !object(item) || typeof item.request !== 'string' || !item.request.trim() || typeof item.user_confirmation !== 'string' || !item.user_confirmation.trim()))) {
-    throw new Error('Each requirement revision must preserve the revised request and the user confirmation; the Agent cannot silently lower requirements.');
-  }
   if (value.inputs !== undefined) {
     if (!object(value.inputs)) throw new Error('inputs must be an object.');
     assertKeys(value.inputs, ['images', 'videos', 'audios', 'files', 'mask'], 'inputs');

@@ -3,9 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { MINIMAX_DEFAULT_VOICE_KEY, ELEVEN_DEFAULT_VOICE_KEY, ELEVEN_FAVORITES_KEY, validVoiceId } from './speech.js';
-export const RESULT_CHECK_DEFAULTS = { enabled: true, provider: 'auto', models: ['gemini-4-hydrogen'], sources: {} };
 const BEHAVIOR_DEFAULTS = {
-    AIHUB_RESULT_CHECK_ENABLED: '1', AIHUB_RESULT_CHECK_PROVIDER: 'auto', AIHUB_RESULT_CHECK_MODELS: 'gemini-4-hydrogen',
     AIHUB_ERROR_REPORT_THRESHOLD: '3',
 };
 const BEHAVIOR_KEYS = [...Object.keys(BEHAVIOR_DEFAULTS), 'AIHUB_SUPPORT_URL'];
@@ -177,13 +175,6 @@ export function resolveConfiguration(options) {
             invalid(ELEVEN_FAVORITES_KEY, 'expected_json_array_of_at_most_2000_distinct_voice_ids');
         }
     }
-    if (!['0', '1'].includes(values.AIHUB_RESULT_CHECK_ENABLED.trim()))
-        invalid('AIHUB_RESULT_CHECK_ENABLED', 'expected_0_or_1');
-    if (!['auto', 'host', 'aihub'].includes(values.AIHUB_RESULT_CHECK_PROVIDER.trim()))
-        invalid('AIHUB_RESULT_CHECK_PROVIDER', 'expected_auto_host_aihub');
-    const reviewModels = values.AIHUB_RESULT_CHECK_MODELS.split(',').map(item => item.trim());
-    if (reviewModels.some(item => !item || /\s/.test(item)) || new Set(reviewModels).size !== reviewModels.length)
-        invalid('AIHUB_RESULT_CHECK_MODELS', 'expected_distinct_model_ids');
     const threshold = values.AIHUB_ERROR_REPORT_THRESHOLD.trim();
     if (!/^\d+$/.test(threshold) || !Number.isSafeInteger(Number(threshold)) || Number(threshold) < 1)
         invalid('AIHUB_ERROR_REPORT_THRESHOLD', 'expected_positive_integer');
@@ -277,10 +268,8 @@ export function loadConfig(options) {
                 favoriteVoiceIds: values[ELEVEN_FAVORITES_KEY] ? JSON.parse(values[ELEVEN_FAVORITES_KEY]) : [],
                 sources: elevenSources
             } } : {}),
-        resultCheck: { enabled: values.AIHUB_RESULT_CHECK_ENABLED.trim() === '1', provider: values.AIHUB_RESULT_CHECK_PROVIDER.trim(),
-            models: values.AIHUB_RESULT_CHECK_MODELS.split(',').map(item => item.trim()), sources: Object.fromEntries(Object.entries(behaviorSources).filter(([key]) => key.startsWith('AIHUB_RESULT_CHECK_'))) },
         feedback: { threshold: Number(values.AIHUB_ERROR_REPORT_THRESHOLD), ...(values.AIHUB_SUPPORT_URL ? { supportUrl: values.AIHUB_SUPPORT_URL.trim() } : {}),
-            sources: Object.fromEntries(Object.entries(behaviorSources).filter(([key]) => !key.startsWith('AIHUB_RESULT_CHECK_'))) },
+            sources: behaviorSources },
         modelSelection: { ...(models ? { models } : {}), policy, ...(maxAttempts ? { maxAttempts } : {}), sources: selectionSources } };
 }
 export function credentialId(key) {

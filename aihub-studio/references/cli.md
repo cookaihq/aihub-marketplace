@@ -24,7 +24,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" doctor --skill "${AIHUB_CALLER}"
 
 ## 配置来源
 
-凭证配置只需 `AIHUB_API_KEY`。业务行为另支持当前 Skill 的 `AIHUB_<类型>_MODELS`、`AIHUB_MODEL_FALLBACK_POLICY` 和 `AIHUB_MODEL_MAX_ATTEMPTS`，完整名称与语义见 [模型配置](model-selection.md#可选配置)。`AIHUB_RESULT_CHECK_*`、`AIHUB_ERROR_REPORT_THRESHOLD` 与 `AIHUB_SUPPORT_URL` 见 [结果检查与错误反馈](result-checks.md)，不属于 Secret Book 的凭证声明。每个变量独立按以下顺序使用首个非空值，模型列表整体替换、不跨层合并：
+凭证配置只需 `AIHUB_API_KEY`。业务行为另支持当前 Skill 的 `AIHUB_<类型>_MODELS`、`AIHUB_MODEL_FALLBACK_POLICY` 和 `AIHUB_MODEL_MAX_ATTEMPTS`，完整名称与语义见 [模型配置](model-selection.md#可选配置)。`AIHUB_ERROR_REPORT_THRESHOLD` 与 `AIHUB_SUPPORT_URL` 见 [调用异常反馈与本地报告](error-reports.md)。每个变量独立按以下顺序使用首个非空值，模型列表整体替换、不跨层合并：
 
 1. 当前进程环境变量。
 2. 当前工作目录 `.env.local.aihub-studio`，五个 Skill 共用。
@@ -137,8 +137,6 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" task --skill "${AIHUB_CALLER}" \
 
 `task` 查询已有任务并创建可恢复记录，不提交新生成请求。`resume` 使用记录中的任务信息；不要修改记录来绕过配置身份检查。配置路径变更不改变任务身份；恢复时仍须保持原 Skill、服务地址与密钥。需要本次禁用全局配置时使用 `--no-global-config`。
 
-已交付本地转写需要用新凭证检查时，唯一例外是显式 `review-recover --skill aihub-audio --record <run.json> --reason <实际授权原因>`。成功为 `review_recovery_ready`、退出码 0；它离线保留原 ASR 身份并保存可验证的本地读取授权。另用 `review --recheck` 创建绑定新凭证的检查，原检查归档；进行中或提交不明禁止替换。`continue` 可核验并返回原本地结果，旧 ASR 的远端 `resume/task` 不获得授权。命令必须从原业务 cwd 运行，当前 Key 由正常配置加载器取得。完整条件、费用与 Windows 示例见[已交付转写更换检查凭证](audio-transcription.md#已交付转写更换检查凭证)。
-
 ## 读取结果并决定下一步
 
 程序输出结构化 JSON。`doctor`、`describe`、`plan`、成功的 `models` 和 `upload` 使用 `status: ok`。下表适用于旧单模型入口和新 run 的内层 `result`；新 run 顶层状态见 [多模型状态表](model-selection.md#执行与继续)。应读取 JSON 状态，不仅看进程退出码。
@@ -156,9 +154,9 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" task --skill "${AIHUB_CALLER}" \
 | `download_pending` | 已有结果待下载；恢复原记录。 |
 | `download_failed` | 全部下载或校验失败；保留结果信息，用 `resume` 继续下载。 |
 | `partial` | 只有部分文件下载并校验成功；交付 `files`，列出 `failed`，继续恢复原记录。 |
-| `delivered` | 全部结果文件已下载并通过程序检查；新 run 同时返回独立的 `result_check`，按 [检查流程](result-checks.md) 完成后交付结论与文件。 |
+| `delivered` | 全部结果文件已下载并通过程序检查；新 run 同时返回纯本地 `delivery_check`（文件可读性、SHA-256、数量、尺寸/比例、时长、音轨等），直接交付文件及校验摘要。 |
 
-结果为空、错误页或无效媒体不能作为成功文件交付。程序检查非空、适用的响应长度、实际媒体类型和 `ffprobe` 可解析性；这不等于逐帧解码，也不证明视觉或音频内容符合用户要求。语义检查默认开启，由宿主读取实际媒体并执行 `review-submit`；`auto` 模式下宿主能力不足时执行 `review --provider aihub`。完成检查必须转述 `user_notice`，告知可通过对话关闭；不能只保存到 JSON。旧单任务记录缺少原始需求时报告无法检查，不能用生成 prompt 冒充。任务特有的 `seed`、`lyrics`、`degraded_reason`、`map_type`、`result_type`、`duration` 和 `resolution` 等字段会在 CLI 结果的 `result_metadata` 中返回；完整远端任务仍保存在 `task.json`，这些字段不是单独的业务能力。
+结果为空、错误页或无效媒体不能作为成功文件交付。程序检查非空、适用的响应长度、实际媒体类型、硬性输出条件和 `ffprobe` 可解析性；这不等于逐帧解码，也不证明视觉或音频内容符合用户主观要求，需要核对内容时由用户查看或按需单独调用理解能力。任务特有的 `seed`、`lyrics`、`degraded_reason`、`map_type`、`result_type`、`duration` 和 `resolution` 等字段会在 CLI 结果的 `result_metadata` 中返回；完整远端任务仍保存在 `task.json`，这些字段不是单独的业务能力。
 
 ElevenLabs TTS 的 timestamps、alignment、normalized_alignment、voice_segments 及 Music 的 composition_plan、song_metadata、words_timestamps 在 result_metadata 中返回，保留原数组和空段；run 的对应位置为 result.result_metadata。Scribe 保留完整 JSON、转写文本及词/字符时间戳。未返回的歌词、时长、种子和用量不补造，文件实测时长不作为账单。
 
@@ -179,7 +177,7 @@ outputs/
 
 新 `run` 默认在调用项目 `data/aihub-studio/20261106143025-任务摘要-run-a1b2c3d4/` 保存 `run.json`；异步候选各自的 `task.json` 和 `files/` 位于其 `attempt-N/aihub-UUID/` 下。原生音乐也保存 run 与返回文件，但没有可查询任务 ID，提交不明时不能自动重发。旧 `native-music` 直接保存返回文件，没有上述任务记录。
 
-交付后的 `review.json`、远端检查的 `review-task/`、首次错误生成的 `error-report.md`、`diagnostic.json`、`issue-draft.md` 和请求证据 `request-context.json` 均放在同一 run 目录。`feedback.user_notice` / `advice` 描述当前结果与下一步；默认按[调用异常反馈](error-reports.md)说明业务影响并继续可执行的原任务恢复。`show_notice=true` 不要求展示全部附件；`artifact_links` 用于定位真实证据，需要排障时提供简短报告入口。仅本地下载等问题可以只有摘要。报告不自动发送，不改变生成或检查状态；检查命令见 [结果检查](result-checks.md)。
+首次错误生成的 `error-report.md`、`diagnostic.json`、`issue-draft.md` 和请求证据 `request-context.json` 均放在同一 run 目录。`feedback.user_notice` / `advice` 描述当前结果与下一步；默认按[调用异常反馈](error-reports.md)说明业务影响并继续可执行的原任务恢复。`show_notice=true` 不要求展示全部附件；`artifact_links` 用于定位真实证据，需要排障时提供简短报告入口。仅本地下载等问题可以只有摘要。报告不自动发送，不改变生成状态。
 
 程序不自动删除任务目录。用户决定何时归档或删除；删除 `task.json` 会失去该记录提供的恢复入口。任务记录可能含 prompt、输入或结果 URL，应和生成文件一起按用户的访问范围保存。
 

@@ -1,8 +1,8 @@
 ---
 name: aihub-audio
 metadata:
-  version: "6.5.5"
-description: v6.5.5｜通过 AIhub 合成语音和旁白、按台词顺序生成多音色对话、转写录音；支持 ElevenLabs 预置音色库和音色设计。
+  version: "7.0.0"
+description: v7.0.0｜通过 AIhub 合成语音和旁白、按台词顺序生成多音色对话、转写录音；支持 ElevenLabs 预置音色库和音色设计。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, FFmpeg and ffprobe on PATH for transcription, AIhub API access.
 ---
 
@@ -10,7 +10,7 @@ compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, FF
 
 ### 配置页面快捷入口
 
-先分流：显式调用本 Skill 后，内容去掉首尾空白后恰为 `配置`、`配置页面`、`打开配置`、`打开配置页面`、`设置`、`设置页面`、`打开设置`、`打开设置页面` 中任一项时，直接按[配置快捷分支](../../references/credential-setup.md#配置页面快捷入口)打开本 Plugin 的统一配置中心，caller 为 `aihub-audio`。传 `--fields AIHUB_API_KEY,AIHUB_AUDIO_MODELS,AIHUB_ELEVENLABS_DEFAULT_VOICE_ID,AIHUB_ELEVENLABS_FAVORITE_VOICE_IDS,AIHUB_RESULT_CHECK_ENABLED` 聚焦相关项，完整表单仍可展开；保留真实项目、全局开关、已选范围及已有任务绑定。先取得可用链接和实际期限，交付后结束本次请求。
+先分流：显式调用本 Skill 后，内容去掉首尾空白后恰为 `配置`、`配置页面`、`打开配置`、`打开配置页面`、`设置`、`设置页面`、`打开设置`、`打开设置页面` 中任一项时，直接按[配置快捷分支](../../references/credential-setup.md#配置页面快捷入口)打开本 Plugin 的统一配置中心，caller 为 `aihub-audio`。传 `--fields AIHUB_API_KEY,AIHUB_AUDIO_MODELS,AIHUB_ELEVENLABS_DEFAULT_VOICE_ID,AIHUB_ELEVENLABS_FAVORITE_VOICE_IDS` 聚焦相关项，完整表单仍可展开；保留真实项目、全局开关、已选范围及已有任务绑定。先取得可用链接和实际期限，交付后结束本次请求。
 
 仅这些完整短语进入快捷分支；带业务正文、预设、参数或字面 `--` 的请求继续原流程。
 
@@ -24,7 +24,7 @@ Windows 原生命令统一使用 [共用 CLI](../../references/cli.md) 中的 `s
 
 每次会话首次使用本 Plugin 时，先按[默认 Skill 检查与提醒](../../references/default-skills.md)核对当前 Agent 的实际规则。已有等效默认规则或已关闭提醒时不询问；否则按该流程的固定顺序和推荐项提供选择；选择设为默认后直接设置，完成后展示内容。同一 Plugin 本会话只提示一次，不阻塞当前任务；禁用全局配置时跳过。
 
-执行本 Skill 时，使用当前宿主提供的实际完整调用标识并核对来源，按下述流程实际调用 AIHub；不能只加载说明后改用其他通道完成同一任务。提示词整理、确定性文件处理和按流程进行的宿主结果检查仍可使用适用工具。用户已对本任务明确选择或授权其他通道时沿用该决定。
+执行本 Skill 时，使用当前宿主提供的实际完整调用标识并核对来源，按下述流程实际调用 AIHub；不能只加载说明后改用其他通道完成同一任务。提示词整理、确定性文件处理和宿主本地查看成品仍可使用适用工具。用户已对本任务明确选择或授权其他通道时沿用该决定。
 
 ### 凭证配置
 
@@ -62,12 +62,8 @@ Paraformer 分片上传被拒时，含旧版外层 `failed`、内层 `upload_rej
 
 保留完整 Design、Create 结果及任务 ID。用户选择前停在候选交付；选择文件只记录真实用户确认和全部试听候选，不能由 Agent 填造。Create 的重复调用只恢复同一任务；提交结果不明、容量失败或下载失败不重发。创建成功后醒目展示 `voice_id` 并逐字提醒：**生成的 `voice_id` 请自行妥善保存。平台不提供音色列表、音色查询或 ID 找回功能。** 任务查询仍可用。默认语音模型及预置音色库配置不因此改变，后续新音色合成显式使用适用的 custom-voice 模型及真实 `voice_id`。
 
-### 结果检查与用户提示
+### 交付校验与异常反馈
 
-新任务与交付前读取 [结果检查与错误反馈](../../references/result-checks.md)。保存原始需求及具体检查项，完成生成后读取 `result_check`：`pending` 时实际查看产物并通过 `review-submit` 提交证据；`auto` 下宿主缺少必要能力才使用 `review --provider aihub`，`host` 下明确报告无法检查。`checking` 查询原检查任务，不提交新请求。
+完成生成或转写后，CLI 会自动对交付文件执行纯本地确定性校验（`delivery_check`：文件可读性、SHA-256、音频时长与音轨、转写产物完整性等），不调用外部模型，也不因校验差异自动重生成。若发现硬性条件不符，交付已有文件并说明具体差异，由用户决定是否调整或重做。
 
-已交付转写因用户明确更换检查凭证而被身份保护拒绝时，读取并遵守[公开凭证恢复](../../references/audio-transcription.md#已交付转写更换检查凭证)，在原业务 cwd 使用 `review-recover` 核验并记录授权；只有用户明确要求新检查且旧检查确定结束，才传 `review --recheck`。保留原 run/plan、ASR 凭证、文件和检查历史；不编辑身份字段，不让新凭证查询或重发旧 ASR，不把普通转写文本包装成检查通过。进行中、结果不明或文件变化必须阻断。
-
-检查开启时，每次结束检查都按共用说明向用户解释 **AIhub Studio 的结果内容检查** 的用途、本次状态、实际模型与真实覆盖，并说明自然语言关闭方式、额度消耗及关闭后的影响。通过、不符、证据不足或无法检查都要说明，不能只保留在 JSON 中。关闭范围沿用用户决定，范围不明再询问；文件格式和可解析性检查继续。
-
-调用异常、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)，包括模型访问问题先核查本次生效 API Key 的流程。说明失败步骤、实际模型或尚未选出／提交、具体错误及业务含义、已有结果与未完成检查、下一步由谁做什么；继续已授权的原任务诊断和恢复，按需提供排障入口，保留已有确认与提交保护。
+调用异常、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)，包括模型访问问题先核查本次生效 API Key 的流程。说明失败步骤、实际模型或尚未选出／提交、具体错误及业务含义、已有结果、下一步由谁做什么；继续已授权的原任务诊断和恢复，按需提供排障入口，保留已有确认与提交保护。

@@ -70,7 +70,7 @@ async function fixture(large = false) {
     const command = process.platform === 'win32' ? ['-NoProfile','-NonInteractive','-File',resolve('scripts/aihub.ps1')] : [resolve('scripts/aihub.mjs')];
     let stdout: string;
     try { ({ stdout } = await exec(entry, [...command,...args,'--skill','aihub-audio','--no-global-config'], { cwd:dir, timeout:90_000, windowsHide:true,
-      env: { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY:'synthetic-audio-key', AIHUB_AUDIO_MODELS:'paraformer-v2,paraformer-8k-v2', AIHUB_MODEL_FALLBACK_POLICY:'auto', AIHUB_MODEL_MAX_ATTEMPTS:'', AIHUB_RESULT_CHECK_ENABLED:'1', AIHUB_RESULT_CHECK_PROVIDER:'host' } })); }
+      env: { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY:'synthetic-audio-key', AIHUB_AUDIO_MODELS:'paraformer-v2,paraformer-8k-v2', AIHUB_MODEL_FALLBACK_POLICY:'auto', AIHUB_MODEL_MAX_ATTEMPTS:'' } })); }
     catch(error) { stdout = (error as {stdout:string}).stdout; }
     assert.ok(!stdout.includes('synthetic-audio-key')); return JSON.parse(stdout);
   };
@@ -94,16 +94,8 @@ test('native packaged entry splits over 50 MiB, resumes query/download failures 
     const merged = JSON.parse(await readFile(done.files.find((file:any)=>file.mime_type==='application/json').path,'utf8'));
     assert.ok(merged.text.includes('片段1全文。\n后一句。')); assert.ok(merged.text.includes('片段2全文。\n后一句。'));
     assert.ok(merged.segments[2].start > 200); assert.notEqual(merged.segments[0].speaker,merged.segments[2].speaker);
-    assert.ok(done.result_check.sources[0].path); assert.equal(done.result_check.sources[0].measurements.duration_seconds,300);
-    const review = done.result_check;
-    const assets = [...review.artifacts, ...review.sources];
-    const report = join(f.dir,'partial-review.json');
-    await writeFile(report, JSON.stringify({ findings: review.requirements.map((r:any) => ({requirement_id:r.id,verdict:'matched',
-      evidence:assets.map((a:any)=>({asset_id:a.id,observation:'Synthetic fixture check',location:'first second only'}))})),
-      coverage:assets.map((a:any)=>({asset_id:a.id,complete:true,note:'Claimed full, but only one second observed',
-        ...(a.type==='audio_url'?{time_ranges:[[0,1]],audio_checked:true}:{})})) }));
-    const checked = await f.call('review-submit','--record',start.run_record,'--review-token',review.review_token,'--review-file',report);
-    assert.equal(checked.status,'inconclusive');
+    assert.equal(done.delivery_check.status,'matched');
+    assert.equal(done.delivery_check.artifacts.length, done.files.length);
     const again = await more(); assert.equal(again.status,'delivered'); assert.equal(f.state.posts.length,2);
   } finally { await f.close(); }
 });

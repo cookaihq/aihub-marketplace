@@ -1,0 +1,93 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { measureLocalMedia } from './download.js';
+import { readRun } from './runs.js';
+import { assertOutsideInstallation } from './state.js';
+async function fileHash(path) {
+    const digest = createHash('sha256');
+    for await (const bytes of createReadStream(path))
+        digest.update(bytes);
+    return digest.digest('hex');
+}
+async function inspectArtifact(file, index) {
+    const artifact = { ...file, id: `artifact-${index + 1}`, sha256: '' };
+    assertOutsideInstallation(file.path);
+    try {
+        const info = await stat(file.path);
+        if (!info.isFile() || info.size !== file.bytes || !info.size)
+            throw new Error();
+        artifact.sha256 = await fileHash(file.path);
+        if (/^(image|video|audio)\//.test(file.mime_type))
+            artifact.measurements = await measureLocalMedia(file.path);
+    }
+    catch {
+        artifact.issue = 'Artifact is missing, changed, unreadable, or cannot be measured.';
+    }
+    return artifact;
+}
+export function programChecks(run, artifacts) {
+    const r = run.plan.request.requirements ?? {};
+    const checks = [];
+    const add = (id, expected, actual, pass, artifact) => checks.push({
+        id,
+        ...(artifact ? { artifact_id: artifact.id } : {}),
+        expected,
+        ...(actual !== undefined ? { actual } : {}),
+        verdict: pass === undefined ? 'inconclusive' : pass ? 'matched' : 'mismatched',
+    });
+    if (typeof r.num_outputs === 'number')
+        add('output-count', r.num_outputs, artifacts.length, r.num_outputs === artifacts.length);
+    for (const a of artifacts) {
+        add('readable-artifact', true, !a.issue, a.issue ? undefined : true, a);
+        const m = a.measurements;
+        if (typeof r.duration === 'number') {
+            add('duration-seconds', r.duration, m?.duration_seconds, m?.duration_seconds === undefined ? undefined : Math.abs(m.duration_seconds - r.duration) <= 0.05, a);
+        }
+        if (typeof r.resolution === 'string') {
+            const pixel = /^(\d+)x(\d+)$/i.exec(r.resolution);
+            const shortSide = /^(480|720|1080)p$/.exec(r.resolution);
+            if (pixel) {
+                add('pixel-dimensions', r.resolution, m ? `${m.width}x${m.height}` : undefined, m?.width && m.height ? m.width === Number(pixel[1]) && m.height === Number(pixel[2]) : undefined, a);
+            }
+            else if (shortSide) {
+                add('short-side-pixels', Number(shortSide[1]), m?.width && m.height ? Math.min(m.width, m.height) : undefined, m?.width && m.height ? Math.min(m.width, m.height) === Number(shortSide[1]) : undefined, a);
+            }
+        }
+        if (typeof r.aspect_ratio === 'string' && /^\d+:\d+$/.test(r.aspect_ratio)) {
+            const [w, h] = r.aspect_ratio.split(':').map(Number);
+            add('aspect-ratio', r.aspect_ratio, m?.width && m.height ? `${m.width}:${m.height}` : undefined, m?.width && m.height ? Math.abs(m.width / m.height - w / h) < 0.01 : undefined, a);
+        }
+        if (typeof r.output_format === 'string') {
+            const expected = r.output_format === 'jpg' ? 'jpeg' : r.output_format;
+            add('image-format', `image/${expected}`, a.mime_type, a.mime_type === `image/${expected}`, a);
+        }
+        if (r.generate_audio === true)
+            add('audio-track', true, m?.has_audio, m?.has_audio, a);
+    }
+    return checks;
+}
+/** Deterministic local check for delivered run files. Never invokes remote APIs or regenerates media. */
+export async function checkDeliveredRun(cfg, sourceInput) {
+    const source = resolve(sourceInput);
+    const run = await readRun(cfg, source);
+    const files = run.attempts.at(-1)?.result?.files;
+    if (run.status !== 'delivered' || !files?.length) {
+        return { schema_version: 1, status: 'unavailable', artifacts: [], checks: [], reason: '未找到已交付的结果文件。' };
+    }
+    const artifacts = [];
+    for (const [i, file] of files.entries())
+        artifacts.push(await inspectArtifact(file, i));
+    const checks = programChecks(run, artifacts);
+    if (artifacts.some(a => a.issue || !a.sha256)) {
+        return { schema_version: 1, status: 'unavailable', artifacts, checks, reason: '部分结果文件缺失、已变更或无法本地测量。' };
+    }
+    if (checks.some(c => c.verdict === 'mismatched')) {
+        return { schema_version: 1, status: 'mismatched', artifacts, checks, reason: '程序测出实际产物与部分硬性输出条件不符。' };
+    }
+    if (checks.some(c => c.verdict === 'inconclusive')) {
+        return { schema_version: 1, status: 'inconclusive', artifacts, checks, reason: '部分硬性输出条件无法通过本地媒体探测确定。' };
+    }
+    return { schema_version: 1, status: 'matched', artifacts, checks };
+}

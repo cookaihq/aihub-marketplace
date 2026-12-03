@@ -57,8 +57,6 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 
 `audio-transcribe` 的 `inputs.audios` 接受本地路径或 HTTP(S) URL，由程序按[转写约束](audio-transcription.md)准备；其他操作的 `inputs` 只接受远程 HTTP(S) URL，本地文件先通过 `upload` 取得真实 URL。列表字段为 `images`、`videos`、`audios`、`files`；`mask` 是单个 URL。省略未使用字段，不放空列表。`requirements` 保存用户要求的输出参数，未知字段、无法保留的输入和参数冲突都会拒绝该候选，不能为了切换删除要求。
 
-结果检查项单独使用 `review_requirements`（`id`、`text`、`priority=required|preference`），不发送为生成模型参数；用户批准的完整需求变更保存到 `requirement_revisions`（`request`、`user_confirmation`）。字段格式、默认开启的检查流程与每次结束后的关闭提示见 [结果检查与错误反馈](result-checks.md)。没有拆分项时仍检查完整用户原文，生成 prompt 不能代替原文。
-
 | `operation` | 输入和用途 | 当前已验证的自动参数转换 |
 | --- | --- | --- |
 | `image-generate` | 提示词，静态文生图 | 默认 GPT Image 2.6 Flare / Sunburst；`resolution`、`quality`、`complexity`、`background`、`output_format`、`num_outputs`；省略尺寸为 auto，2.5 可显式选择 |
@@ -105,7 +103,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" continue --skill "${AIHUB_CALLER}" 
 
 | 新流程状态 | 下一步 |
 | --- | --- |
-| `delivered` | 读取独立的 `result_check`，按其状态完成检查；交付 `files`、实际型号、尝试摘要、检查结论和开启检查时的关闭提示。 |
+| `delivered` | 读取纯本地确定性校验 `delivery_check`；交付 `files`、实际型号、尝试摘要及校验结果（如有硬条件不符，说明差异但不自动重生成）。 |
 | `confirmation_required` | 等用户确认当前候选后再提交。 |
 | `submitted` / `waiting` / `query_failed` / `download_failed` / `partial` | 用 `continue` 恢复原任务；部分成功先交付已通过检查的文件。 |
 | `preflight_failed` | 修复预检问题后继续；模型清单查询失败不等于某模型不可用。 |

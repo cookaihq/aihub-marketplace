@@ -86,7 +86,7 @@ test('packaged Relay CLI handles URL and multipart Scribe, full voice catalog, e
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert(address && typeof address === 'object');
   const call = async (...args: string[]) => {
     try {
-      const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', 'aihub-audio', '--no-global-config'], { cwd: dir, env: { ...process.env, ...fixtureTransport(`http://127.0.0.1:${address.port}`), AIHUB_API_KEY: 'offline-relay', AIHUB_RESULT_CHECK_ENABLED: '0', AIHUB_AUDIO_MODELS: 'eleven-v4-text-to-speech,eleven-v4-text-to-speech-custom-voice' }, timeout: args[0] === 'voices' ? 310_000 : 45_000, maxBuffer: 16 * 1024 * 1024 });
+      const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', 'aihub-audio', '--no-global-config'], { cwd: dir, env: { ...process.env, ...fixtureTransport(`http://127.0.0.1:${address.port}`), AIHUB_API_KEY: 'offline-relay', AIHUB_AUDIO_MODELS: 'eleven-v4-text-to-speech,eleven-v4-text-to-speech-custom-voice' }, timeout: args[0] === 'voices' ? 310_000 : 45_000, maxBuffer: 16 * 1024 * 1024 });
       return JSON.parse(stdout);
     } catch (error) { const { stdout } = error as { stdout?: string }; if (!stdout) throw error; return JSON.parse(stdout); }
   };

@@ -10,7 +10,6 @@ import { bindDiagnosticRecord } from './diagnostics.js';
 import { recoverAudioUpload, runTranscription } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
 import { generationModelAvailable } from './models.js';
-import { verifyReviewRecovery } from './reviewRecovery.js';
 function canonical(value) {
     if (Array.isArray(value))
         return `[${value.map(canonical).join(',')}]`;
@@ -39,13 +38,6 @@ export async function readRun(cfg, record) {
     assertRunScope(cfg, run);
     if (run.credential_id !== credentialId(cfg.apiKey))
         throw new Error('This run belongs to another Skill or credential. Restore its original configuration.');
-    return run;
-}
-export async function readRunForLocalReview(cfg, record) {
-    const run = await readRunMetadata(record);
-    assertRunScope(cfg, run);
-    if (run.credential_id !== credentialId(cfg.apiKey))
-        await verifyReviewRecovery(cfg, record, run);
     return run;
 }
 async function saveRun(cfg, record, run) {
@@ -145,12 +137,7 @@ export async function continueRun(cfg, recordInput, waitSeconds, confirmation) {
     const record = resolve(recordInput);
     assertOutsideInstallation(record);
     return withJobLock(record, async () => {
-        const run = await readRunForLocalReview(cfg, record);
-        if (run.credential_id !== credentialId(cfg.apiKey)) {
-            if (confirmation)
-                throw new Error('A review recovery credential cannot approve or resume ASR submission.');
-            return output(run, record); // Verified delivered files only; no original remote task access.
-        }
+        const run = await readRun(cfg, record);
         await participate(record, [cfg.apiKey]);
         await bindDiagnosticRecord(cfg, record, run.plan.request, true);
         const expectedToken = (index) => hash({ plan: run.plan_hash, index, candidate: run.plan.candidates[index] });

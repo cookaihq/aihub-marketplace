@@ -70,38 +70,35 @@ function cause(output: RecordValue, events: readonly FailureEvent[], stages?: Fa
 
 interface FeedbackContext {
   operation: string; stage: string; model: string | null;
-  planned_model?: string;
   model_state: 'not_used' | 'not_selected' | 'planned' | 'submitted' | 'submission_unknown' | 'unknown';
-  key_source?: string; check_reason?: string;
+  key_source?: string;
   error?: { code?: unknown; http_status?: unknown; message?: unknown; source?: unknown };
 }
 export interface UserFeedback { user_notice: string; advice: string; context?: FeedbackContext }
 
-const STAGES: Record<string, string> = { registry: '查询模型清单与媒体能力', upload: '上传检查素材', submission: '提交请求',
-  query: '查询原任务', remote_execution: '远端模型执行', report: '读取检查报告与覆盖证据', local_inspection: '本地文件检查',
-  host: 'Agent 观察实际内容', other: '核对请求证据', unknown: '尚未确定' };
-function operationContext(output: RecordValue, events: readonly FailureEvent[], keySource?: string, review?: RecordValue): FeedbackContext {
+const STAGES: Record<string, string> = { registry: '查询模型清单与媒体能力', upload: '上传素材', submission: '提交请求',
+  query: '查询原任务', remote_execution: '远端模型执行', local_inspection: '本地文件检查',
+  other: '核对请求证据', unknown: '尚未确定' };
+function operationContext(output: RecordValue, events: readonly FailureEvent[], keySource?: string): FeedbackContext {
   const evidence = currentEvidence(output, events);
-  const external = record(review?.external);
   const status = String(output.status ?? '');
-  const model = [output.model, external.model].find(v => typeof v === 'string' && v) as string | undefined;
+  const model = typeof output.model === 'string' && output.model ? output.model : undefined;
   const taskKnown = typeof output.task_id === 'string';
   const uncertain = status === 'submission_unknown' || (status !== 'upload_unknown' && evidence.stage !== 'upload' && record(output.failure).ambiguous === true);
   const submitted = taskKnown || ['delivered', 'remote_failed', 'submitted', 'waiting', 'query_failed', 'download_failed', 'download_pending'].includes(status);
   const stage = String(evidence.stage ?? (status === 'query_failed' ? 'query' : status === 'remote_failed' ? 'remote_execution'
-    : status === 'availability_unknown' || status === 'preflight_failed' ? 'registry' : review?.stage
-    ?? (review?.provider === 'host' ? 'host' : ['not_submitted', 'submission_unknown'].includes(status) ? 'submission' : 'unknown')));
+    : status === 'availability_unknown' || status === 'preflight_failed' ? 'registry'
+    : ['not_submitted', 'submission_unknown'].includes(status) ? 'submission' : 'unknown'));
   const hasError = evidence.code !== undefined || evidence.http_status != null || evidence.message !== undefined;
-  return { operation: review ? 'AIhub Studio 结果内容检查' : 'AIhub Studio 业务任务', stage,
-    model: model ?? null, model_state: model ? submitted ? 'submitted' : uncertain || (!status && external.state === 'submitted') ? 'submission_unknown' : 'planned'
-      : taskKnown ? 'unknown' : review && review.provider !== 'aihub' && !review.model_selection ? 'not_used' : 'not_selected',
-    ...(typeof external.model === 'string' && model !== external.model ? { planned_model: external.model } : {}),
-    ...(keySource ? { key_source: keySource } : {}), ...(typeof review?.reason === 'string' ? { check_reason: review.reason } : {}),
+  return { operation: 'AIhub Studio 业务任务', stage,
+    model: model ?? null, model_state: model ? submitted ? 'submitted' : uncertain ? 'submission_unknown' : 'planned'
+      : taskKnown ? 'unknown' : 'not_selected',
+    ...(keySource ? { key_source: keySource } : {}),
     ...(hasError ? { error: redactEvidence({ code: evidence.code, http_status: evidence.http_status,
       message: evidence.message, source: evidence.source }) as FeedbackContext['error'] } : {}) };
 }
 function contextNotice(context: FeedbackContext): string {
-  const modelState = { not_used: '未调用外部检查模型', not_selected: '尚未选出模型，未提交模型请求', planned: `计划使用 ${context.model}，未成功提交模型请求`,
+  const modelState = { not_used: '未调用模型', not_selected: '尚未选出模型，未提交模型请求', planned: `计划使用 ${context.model}，未成功提交模型请求`,
     submitted: `实际模型 ${context.model}`, submission_unknown: `计划使用 ${context.model}，提交结果尚未确认`, unknown: '实际模型尚未确认' };
   const code = typeof context.error?.code === 'string' ? context.error.code : undefined;
   const http = typeof context.error?.http_status === 'number' && context.error.http_status > 0 ? `HTTP ${context.error.http_status}` : undefined;
@@ -121,34 +118,20 @@ export function summarizeFeedback(output: RecordValue, events: readonly FailureE
     ...(context ? { context } : {}),
   });
 
-  // A check can fail after successful delivery. Its outcome must not invalidate the generated files.
-  const review = output.delivery_status === 'delivered' ? output : record(output.result_check);
-  if (status === 'delivered' || output.delivery_status === 'delivered') {
-    const reviewStatus = String(review.status ?? '');
-    const completedContext = () => operationContext(record(record(review.external).result), [], keySource, review);
-    if (reviewStatus === 'matched') return finish(`${task}已完成，AIhub Studio 的结果内容检查通过。`, '由 Agent 交付已有结果并说明实际检查内容、覆盖范围和依据。', '', completedContext());
-    if (reviewStatus === 'mismatched') return finish(`${task}已有结果，但 AIhub Studio 的结果内容检查发现与要求不符。`, '由 Agent 交付已有结果并说明具体差异及尚未检查的部分，请你决定是否修改或重做。', '', completedContext());
-    if (reviewStatus === 'inconclusive') return finish(`${task}已有结果，但 AIhub Studio 的结果内容检查证据不足，尚不能确认符合要求。`, '由 Agent 交付已有结果并说明已检查的范围和未确认的部分。', '', completedContext());
-    if (reviewStatus === 'pending') return finish(`${task}已有结果，尚待检查是否符合要求。`, '由 Agent 查看实际结果，完成仍可执行的检查后交付。');
-    if (reviewStatus === 'checking' || reviewStatus === 'unavailable') {
-      const check = review.failure ? { failure: review.failure } : record(record(review.external).result);
-      const checkEvents = ['not_submitted', 'query_failed', 'remote_failed', 'upload_rejected', 'submission_unknown', 'upload_unknown'].includes(String(check.status)) ? events : [];
-      const explanation = cause(check, checkEvents, ['registry', 'upload', 'submission', 'query', 'remote_execution']);
-      const advice = check.status === 'submission_unknown' || check.status === 'upload_unknown'
-        ? '由 Agent 先核对原检查请求是否已被接受；保留已有生成结果，避免重复提交检查或生成任务。'
-        : reviewStatus === 'checking'
-          ? '由 Agent 继续查询原检查任务，并交付已有生成结果。'
-          : '由 Agent 交付已有结果并说明已检查和未检查的部分；先排查原检查记录，需要新检查请求时沿用现有确认规则。';
-      const candidates = record(review.model_selection).candidates;
-      const unlisted = Array.isArray(candidates) && candidates.some(c => record(c).listed === false);
-      const diagnosis = explanation.advice === INVESTIGATE ? unlisted ? CHECK_KEY_ACCESS : '' : explanation.advice;
-      return finish(`${task}已有结果，但 AIhub Studio 的结果内容检查尚未完成。`, diagnosis + advice,
-        review.reason ? String(review.reason) + (explanation.reason === '具体原因尚未确认。' ? '' : explanation.reason) : explanation.reason,
-        operationContext(check, checkEvents, keySource, review));
+  if (status === 'delivered') {
+    const deliveryCheck = record(output.delivery_check);
+    const checkStatus = String(deliveryCheck.status ?? '');
+    if (checkStatus === 'mismatched') {
+      return finish(`${task}已有结果，但本地程序检查发现产物与硬性要求不符。`,
+        '由 Agent 交付已有结果并说明具体差异，请你决定是否修改或重做。',
+        typeof deliveryCheck.reason === 'string' ? deliveryCheck.reason : '');
     }
-    return finish(`${task}已完成。`, reviewStatus === 'disabled'
-      ? '由 Agent 交付已有结果；本次未进行内容检查。'
-      : '由 Agent 交付已有结果；是否符合要求，以实际结果检查为准。');
+    if (checkStatus === 'unavailable') {
+      return finish(`${task}已有结果，但部分本地文件校验未完成。`,
+        '由 Agent 核对已有文件路径与完整性后交付。',
+        typeof deliveryCheck.reason === 'string' ? deliveryCheck.reason : '');
+    }
+    return finish(`${task}已完成。`, '由 Agent 交付已有结果；如需确认画面或音视频内容，可自行查看或另行要求检查。');
   }
 
   if (status === 'availability_unknown') {
@@ -191,9 +174,9 @@ export function summarizeFeedback(output: RecordValue, events: readonly FailureE
       '由 Agent 检查原记录、账号及已有任务编号，修复后继续原任务，避免重新提交。' +
       (explanation.advice === INVESTIGATE ? '' : explanation.advice), explanation.reason);
   }
-  if (['ok', 'ready', 'disabled'].includes(status)) {
+  if (['ok', 'ready'].includes(status)) {
     if (!events.length) return;
-    return finish(status === 'ready' ? '本次任务准备已完成。' : status === 'disabled' ? '本次检查已关闭。' : '本次操作已完成。',
+    return finish(status === 'ready' ? '本次任务准备已完成。' : '本次操作已完成。',
       '由 Agent 使用当前返回结果继续处理原任务；此前请求错误保留在本地记录中。');
   }
 

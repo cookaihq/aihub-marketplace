@@ -26,7 +26,7 @@ export function collectRequestErrors<T>(run: (events: FailureEvent[]) => Promise
 }
 export function configureDiagnostics(cfg: LoadedConfig): void { const c = context.getStore(); if (c) c.cfg = cfg; }
 
-/** Bind before the first request. A run owns its child attempts and review requests. */
+/** Bind before the first request. A run owns its child attempts. */
 export async function bindDiagnosticRecord(cfg: LoadedConfig, record: string, taskContext?: unknown, root = false): Promise<void> {
   const c = context.getStore();
   if (!c || (c.root && !root)) return;
@@ -73,11 +73,6 @@ async function persistFailure(): Promise<void> {
 function stageFor(method: string, path: string): Stage {
   return path.startsWith('/e/v1/tasks/') ? 'query' : method === 'GET' && (path.includes('/models') || path.includes('/configs/') || path === '/api/pricing') ? 'registry'
     : path.startsWith('/e/v1/files/') ? 'upload' : method === 'POST' ? 'submission' : 'other';
-}
-/** Correlate the caught error with this invocation, never with a saved historical event. */
-export function observedErrorStage(error: ApiError): Stage | undefined {
-  return [...(context.getStore()?.events ?? [])].reverse().find(e => e.code === (error.code ?? 'unknown_error') &&
-    e.message === error.message && e.request_id === (error.requestId ?? null))?.stage;
 }
 export async function observeRequestError(error: ApiError, method: string, path: string, evidence?: HttpEvidence, stageOverride?: Stage): Promise<void> {
   const c = context.getStore();
@@ -207,7 +202,7 @@ export async function feedback(cfg: LoadedConfig, output: Record<string, unknown
     const rows = saved.events.map((e, i) => `| ${i + 1} | ${e.at} | ${e.stage} | ${e.http_status ?? '未知'} | ${PUBLIC_CODES.has(e.code) ? e.code : 'unknown_error'} |`).join('\n');
     const publicStatus = ['delivered', 'failed', 'remote_failed', 'waiting', 'preflight_failed', 'query_failed',
       'submission_unknown', 'not_submitted', 'in_progress', 'attempt_limit', 'confirmation_required', 'download_failed',
-      'partial', 'persistence_failed', 'submitted', 'matched', 'mismatched', 'inconclusive', 'checking', 'unavailable']
+      'partial', 'persistence_failed', 'submitted']
       .includes(String(output.status)) ? output.status : 'unknown';
     const draft = `# AIHub 错误反馈草稿\n\nPlugin: ${version}\nSkill: ${cfg.skill}\n运行平台: ${process.platform}; Node: ${process.version}\n任务状态: ${publicStatus}\n独立错误数: ${saved.events.length}\n\n` +
       '| # | UTC 时间 | 阶段 | 客户端 HTTP（不是供应商 HTTP） | 错误类别 |\n| --- | --- | --- | --- | --- |\n' + rows +

@@ -148,7 +148,7 @@ test('CLI sends v2 URL/multipart extensions, saves exact results and usage, and 
   const call = async (...args: string[]) => {
     try {
       const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', 'aihub-audio', '--no-global-config'],
-        { cwd: dir, env: { ...process.env, ...fixtureTransport(`http://127.0.0.1:${address.port}`), AIHUB_API_KEY: 'offline-contract', AIHUB_RESULT_CHECK_ENABLED: '0', AIHUB_AUDIO_MODELS: [...ELEVEN_SPEECH_MODELS].join(',') }, timeout: 45_000 });
+        { cwd: dir, env: { ...process.env, ...fixtureTransport(`http://127.0.0.1:${address.port}`), AIHUB_API_KEY: 'offline-contract', AIHUB_AUDIO_MODELS: [...ELEVEN_SPEECH_MODELS].join(',') }, timeout: 45_000 });
       return JSON.parse(stdout);
     } catch (error) { const { stdout } = error as { stdout?: string }; if (!stdout) throw error; return JSON.parse(stdout); }
   };

@@ -26,7 +26,7 @@ function assertKeys(value, allowed, label) {
             throw new Error(`${label}.${key} is not supported; no input or requirement may be silently discarded.`);
 }
 export function readTaskRequest(value, skill) {
-    assertKeys(value, ['operation', 'original_request', 'prompt', 'model', 'image_priority', 'inputs', 'requirements', 'review_requirements', 'requirement_revisions'], 'request');
+    assertKeys(value, ['operation', 'original_request', 'prompt', 'model', 'image_priority', 'inputs', 'requirements'], 'request');
     if (typeof value.operation !== 'string' || !Object.hasOwn(OPERATIONS, value.operation) || OPERATIONS[value.operation] !== skill) {
         throw new Error(`operation must belong to ${skill}. Supported operations: ${Object.entries(OPERATIONS).filter(([, owner]) => owner === skill).map(([op]) => op).join(', ')}`);
     }
@@ -39,16 +39,6 @@ export function readTaskRequest(value, skill) {
         throw new Error('image_priority must be speed or detail.');
     if (value.requirements !== undefined && !object(value.requirements))
         throw new Error('requirements must be an object.');
-    if (value.review_requirements !== undefined) {
-        const checks = value.review_requirements;
-        if (!Array.isArray(checks) || checks.some(item => !object(item) || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ||
-            typeof item.text !== 'string' || !item.text.trim() || !['required', 'preference'].includes(String(item.priority))) ||
-            new Set(checks.map(item => item.id)).size !== checks.length)
-            throw new Error('review_requirements must contain distinct IDs, nonempty text and required/preference priority.');
-    }
-    if (value.requirement_revisions !== undefined && (!Array.isArray(value.requirement_revisions) || value.requirement_revisions.some(item => !object(item) || typeof item.request !== 'string' || !item.request.trim() || typeof item.user_confirmation !== 'string' || !item.user_confirmation.trim()))) {
-        throw new Error('Each requirement revision must preserve the revised request and the user confirmation; the Agent cannot silently lower requirements.');
-    }
     if (value.inputs !== undefined) {
         if (!object(value.inputs))
             throw new Error('inputs must be an object.');

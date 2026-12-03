@@ -1,3 +1,11 @@
+## 7.0.0 — 2026-12-03
+
+- **破坏性变更**：移除外部 AI 结果内容检查模块（不再自动或默认调用 `gemini-4-hydrogen` 等外部模型复核产物），删除 `review`、`review-submit`、`review-recover` 命令及 `src/review.ts`、`src/reviewRecovery.ts`、`src/documentText.ts`、`references/result-checks.md`。
+- 保留并独立纯本地确定性交付校验（`src/deliveryCheck.ts`，输出 `delivery_check`）：交付时自动校验文件可读性、SHA-256、输出数量、像素尺寸/短边分辨率、宽高比、图片格式、时长和音轨，不发起网络请求、不额外消耗额度、不自动重生成。
+- 移除 `AIHUB_RESULT_CHECK_ENABLED`、`AIHUB_RESULT_CHECK_PROVIDER`、`AIHUB_RESULT_CHECK_MODELS` 配置项及配置中心对应分组/聚焦字段；移除任务请求 JSON 中的 `review_requirements`、`requirement_revisions` 字段。旧 `.env` 中残留的 `AIHUB_RESULT_CHECK_*` 行会被自动忽略。
+- 五个内置 Skill 同步升 MAJOR：Image 4.0.0、Video 4.0.0、Audio 7.0.0、Music 6.0.0、Understanding 4.0.0。
+- Windows 原生 Codex 0.172.0 工作区沙箱已通过五个 Skill 发现、离线 `doctor`（旧 `.env` 残留 `AIHUB_RESULT_CHECK_*` 忽略）、退役命令与 `review_requirements` 拒绝、离线生成闭环（`delivery_check: matched`、0 次 `/llm/` 调用、0 个 `review.json`）及与 `video-to-markdown 4.9.0` 跨仓离线联调；按 2026-12-02 规则不使用 WorkBuddy 测试，**macOS 待验**，未调用真实付费服务。
+
 ## 6.6.6 — 2026-12-02
 
 - 全插件本地文件上传（CLI `upload --path`、Paraformer 音频分片及 AIhub 外部结果检查）切换为 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`），单文件客户端上限提升至 50 MiB（52,428,800 字节），移除 `auto_cleanup`，校验 `file_name`，保留回执 `expires_at` 并将上传错误继续归类为 `stage: 'upload'`。`upload --url` 与 `upload --base64` 保持原接口。

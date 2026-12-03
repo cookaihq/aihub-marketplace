@@ -209,17 +209,14 @@ class FieldScopes(unittest.TestCase):
 
     def test_subset_dependencies_missing_key_and_required_deletion(self):
         project = self.project / '.env.local.aihub-studio'
-        project.write_text('AIHUB_RESULT_CHECK_ENABLED=0\n')
+        project.write_text('AIHUB_MODEL_FALLBACK_POLICY=off\n')
         initial = self.snapshot()
         target = self.target(initial, project)
         def save(edits, snapshot):
             return self.request('/api/save', {'revision': snapshot['revision'],
                 'changes': {'files': {target: edits}, 'switches': {}}})['config']
-        provider = {'AIHUB_RESULT_CHECK_PROVIDER': {'op': 'set', 'value': 'host'}}
-        self.assertEqual(save(provider, initial)['field_results']['AIHUB_RESULT_CHECK_PROVIDER']['status'], 'failed')
-        combined = dict(provider, AIHUB_RESULT_CHECK_ENABLED={'op': 'set', 'value': True})
-        saved = save(combined, initial)
-        self.assertEqual(self.field(saved, 'AIHUB_RESULT_CHECK_PROVIDER')['effective']['value'], 'host')
+        saved = save({'AIHUB_MODEL_FALLBACK_POLICY': {'op': 'set', 'value': 'confirm'}}, initial)
+        self.assertEqual(self.field(saved, 'AIHUB_MODEL_FALLBACK_POLICY')['effective']['value'], 'confirm')
         self.assertFalse(self.field(saved, 'AIHUB_API_KEY')['effective']['configured'])
         saved = save({'AIHUB_API_KEY': {'op': 'set', 'value': 'synthetic-only-key'}}, saved)
         self.assertEqual(save({'AIHUB_API_KEY': {'op': 'unset'}}, saved)['field_results']['AIHUB_API_KEY']['status'], 'failed')
@@ -235,11 +232,11 @@ class FieldScopes(unittest.TestCase):
             return self.request('/api/save', {'request_id': 'reliability-' + request_id, 'revision': initial['revision'],
                 'changes': {'files': {target: {key: {'op': 'set', 'value': value} for key, value in values.items()}},
                     'switches': {}, 'field_revisions': revisions}})
-        first = save({'AIHUB_API_KEY': 'synthetic-local-key', 'AIHUB_RESULT_CHECK_PROVIDER': 'invalid'}, 'partial')
+        first = save({'AIHUB_API_KEY': 'synthetic-local-key', 'AIHUB_MODEL_FALLBACK_POLICY': 'invalid'}, 'partial')
         self.assertEqual(first['config']['field_results']['AIHUB_API_KEY']['status'], 'saved')
-        self.assertEqual(first['config']['field_results']['AIHUB_RESULT_CHECK_PROVIDER']['status'], 'failed')
+        self.assertEqual(first['config']['field_results']['AIHUB_MODEL_FALLBACK_POLICY']['status'], 'failed')
         before = path.read_bytes()
-        self.assertEqual(save({'AIHUB_API_KEY': 'synthetic-local-key', 'AIHUB_RESULT_CHECK_PROVIDER': 'invalid'}, 'partial'), first)
+        self.assertEqual(save({'AIHUB_API_KEY': 'synthetic-local-key', 'AIHUB_MODEL_FALLBACK_POLICY': 'invalid'}, 'partial'), first)
         self.assertEqual(path.read_bytes(), before)
         second = save({'AIHUB_API_KEY': 'stale-edit', 'AIHUB_ELEVENLABS_DEFAULT_VOICE_ID': 'voice-two'}, 'concurrent')
         self.assertEqual(second['config']['field_results']['AIHUB_API_KEY']['code'], 'conflict')

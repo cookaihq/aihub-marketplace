@@ -16,17 +16,11 @@ export interface LoadedConfig extends Config {
   skill: string;
   sources: Record<'AIHUB_API_KEY', string>;
   modelSelection?: ModelSelectionConfig;
-  resultCheck?: ResultCheckConfig;
   speech?: { defaultVoiceId: string; source: string };
   elevenlabs?: { defaultVoiceId?: string; favoriteVoiceIds: string[]; sources: Record<string, string> };
   feedback?: { threshold: number; supportUrl?: string; sources: Record<string, string> };
 }
-export interface ResultCheckConfig {
-  enabled: boolean; provider: 'auto' | 'host' | 'aihub'; models: string[]; sources: Record<string, string>;
-}
-export const RESULT_CHECK_DEFAULTS: ResultCheckConfig = { enabled: true, provider: 'auto', models: ['gemini-4-hydrogen'], sources: {} };
 const BEHAVIOR_DEFAULTS: Record<string, string> = {
-  AIHUB_RESULT_CHECK_ENABLED: '1', AIHUB_RESULT_CHECK_PROVIDER: 'auto', AIHUB_RESULT_CHECK_MODELS: 'gemini-4-hydrogen',
   AIHUB_ERROR_REPORT_THRESHOLD: '3',
 };
 const BEHAVIOR_KEYS = [...Object.keys(BEHAVIOR_DEFAULTS), 'AIHUB_SUPPORT_URL'];
@@ -193,10 +187,6 @@ export function resolveConfiguration(options: ConfigOptions) {
       if (!Array.isArray(ids) || ids.length > 2000 || !ids.every(validVoiceId) || new Set(ids).size !== ids.length) throw new Error();
     } catch { invalid(ELEVEN_FAVORITES_KEY, 'expected_json_array_of_at_most_2000_distinct_voice_ids'); }
   }
-  if (!['0', '1'].includes(values.AIHUB_RESULT_CHECK_ENABLED!.trim())) invalid('AIHUB_RESULT_CHECK_ENABLED', 'expected_0_or_1');
-  if (!['auto', 'host', 'aihub'].includes(values.AIHUB_RESULT_CHECK_PROVIDER!.trim())) invalid('AIHUB_RESULT_CHECK_PROVIDER', 'expected_auto_host_aihub');
-  const reviewModels = values.AIHUB_RESULT_CHECK_MODELS!.split(',').map(item => item.trim());
-  if (reviewModels.some(item => !item || /\s/.test(item)) || new Set(reviewModels).size !== reviewModels.length) invalid('AIHUB_RESULT_CHECK_MODELS', 'expected_distinct_model_ids');
   const threshold = values.AIHUB_ERROR_REPORT_THRESHOLD!.trim();
   if (!/^\d+$/.test(threshold) || !Number.isSafeInteger(Number(threshold)) || Number(threshold) < 1) invalid('AIHUB_ERROR_REPORT_THRESHOLD', 'expected_positive_integer');
   if (values.AIHUB_SUPPORT_URL) {
@@ -276,10 +266,8 @@ export function loadConfig(options: ConfigOptions): LoadedConfig {
       ...(values[ELEVEN_DEFAULT_VOICE_KEY] ? {defaultVoiceId: values[ELEVEN_DEFAULT_VOICE_KEY]} : {}),
       favoriteVoiceIds: values[ELEVEN_FAVORITES_KEY] ? JSON.parse(values[ELEVEN_FAVORITES_KEY]) as string[] : [],
       sources: elevenSources }} : {}),
-    resultCheck: { enabled: values.AIHUB_RESULT_CHECK_ENABLED!.trim() === '1', provider: values.AIHUB_RESULT_CHECK_PROVIDER!.trim() as ResultCheckConfig['provider'],
-      models: values.AIHUB_RESULT_CHECK_MODELS!.split(',').map(item => item.trim()), sources: Object.fromEntries(Object.entries(behaviorSources).filter(([key]) => key.startsWith('AIHUB_RESULT_CHECK_'))) },
     feedback: { threshold: Number(values.AIHUB_ERROR_REPORT_THRESHOLD), ...(values.AIHUB_SUPPORT_URL ? { supportUrl: values.AIHUB_SUPPORT_URL.trim() } : {}),
-      sources: Object.fromEntries(Object.entries(behaviorSources).filter(([key]) => !key.startsWith('AIHUB_RESULT_CHECK_'))) },
+      sources: behaviorSources },
     modelSelection: { ...(models ? { models } : {}), policy, ...(maxAttempts ? { maxAttempts } : {}), sources: selectionSources } };
 }
 

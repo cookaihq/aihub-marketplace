@@ -86,7 +86,7 @@ test('packaged Suno delivery keeps two independent tracks, downloads each alias 
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');base=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (...args:string[]) => JSON.parse((await exec(process.execPath,[resolve('scripts/aihub.mjs'),...args,'--skill','aihub-music','--no-global-config'],{
-    cwd:dir,timeout:30_000,env:{...process.env,...fixtureTransport(base),AIHUB_API_KEY:'fixture',AIHUB_MUSIC_MODELS:'',AIHUB_RESULT_CHECK_ENABLED:'0'}})).stdout);
+    cwd:dir,timeout:30_000,env:{...process.env,...fixtureTransport(base),AIHUB_API_KEY:'fixture',AIHUB_MUSIC_MODELS:''}})).stdout);
   try {
     const path=join(dir,'request.json');await writeFile(path,JSON.stringify({...request,operation:'music-lyrics',prompt:'[Verse]\nHello',requirements:{vocal_gender:'Female',rewrite_lyrics:false,max_mode:false,style_weight:0}}));
     const done=await call('run','--request-file',path,'--output-dir',dir);

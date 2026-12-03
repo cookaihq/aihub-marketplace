@@ -93,7 +93,7 @@ test('packaged CLI submits the new defaults and editing model, then resumes with
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-production-defaults',
-    AIHUB_IMAGE_MODELS: '', AIHUB_AUDIO_MODELS: '', AIHUB_MUSIC_MODELS: '', AIHUB_RESULT_CHECK_ENABLED: '0', AIHUB_MODEL_FALLBACK_POLICY: '' };
+    AIHUB_IMAGE_MODELS: '', AIHUB_AUDIO_MODELS: '', AIHUB_MUSIC_MODELS: '', AIHUB_MODEL_FALLBACK_POLICY: '' };
   const cli = async (skill: string, ...args: string[]) => {
     const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', skill, '--no-global-config'], { cwd: dir, env, timeout: 30_000 });
     return JSON.parse(stdout);

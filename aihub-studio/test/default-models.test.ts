@@ -34,7 +34,7 @@ test('packaged defaults submit the documented video bodies, deliver media, and p
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-default-models',
-    AIHUB_VIDEO_MODELS: '', AIHUB_MODEL_FALLBACK_POLICY: '', AIHUB_MODEL_MAX_ATTEMPTS: '', AIHUB_RESULT_CHECK_ENABLED: '0' };
+    AIHUB_VIDEO_MODELS: '', AIHUB_MODEL_FALLBACK_POLICY: '', AIHUB_MODEL_MAX_ATTEMPTS: '' };
   const call = async (extra: NodeJS.ProcessEnv, ...args: string[]) => {
     try {
       const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', 'aihub-video', '--no-global-config'],
@@ -94,7 +94,7 @@ test('Hydrogen understanding preserves all four media types and fails closed whe
     videos: ['https://fixtures.invalid/video.mp4'], files: ['https://fixtures.invalid/file.pdf'] };
   await writeFile(request, JSON.stringify({ operation: 'understanding', original_request: 'Compare these four media inputs', prompt: 'Compare the content', inputs }));
   const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-default-models', AIHUB_UNDERSTANDING_MODELS: '',
-    AIHUB_MODEL_FALLBACK_POLICY: '', AIHUB_MODEL_MAX_ATTEMPTS: '', AIHUB_RESULT_CHECK_ENABLED: '0' };
+    AIHUB_MODEL_FALLBACK_POLICY: '', AIHUB_MODEL_MAX_ATTEMPTS: '' };
   const call = async () => {
     try {
       const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), 'run', '--request-file', request, '--output-dir', dir,

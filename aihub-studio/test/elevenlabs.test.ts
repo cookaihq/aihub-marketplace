@@ -183,7 +183,7 @@ test('packaged CLI preserves timestamps and real containers through billing wait
   const call = async (skill: string, ...args: string[]) => {
     try {
       const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', skill, '--no-global-config'],
-        { cwd: dir, env: { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-elevenlabs', AIHUB_RESULT_CHECK_ENABLED: '0',
+        { cwd: dir, env: { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-elevenlabs',
           AIHUB_AUDIO_MODELS: 'speech-2.8-hd', AIHUB_MUSIC_MODELS: 'lyria-3-pro', AIHUB_MINIMAX_SPEECH_DEFAULT_VOICE_ID: 'MiniMax-voice' }, timeout: 30_000 });
       return JSON.parse(stdout);
     } catch (error) {
