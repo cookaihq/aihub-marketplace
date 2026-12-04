@@ -4,7 +4,7 @@ All tikin business API calls use the bundled `tikin-config request` command, inc
 
 ## Execute one operation
 
-Resolve the installed `tikin-setup` directory and the actual calling Skill name. Write a request JSON outside the installation, preserving the user's original words in `original_request`. Copy the endpoint, HTTP method and parameter names from endpoint discovery. `query` becomes URL parameters (array values become repeated parameters); `body` is the exact JSON value to submit, including an object, array, string or explicit `null`. Omit `body` for no request body; `"body": null` sends JSON `null`. Do not put API keys in this file; the helper reads the existing configuration.
+Resolve the installed `tikin-setup` directory and the actual calling Skill name. Write a request JSON outside the installation, preserving the user's original words in `original_request`. Copy the endpoint and parameter names from endpoint discovery. For `/api/v1/*` data endpoints, the shared helper transmits every call over unified `POST /api/v1/...` with `Content-Type: application/json`: if `body` is omitted (for example a discovery `GET` spec with `query` or a bodyless `POST`), `query` is automatically encoded as the JSON object body (`{}` when empty); if `body` is supplied (object, array, string or explicit `null`), it is sent verbatim as the JSON body and any `query` remains URL parameters. Direct unified `POST` + `body` specs for catalog read endpoints preserve `side_effects: false` retry safety and async task polling. Non-`/api/v1/` endpoints such as `GET /api/usage/token/` keep their declared HTTP method. Do not put API keys in this file; the helper reads the existing configuration.
 
 ```json
 {
@@ -49,8 +49,9 @@ Optional request fields: `timeout_seconds` (default 30), `time_budget_seconds`
 (default true), and `reference_materials` (necessary source paths, URLs or descriptive
 metadata, without binary content). Both time limits must be finite, positive and at
 most 300 seconds. Set `side_effects: false` only for a verified read; the HTTP method
-alone does not establish that GET is harmless. Task creation, including GET caption
-requests that may create a job, uses true. Non-read HTTP methods retain write protection.
+alone does not establish that a request is harmless. Task creation, including caption
+and LinkedIn task-creation endpoints, uses true. Non-read operations retain write protection.
+Response request IDs are captured from `X-Request-Id` or `X-Oneapi-Request-Id`.
 Configuration and request validation errors are local errors, not evidence that an
 upstream service failed.
 

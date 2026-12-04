@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、/api/v1/{platform}/... 路径、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "4.3.0"
+description: v4.3.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -56,7 +56,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 - **Base URL:** `https://console.tikin.net` (override with `TIKIN_BASE_URL`).
 - **Auth header:** `Authorization: Bearer $TIKIN_API_KEY`.
 - **Path scheme:** `/api/v1/{platform}/{api}/{action}` — e.g. `/api/v1/tiktok/app/v3/fetch_one_video`.
-- **Most reads are GET** with query params; batch/multi endpoints are POST with a JSON body.
+- **Unified POST wire transport for `/api/v1/*`:** `tikin-config request` sends every `/api/v1/*` data call as `POST` with `Content-Type: application/json`. For query-parameter endpoints returned as logical `GET` by discovery, you may pass either `"method": "POST", "body": {...}` (or `{}` when parameterless) or the discovery `"method": "GET", "query": {...}` form — the helper automatically encodes query-only specs into the JSON object body on the wire while keeping `GET /api/usage/token/` as `GET`.
 
 ## Action — example request files
 

@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from request_reporting import atomic_write, existing_feedback, feedback, now, record_lock, redact, secret_values, upstream_fields
 from regression import GateError, GUARD_HEADER, Regression
-from catalog import side_effects as catalog_side_effects
+from catalog import is_read_operation, side_effects as catalog_side_effects
 import async_tasks
 import task_info
 
@@ -153,7 +153,10 @@ def business_error(body, path=''):
         return body['error'], None
     code = body.get('code')
     success_codes = (None, 0, '0', 'ok', 'success')
-    code_ok = code in success_codes or (str(code).isdigit() and 200 <= int(str(code)) < 300)
+    if isinstance(code, bool):
+        code_ok = code
+    else:
+        code_ok = code in success_codes or (str(code).isdigit() and 200 <= int(str(code)) < 300)
     if body.get('success') is False or not code_ok:
         return {'code': code, 'message': body.get('message') or body.get('msg')}, None
     return None, None
@@ -267,7 +270,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     reviewed_effects = catalog_side_effects(canonical_path, method)
     if reviewed_effects is not None:
         side_effects = reviewed_effects
-    replay_safe = method in READ_METHODS and not side_effects
+    replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path))) and not side_effects
     time_budget = spec.get('time_budget_seconds', 90)
     if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or not 0 < time_budget <= 300:
         raise ValueError('time_budget_seconds must be finite and between 0 and 300')
@@ -277,12 +280,21 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
         url += ('&' if '?' in path else '?') + urlencode(query, doseq=True)
     body = spec.get('body')
     body_present = 'body' in spec
+    if canonical_path.startswith('/api/v1/'):
+        wire_method = 'POST'
+        if body_present:
+            wire_url, wire_body, wire_body_present = url, body, True
+        else:
+            wire_url, wire_body, wire_body_present = base + path, dict(query), True
+    else:
+        wire_method, wire_url, wire_body, wire_body_present = method, url, body, body_present
+    effective_query = {**(body if isinstance(body, dict) else {}), **query}
     secrets = [key] + secret_values({'query': query, 'body': body})
-    if canonical_path in ('/api/v1/tiktok/ads/get_configure_safety', '/api/v1/tiktok/ads/get_location_list',
-                          '/api/v1/tiktok/ads/get_top_ads_filters') and isinstance(body, str) and body:
+    if canonical_path in ('/api/v1/douyin/web/fetch_query_user', '/api/v1/tiktok/ads/get_configure_safety',
+                          '/api/v1/tiktok/ads/get_location_list', '/api/v1/tiktok/ads/get_top_ads_filters') and isinstance(body, str) and body:
         secrets.append(body)
     headers = {'Authorization': 'Bearer ' + key, 'Accept': 'application/json'}
-    if body_present:
+    if wire_body_present:
         headers['Content-Type'] = 'application/json'
     output_root = Path(output_dir).resolve()
     record = Path(record_input).resolve() if record_input else None
@@ -339,11 +351,11 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
 
         pending = set(state.get('pending_writes', [state.get('pending_write')])) - {None}
         state.pop('pending_write', None)
-        task_gate = async_tasks.before_send(state, canonical_path, query, fingerprint)
+        task_gate = async_tasks.before_send(state, canonical_path, effective_query, fingerprint)
         if task_gate:
             return {**result_data(task_gate, secrets), 'record': str(record),
                     'feedback': existing_feedback(record, {**state, 'status': task_gate['status']})}
-        poll_deadline = async_tasks.start_poll(state, canonical_path, query)
+        poll_deadline = async_tasks.start_poll(state, canonical_path, effective_query)
         if poll_deadline is not None:
             deadline = min(deadline, time.monotonic() + max(0, poll_deadline - time.time()))
             save()
@@ -369,7 +381,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if remaining_time <= 0:
                 return {'status': 'time_budget_exhausted', 'record': str(record),
                         'feedback': existing_feedback(record, {**state, 'status': 'time_budget_exhausted'})}
-            task_gate = async_tasks.before_send(state, canonical_path, query, fingerprint)
+            task_gate = async_tasks.before_send(state, canonical_path, effective_query, fingerprint)
             if task_gate:
                 return {**result_data(task_gate, secrets), 'record': str(record),
                         'feedback': existing_feedback(record, {**state, 'status': task_gate['status']})}
@@ -392,16 +404,17 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 pending.add(fingerprint)
                 state['pending_writes'] = sorted(pending)
             state['retry_attempts'][fingerprint] = attempt
-            async_tasks.reserve_query(state, canonical_path, query)
+            async_tasks.reserve_query(state, canonical_path, effective_query)
             state['status'] = 'in_flight'
             task_info.participate(record, secrets, invalidate_delivery=True)
             save()
             start, at = time.monotonic(), now()
-            status, response_headers, result_body, error, timeout_stage = exchange(method, url, headers, body, min(timeout, remaining_time), body_present)
+            status, response_headers, result_body, error, timeout_stage = exchange(
+                wire_method, wire_url, headers, wire_body, min(timeout, remaining_time), wire_body_present)
             elapsed_ms = round((time.monotonic() - start) * 1000)
             business, task_id = business_error(result_body, canonical_path)
             if error is None and business is None and status is not None and 200 <= status < 300:
-                if not async_tasks.valid_query_response(canonical_path, query, result_body):
+                if not async_tasks.valid_query_response(canonical_path, effective_query, result_body):
                     error = ValueError('invalid_task_response_identity')
             task_body = result_body.get('data', result_body) if isinstance(result_body, dict) else None
             if not isinstance(task_body, dict):
@@ -428,6 +441,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 state['retry_attempts'].pop(fingerprint, None)
             query_pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
             evidence = redact({'id': str(uuid.uuid4()), 'at': at, 'method': method, 'url': url,
+                               'wire_method': wire_method, 'wire_url': wire_url,
                                'elapsed_ms': elapsed_ms, 'attempt': attempt, 'max_attempts': MAX_ATTEMPTS,
                                'retry_policy': 'read-only' if replay_safe else 'may-have-side-effects',
                                'retry_scheduled': retry, 'retry_delay_ms': delay * 1000 if delay is not None else None,
@@ -447,7 +461,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 state['pending_writes'] = sorted(pending)
             if failed:
                 detail = business if isinstance(business, dict) else {'message': business}
-                request_id = response_headers.get('x-request-id')
+                request_id = response_headers.get('x-request-id') or response_headers.get('x-oneapi-request-id')
                 if status == 400 and kind == 'service':
                     detail = result_body['detail']
                     request_id = request_id or detail.get('request_id')

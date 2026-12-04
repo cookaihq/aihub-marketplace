@@ -13,12 +13,41 @@ LINKEDIN_STATUS = LINKEDIN_PREFIX + 'get_task_status'
 LINKEDIN_RESULT = LINKEDIN_PREFIX + 'get_task_result'
 
 
+_OPERATIONS_CACHE: dict[str, set[str]] | None = None
+
+
+def _operations() -> dict[str, set[str]]:
+    global _OPERATIONS_CACHE
+    if _OPERATIONS_CACHE is None:
+        try:
+            paths = read('openapi.json').get('paths', {})
+            _OPERATIONS_CACHE = {
+                path: {m.lower() for m in ops} if isinstance(ops, dict) else set()
+                for path, ops in paths.items()
+            }
+        except (OSError, ValueError, TypeError):
+            _OPERATIONS_CACHE = {}
+    return _OPERATIONS_CACHE
+
+
+def is_read_operation(path: str) -> bool:
+    if path in LINKEDIN_CREATES or path == CAPTION_CREATE:
+        return False
+    if path in (CAPTION_RESULT, LINKEDIN_STATUS, LINKEDIN_RESULT):
+        return True
+    return 'get' in _operations().get(path, set())
+
+
 def side_effects(path: str, method: str) -> bool | None:
-    if path in LINKEDIN_CREATES or path == CAPTION_CREATE or method not in ('GET', 'HEAD', 'OPTIONS'):
+    if path in LINKEDIN_CREATES or path == CAPTION_CREATE:
         return True
     if path in (CAPTION_RESULT, LINKEDIN_STATUS, LINKEDIN_RESULT):
         return False
-    return None
+    if method in ('GET', 'HEAD', 'OPTIONS'):
+        return None
+    if method == 'POST' and 'get' in _operations().get(path, set()):
+        return None
+    return True
 
 
 def read(name: str) -> Any:

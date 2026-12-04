@@ -62,10 +62,10 @@ class SecondBatchTests(unittest.TestCase):
                 result = self.request(request)
                 self.assertEqual(result['status'], 'ok')
                 actual_method, actual_path, actual_body = self.calls[-1]
-                self.assertEqual(actual_method, method)
+                self.assertEqual(actual_method, 'POST')
                 self.assertEqual(urlsplit(actual_path).path, path)
-                self.assertEqual(parse_qs(urlsplit(actual_path).query), {k: [str(v)] for k, v in query.items()})
-                self.assertEqual(json.loads(actual_body) if actual_body else None, body)
+                self.assertEqual(urlsplit(actual_path).query, '')
+                self.assertEqual(json.loads(actual_body), body if body is not None else query)
 
     def test_new_ads_optional_cookie_string_never_leaks_into_public_or_local_evidence(self):
         cookie = 'session=synthetic-private-cookie'

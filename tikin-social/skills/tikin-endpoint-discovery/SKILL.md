@@ -1,8 +1,8 @@
 ---
 name: tikin-endpoint-discovery
 metadata:
-  version: "3.2.3"
-description: v3.2.3｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
+  version: "3.3.0"
+description: v3.3.0｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
 ---
 
 # tikin — Endpoint Discovery
@@ -99,7 +99,7 @@ Use the method from discovery; old methods and retired operations return an expl
 local absence with migration information. Catalog `candidate` status is not service
 publication evidence. A snapshot zero price does not establish current live billing.
 
-Given `GET /api/v1/{platform}/{api}/{action}`, call it via REST (see `tikin-rest-api`):
+Given `GET /api/v1/{platform}/{api}/{action}` from discovery, call it via `tikin-config request` (see `tikin-rest-api`). The helper transmits all `/api/v1/*` calls over unified `POST` JSON on the wire, accepting either the logical `query` form below or direct `"method": "POST"` with `"body": {...}` (or `{}` when no parameters are needed):
 
 ```json
 {

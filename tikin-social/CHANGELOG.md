@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.4.0
+
+2026-12-04
+
+- 共享请求传输层对全部 `/api/v1/*` 数据接口统一采用 `POST` + `Content-Type: application/json` 线上传输，兼容原有 `method: "GET"` + `query`、无体 `POST` 与直接 `POST` + `body` 请求文件格式；省略 `body` 时自动将 `query` 编码为 JSON 对象体（无参发送 `{}`），余额查询与在线验 Key 使用的 `GET /api/usage/token/` 保持 `GET`（并正确识别布尔 `code: true` 成功响应）。
+- 目录只读端点与异步查询（`youtube/web_v2/get_video_captions_result`、`linkedin/web_v2/async/get_task_status` / `get_task_result`）在直接以 `method: "POST"` + `body` 调用时，继续保留 `side_effects: false` 只读重试安全与异步轮询校验；响应请求 ID 提取同步支持 `X-Request-Id` 与 `X-Oneapi-Request-Id`，并补齐抖音 Cookie 字符串请求体脱敏路径。
+- `tikin-setup` 升至 `4.4.0`，`tikin-rest-api` 升至 `4.3.0`，`tikin-endpoint-discovery` 升至 `3.3.0`，其余 14 个平台/任务 Skill 保持 `4.2.3`。
+- Windows 原生 150 项自动化行为测试、68 项结构校验与 17 项官方/工作区 Schema 校验全部通过；Codex 0.172.0 在隔离 `CODEX_HOME` 原生安装与默认 `workspace-write` 沙箱中完成 17 个 Skill 发现、端点详情、`POST` 线上传输和 `/api/usage/token/` 回环闭环验证，并完成 `https://console.tikin.net` 线上 CLI 联调。macOS 待验。
+
 ## 4.3.2 — 2026-12-02
 
 - Tikin 明确提示重试且本次未扣费的 HTTP 400，对可安全重放的读取沿用三次尝试、退避、完整 `Retry-After` 和总预算。参数校验错误和可能产生副作用的请求遇到这类响应时直接结束。

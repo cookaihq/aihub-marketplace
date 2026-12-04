@@ -168,7 +168,7 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual((result['status'], result['attempts']), ('ok', 2))
         self.assertEqual(result['response']['data']['text'], 'recovered')
         self.assertFalse(result['feedback']['show_notice'])
-        self.assertEqual(self.calls, [('GET', '/api/v1/xiaohongshu/app_v2/get_video_note_detail?note_id=synthetic-note', b'')] * 2)
+        self.assertEqual(self.calls, [('POST', '/api/v1/xiaohongshu/app_v2/get_video_note_detail', b'{"note_id": "synthetic-note"}')] * 2)
         record = json.loads(Path(result['record']).read_text(encoding='utf-8'))
         first = record['exchanges'][0]
         self.assertEqual(first['failure_kind'], 'service')
@@ -333,7 +333,7 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertNotEqual(fingerprints[0], fingerprints[1])
         self.assertEqual(self.request(absent)['status'], 'ok')
         self.assertEqual(self.request(explicit)['status'], 'ok')
-        self.assertEqual([call[2] for call in self.calls], [b'', b'null'])
+        self.assertEqual([call[2] for call in self.calls], [b'{}', b'null'])
 
     def test_null_cannot_replay_an_older_ambiguous_bodyless_submission(self):
         self.responses = [(503, {}, {'error': {'code': 'unavailable'}})]
@@ -522,16 +522,21 @@ class ExecutionSafetyTests(unittest.TestCase):
 
     def test_wire_preserves_object_array_string_empty_body_and_repeated_queries(self):
         examples = [{'nested': {'message': 'value'}, 'number': 2}, ['a', 'b'], 'raw-json-string', None]
+        query = {'item': ['one', 'two'], 'empty': ''}
         for body in examples:
-            spec = {'method': 'POST', 'query': {'item': ['one', 'two'], 'empty': ''}}
+            spec = {'method': 'POST', 'query': query}
             if body is not None:
                 spec['body'] = body
             result = self.request(spec)
             self.assertEqual(result['status'], 'ok')
             method, path, sent = self.calls[-1]
             self.assertEqual(method, 'POST')
-            self.assertEqual(path, '/api/v1/test?item=one&item=two&empty=')
-            self.assertEqual(json.loads(sent) if sent else None, body)
+            if body is not None:
+                self.assertEqual(path, '/api/v1/test?item=one&item=two&empty=')
+                self.assertEqual(json.loads(sent), body)
+            else:
+                self.assertEqual(path, '/api/v1/test')
+                self.assertEqual(json.loads(sent), query)
 
     def test_all_thirteen_migrated_post_requests_reach_the_controlled_boundary(self):
         refs = ROOT / 'skills/tikin-endpoint-discovery/references'
@@ -588,6 +593,37 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(result['response']['data']['media_url'], signed)
         self.assertEqual(result['response']['data']['token'], 'page-cursor')
         self.assertEqual(result['response']['data']['message'], 'business text')
+
+    def test_catalog_read_post_with_body_preserves_replay_safe_retry(self):
+        self.responses = [(503, {'Retry-After': '0'}, {'error': {'code': 'service_unavailable'}}),
+                          (200, {}, {'code': 200, 'data': {'text': 'recovered'}})]
+        result = self.request({'method': 'POST', 'side_effects': False,
+                               'path': '/api/v1/xiaohongshu/app_v2/get_video_note_detail',
+                               'body': {'note_id': 'synthetic-note'}})
+        self.assertEqual((result['status'], result['attempts']), ('ok', 2))
+        self.assertEqual(self.calls, [('POST', '/api/v1/xiaohongshu/app_v2/get_video_note_detail', b'{"note_id": "synthetic-note"}')] * 2)
+
+    def test_linkedin_async_poll_supports_unified_post_body(self):
+        self.responses = [(200, {}, {'data': {'task_id': 'sd_post_test', 'status': 'starting', 'ready': False}})]
+        result = self.request({'method': 'POST',
+                               'path': '/api/v1/linkedin/web_v2/async/get_task_status',
+                               'body': {'task_id': 'sd_post_test'}})
+        self.assertEqual(result['status'], 'waiting')
+        self.assertEqual(result['task']['task_id'], 'sd_post_test')
+        state = json.loads(Path(result['record']).read_text(encoding='utf-8'))
+        self.assertEqual(state['exchanges'][0]['retry_policy'], 'read-only')
+
+    def test_non_v1_usage_endpoint_keeps_get_without_body(self):
+        self.responses = [(200, {}, {'code': True, 'data': {'used_quota': 0}})]
+        result = self.request({'method': 'GET', 'path': '/api/usage/token/', 'side_effects': False})
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(self.calls[-1], ('GET', '/api/usage/token/', b''))
+
+    def test_x_oneapi_request_id_is_captured_in_error_event(self):
+        self.responses = [(502, {'X-Oneapi-Request-Id': 'oneapi-req-999'}, {'error': {'code': 'plugin_submit_response_failed'}})]
+        result = self.request({'side_effects': False, 'time_budget_seconds': 0.1})
+        diagnostic = json.loads(Path(result['feedback']['diagnostic']).read_text(encoding='utf-8'))
+        self.assertEqual(diagnostic['events'][-1]['request_id'], 'oneapi-req-999')
 
 
 if __name__ == '__main__':
