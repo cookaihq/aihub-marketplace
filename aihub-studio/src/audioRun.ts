@@ -16,7 +16,7 @@ import { audioContract, audioHash, checkAudioTools, prepareParts, probeAudio, re
 import { mergeTranscripts } from './transcript.js';
 import { outputDirectory, withAuxiliaryOutputs } from './taskInfo.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord, writePrivateText, type SavedFile } from './state.js';
-import { adoptTask, failureInfo, generate, resume, TaskPersistenceError } from './workflow.js';
+import { adoptTask, failureInfo, generate, refreshTaskRecordsBatch, resume, TaskPersistenceError } from './workflow.js';
 
 export interface AudioSource extends AudioInfo { original: string; global_start: number }
 interface PartState extends AudioPart {
@@ -243,6 +243,13 @@ export async function runTranscription(cfg: LoadedConfig, options: {
       }
     } catch (error) { return finish('preprocessing_failed', { error: (error as Error).message }); }
     if (value.status === 'delivered') return present(value, record);
+    // Batch-refresh multiple in-flight V3 fragment tasks via POST /v3/task/fetch to cut round-trips.
+    const activeTaskRecords = value.parts
+      .filter(p => p.result?.status !== 'delivered' && typeof p.task_record === 'string')
+      .map(p => p.task_record!);
+    if (activeTaskRecords.length >= 2) {
+      await refreshTaskRecordsBatch(cfg, activeTaskRecords);
+    }
     for (const part of value.parts) {
       if (part.result?.status === 'delivered') {
         try {

@@ -1,5 +1,5 @@
 /** Local evidence may contain private prompts; credentials and binary payloads never belong in it. */
-const SECRET_KEY = /authorization|cookie|api[_.-]?key|password|secret|credential|accessToken|refreshToken|idToken|sessionId|(?:^|[_-])(?:auth|token|signature|sign|sig|session|jwt)(?:$|[_-])|^x-amz-|^x-goog-/i;
+const SECRET_KEY = /authorization|cookie|api[_.-]?key|password|secret|credential|access[_.-]?token|refreshToken|idToken|sessionId|full[_.-]?key|webhook[_.-]?url|(?:^|[_-])(?:auth|token|signature|sign|sig|session|jwt)(?:$|[_-])|^x-amz-|^x-goog-/i;
 const MAX_TEXT = 32_768;
 
 export function redactEvidence(value: unknown, secrets: string[] = [], key = '', depth = 0): unknown {
@@ -16,6 +16,7 @@ export function redactEvidence(value: unknown, secrets: string[] = [], key = '',
           const url = new URL(raw);
           if (url.username || url.password) { url.username = 'REDACTED'; url.password = ''; }
           // Signed URL formats vary. Keep the resource and query names only.
+          url.pathname = url.pathname.replace(/(\/open-apis\/bot\/v2\/hook\/)[^/]+/i, '$1[REDACTED]');
           for (const name of [...url.searchParams.keys()]) url.searchParams.set(name, '[REDACTED]');
           if (url.hash) url.hash = '[REDACTED]';
           return url.toString();

@@ -2,67 +2,150 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { credentialId } from './config.js';
 import { VOICE_DESIGN_MODEL } from './elevenlabs.js';
-export const SAVE_VOICE_ID_NOTICE = '生成的 `voice_id` 请自行妥善保存。平台不提供音色列表、音色查询或 ID 找回功能。';
+export const SAVE_VOICE_ID_NOTICE = '生成的 `voice_id` 请自行妥善保存。平台不提供自定义音色找回功能，可直接使用该 voice_id 调用 ElevenLabs V3 语音或对话合成。';
 export function voiceObject(task) {
-    const first = task.results?.[0];
-    if (!first || typeof first !== 'object' || Array.isArray(first))
-        throw new Error('Voice task results[0] must be an object. Query the original task; do not submit another request.');
-    return first;
+    const data = task.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('V3 voice task data must be an object. Query the original task; do not submit another request.');
+    }
+    return data;
 }
 export function voiceDesign(task) {
-    const first = voiceObject(task);
-    if (typeof first.text !== 'string' || !first.text || !Array.isArray(first.previews) || !first.previews.length)
+    const data = voiceObject(task);
+    const designTaskId = typeof data.design_task_id === 'string' && data.design_task_id.trim()
+        ? data.design_task_id.trim()
+        : task.task_id;
+    if (typeof data.text !== 'string' || !data.text || !Array.isArray(data.previews) || !data.previews.length) {
         throw new Error('Design must return text and every preview; incomplete results cannot be selected.');
-    const ids = new Set();
-    for (const item of first.previews) {
-        if (!item || typeof item !== 'object' || typeof item.generated_voice_id !== 'string' || !item.generated_voice_id.trim() || ids.has(item.generated_voice_id))
-            throw new Error('Design preview IDs must be nonempty and distinct.');
-        ids.add(item.generated_voice_id);
+    }
+    const previews = [];
+    const seenIds = new Set();
+    const seenIndices = new Set();
+    for (const [idx, rawItem] of data.previews.entries()) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+            throw new Error('Each Design preview must be an object.');
+        }
+        const item = rawItem;
+        const previewIndex = typeof item.preview_index === 'number' && Number.isInteger(item.preview_index) && item.preview_index >= 0
+            ? item.preview_index : idx;
+        if (seenIndices.has(previewIndex))
+            throw new Error('Design preview_index values must be distinct.');
+        seenIndices.add(previewIndex);
+        const rawUrl = typeof item.audio_url === 'string' && item.audio_url.trim()
+            ? item.audio_url.trim()
+            : typeof item.url === 'string' && item.url.trim() ? item.url.trim() : '';
         let url;
         try {
-            url = new URL(item.url);
+            url = new URL(rawUrl);
         }
         catch {
-            throw new Error('Each Design preview requires its downloadable URL.');
+            throw new Error('Each Design preview requires its downloadable audio_url.');
         }
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
             throw new Error('Design preview URLs must use HTTP(S) without embedded credentials.');
+        }
+        const generatedId = typeof item.generated_voice_id === 'string' && item.generated_voice_id.trim()
+            ? item.generated_voice_id.trim() : undefined;
+        if (generatedId) {
+            if (seenIds.has(generatedId))
+                throw new Error('Design preview IDs must be distinct.');
+            seenIds.add(generatedId);
+        }
+        previews.push({
+            ...item,
+            preview_index: previewIndex,
+            url: rawUrl,
+            ...(generatedId ? { generated_voice_id: generatedId } : {}),
+        });
     }
-    return first;
+    return { ...data, design_task_id: designTaskId, text: data.text, previews };
 }
 export function createdVoice(task) {
     const voice = voiceObject(task);
-    if (typeof voice.voice_id !== 'string' || !voice.voice_id.trim())
+    if (typeof voice.voice_id !== 'string' || !voice.voice_id.trim()) {
         throw new Error('Create returned no voice_id. Keep the original task ID and query it; never invent an ID or repeat Create automatically.');
+    }
     return voice;
 }
 export function previewOutput(design, files) {
-    return { ...design, previews: design.previews.map((preview, index) => ({ ...preview, candidate_number: index + 1,
-            ...(files.find(file => file.url === preview.url) ? { file: files.find(file => file.url === preview.url).path } : {}) })) };
+    return {
+        ...design,
+        previews: design.previews.map((preview, index) => ({
+            ...preview,
+            candidate_number: index + 1,
+            ...(files.find(file => file.url === preview.url) ? { file: files.find(file => file.url === preview.url).path } : {}),
+        })),
+    };
 }
 export function selectionParams(value, design, taskId) {
-    const allowed = ['design_task_id', 'generated_voice_id', 'auditioned_generated_voice_ids', 'user_confirmation', 'voice_name', 'voice_description', 'labels'];
+    const allowed = [
+        'design_task_id', 'preview_index', 'generated_voice_id',
+        'auditioned_preview_indices', 'auditioned_generated_voice_ids',
+        'user_confirmation', 'voice_name', 'voice_description', 'labels',
+    ];
     for (const key of Object.keys(value))
         if (!allowed.includes(key))
             throw new Error(`selection.${key} is not supported.`);
-    if (value.design_task_id !== taskId)
+    if (value.labels !== undefined) {
+        if (!value.labels || typeof value.labels !== 'object' || Array.isArray(value.labels)
+            || Object.values(value.labels).some(v => typeof v !== 'string')) {
+            throw new Error('selection.labels must be a string-to-string object.');
+        }
+    }
+    if (value.design_task_id !== design.design_task_id && value.design_task_id !== taskId) {
         throw new Error('Selection belongs to another Design task.');
-    const ids = design.previews.map(p => p.generated_voice_id);
-    const heard = value.auditioned_generated_voice_ids;
-    if (!Array.isArray(heard) || heard.length !== ids.length || new Set(heard).size !== ids.length || ids.some(id => !heard.includes(id)))
-        throw new Error('All Design candidates must be presented for audition before selection. Preserve every auditioned generated_voice_id.');
-    if (typeof value.generated_voice_id !== 'string' || !ids.includes(value.generated_voice_id))
-        throw new Error('Select exactly one generated_voice_id returned by this Design.');
-    if (typeof value.user_confirmation !== 'string' || !value.user_confirmation.trim())
+    }
+    if (typeof value.user_confirmation !== 'string' || !value.user_confirmation.trim()) {
         throw new Error('Explicit user selection is required after all candidate auditions; the Agent cannot choose automatically.');
-    const params = Object.fromEntries(['voice_name', 'voice_description', 'generated_voice_id', 'labels'].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
+    }
+    if (typeof value.voice_name !== 'string' || !value.voice_name.trim())
+        throw new Error('voice_name is required.');
+    if (typeof value.voice_description !== 'string' || [...value.voice_description.trim()].length < 20) {
+        throw new Error('voice_description requires at least 20 characters.');
+    }
+    // Validate all candidates were auditioned (either by generated_voice_id or preview_index).
+    const allIndices = design.previews.map(p => p.preview_index);
+    const allGenIds = design.previews.map(p => p.generated_voice_id).filter((v) => Boolean(v));
+    const heardIds = value.auditioned_generated_voice_ids;
+    const heardIdx = value.auditioned_preview_indices;
+    const validByIds = Array.isArray(heardIds) && allGenIds.length === design.previews.length
+        && heardIds.length === allGenIds.length && new Set(heardIds).size === allGenIds.length
+        && allGenIds.every(id => heardIds.includes(id));
+    const validByIdx = Array.isArray(heardIdx) && heardIdx.length === allIndices.length
+        && new Set(heardIdx).size === allIndices.length && allIndices.every(i => heardIdx.includes(i));
+    if (!validByIds && !validByIdx) {
+        throw new Error('All Design candidates must be presented for audition before selection. Preserve every auditioned preview_index or generated_voice_id.');
+    }
+    const params = {
+        voice_name: value.voice_name.trim(),
+        voice_description: value.voice_description.trim(),
+        ...(value.labels ? { labels: value.labels } : {}),
+    };
+    if (typeof value.generated_voice_id === 'string' && value.generated_voice_id.trim()) {
+        if (!allGenIds.includes(value.generated_voice_id)) {
+            throw new Error('Select exactly one generated_voice_id returned by this Design.');
+        }
+        params.generated_voice_id = value.generated_voice_id;
+    }
+    else if (typeof value.preview_index === 'number' && Number.isInteger(value.preview_index)) {
+        if (!allIndices.includes(value.preview_index)) {
+            throw new Error('Select a valid preview_index returned by this Design.');
+        }
+        params.parent_task_id = design.design_task_id;
+        params.preview_index = value.preview_index;
+    }
+    else {
+        throw new Error('Selection requires preview_index or generated_voice_id.');
+    }
     return { selection: value, params };
 }
 /** Bind selection to the credential/task; first submission also requires every delivered preview. */
 export async function designBinding(cfg, job, requirePreviews = true) {
     if (cfg.skill !== 'aihub-audio' || job.skill !== cfg.skill || job.model !== VOICE_DESIGN_MODEL || job.media !== 'audio' ||
-        job.service_url !== cfg.baseUrl || job.credential_id !== credentialId(cfg.apiKey) || job.submission.state !== 'known' || job.submission.task.status !== 'completed')
+        job.service_url !== cfg.baseUrl || job.credential_id !== credentialId(cfg.apiKey) ||
+        job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS') {
         throw new Error('Use a completed Voice Design task record from this Skill, service and credential.');
+    }
     const design = voiceDesign(job.submission.task);
     if (requirePreviews && job.failed.length)
         throw new Error('Download every Design preview first by resuming the original task.');
@@ -75,5 +158,5 @@ export async function designBinding(cfg, job, requirePreviews = true) {
         if (!bytes.length || bytes.length !== file.bytes)
             throw new Error('A Design preview changed or is missing. Resume the Design download.');
     }
-    return { design, fingerprint: digest.digest('hex'), taskId: job.submission.task.id };
+    return { design, fingerprint: digest.digest('hex'), taskId: job.submission.task.task_id };
 }

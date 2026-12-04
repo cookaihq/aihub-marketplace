@@ -14,34 +14,20 @@ test('published Plugin runs outside the checkout without node_modules or origina
     for (const part of ['package.json', 'scripts', 'dist', 'catalog', 'skills', 'references', '.codex-plugin', '.claude-plugin', '.codebuddy-plugin', 'LICENSE']) {
       await cp(resolve(part), join(plugin, part), { recursive: true });
     }
-    for (const model of ['gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst',
-      'seedance-2.5-text-to-video', 'seedance-2.5-image-to-video', 'seedance-2.5-reference-to-video']) {
-      const media = model.startsWith('seedance-') ? 'video' : 'image';
-      const { stdout } = await exec(process.execPath, [join(plugin, 'scripts/aihub.mjs'), 'describe', '--skill', `aihub-${media}`, '--model', model], { cwd: temp, timeout: 10_000 });
+    for (const [model, skill, media] of [
+      ['gpt-image-2.6-flare', 'aihub-image', 'image'],
+      ['gpt-image-2.6-sunburst', 'aihub-image', 'image'],
+      ['seedance-2.5', 'aihub-video', 'video'],
+      ['eleven_v4/text-to-speech', 'aihub-audio', 'audio'],
+      ['suno/music', 'aihub-music', 'audio'],
+    ] as const) {
+      const { stdout } = await exec(process.execPath, [join(plugin, 'scripts/aihub.mjs'), 'describe', '--skill', skill, '--model', model], { cwd: temp, timeout: 10_000 });
       const output = JSON.parse(stdout);
-      assert.equal(output.status, 'ok'); assert.equal(output.media, media);
-      assert.equal(output.model, model); assert.equal(output.catalog_model, model);
-      assert.equal(output.endpoint, `POST /e/v1/${media === 'image' ? 'images' : 'videos'}/generations`);
-      assert.ok(output.params.some((p: { name: string }) => p.name === 'prompt'));
-      const fields = new Map<string, { enum?: string[]; default?: unknown }>(output.params.map((p: { name: string }) => [p.name, p]));
-      if (model.startsWith('gpt-image-2.5-')) {
-        assert.ok(fields.get('quality')?.enum?.includes('max'));
-        assert.ok(fields.get('background')?.enum?.includes('transparent'));
-      } else if (model === 'gpt-image-2') {
-        assert.ok(!fields.get('quality')?.enum?.includes('max'));
-        assert.ok(!fields.get('background')?.enum?.includes('transparent'));
-      } else {
-        assert.equal(fields.get('model')?.default, model);
-        assert.ok(!fields.has('generate_audio')); assert.ok(!fields.has('last_frame_url'));
-        if (model.endsWith('-image-to-video')) {
-          assert.ok(output.required_params.includes('image_url'));
-          assert.ok(!fields.has('image_urls'));
-        }
-        if (model.endsWith('-reference-to-video')) {
-          assert.ok(fields.has('image_urls')); assert.ok(fields.has('video_urls')); assert.ok(fields.has('audio_urls'));
-          assert.ok(!fields.has('image_url'));
-        }
-      }
+      assert.equal(output.status, 'ok');
+      assert.equal(output.media, media);
+      assert.equal(output.model, model);
+      assert.equal(output.protocol, 'v3-async-task');
+      assert.equal(output.endpoint, 'POST /v3/task/submit');
     }
     const fixtureHome = join(temp, 'user');
     const config = join(fixtureHome, '.config', 'aihub-studio');

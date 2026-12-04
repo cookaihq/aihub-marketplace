@@ -1,25 +1,35 @@
+/** Four-protocol task execution engine: v3-async-task, v3-sync-multipart, gemini-native, openai-image. */
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, realpath, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, realpath, stat, unlink, mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AihubmaxClient, ApiError, PollBudgetExceededError } from './apiClient.js';
+import { AihubmaxClient, ApiError, PollBudgetExceededError, } from './apiClient.js';
 import { credentialId, sanitized } from './config.js';
+import { findIndexModel, loadBundledFallbackIndex, loadPricingIndex } from './catalog.js';
 import { checkMediaTools, downloadAssets, downloadJsonAssets, validateLocalMedia } from './download.js';
-import { validateGeneration, generationModelAvailable } from './models.js';
+import { extractProducedEntities } from './entities.js';
+import { generationModelAvailable, validateGeneration } from './models.js';
+import { createPrivateFile } from './privateFile.js';
 import { speechParameters } from './speech.js';
-import { SUNO_MODELS, sunoParameters } from './suno.js';
+import { isSunoModel, sunoParameters } from './suno.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
-import { LEGACY_UPLOAD_MAX_BYTES } from './fileUpload.js';
 import { transcriptText } from './transcript.js';
-import { ELEVEN_AUDIO_MODELS, ELEVEN_MUSIC_MODEL, ELEVEN_VOICE_MODELS, VOICE_DESIGN_MODEL, VOICE_CREATE_MODEL, SCRIBE_MODELS, elevenAudioParameters } from './elevenlabs.js';
-import { voiceObject, voiceDesign, createdVoice, previewOutput, designBinding, selectionParams, SAVE_VOICE_ID_NOTICE } from './voiceCreation.js';
-import { assertOutsideInstallation, readJob, recordPath, withJobLock, writeJob, writePrivateText, writePrivateRecord } from './state.js';
+import { ELEVEN_ALL_V3_MODELS, ELEVEN_VOICE_MODELS, SCRIBE_MODELS, VOICE_CREATE_MODEL, VOICE_DESIGN_MODEL, elevenAudioParameters, } from './elevenlabs.js';
+import { SAVE_VOICE_ID_NOTICE, createdVoice, designBinding, previewOutput, selectionParams, voiceDesign, voiceObject, } from './voiceCreation.js';
+import { assertOutsideInstallation, readJob, recordPath, withJobLock, writeJob, writePrivateRecord, writePrivateText, } from './state.js';
 import { createTask, findTaskInfo, outputDirectory, participate, readTaskInfo, touchTask, updateTaskInfo } from './taskInfo.js';
 function cleanError(error, cfg) {
     return sanitized(error instanceof Error ? error.message : String(error), [cfg.apiKey]);
 }
 export function failureInfo(error, cfg) {
-    return sanitized(error instanceof ApiError ? { http_status: error.status, code: error.code,
-        type: error.type, request_id: error.requestId, ambiguous: error.ambiguous, ...(error.details ? { details: error.details } : {}) }
+    return sanitized(error instanceof ApiError
+        ? {
+            http_status: error.status,
+            code: error.code,
+            type: error.type,
+            request_id: error.requestId,
+            ambiguous: error.ambiguous,
+            ...(error.details ? { details: error.details } : {}),
+        }
         : { http_status: 0, ambiguous: true }, [cfg.apiKey]);
 }
 export class TaskPersistenceError extends Error {
@@ -32,214 +42,32 @@ export class TaskPersistenceError extends Error {
         this.name = 'TaskPersistenceError';
     }
     output() {
-        const output = result(this.job, this.record, 'persistence_failed');
+        const out = result(this.job, this.record, 'persistence_failed');
         if (this.job.submission.state === 'known') {
-            output.next_action = { command: 'task', args: ['--skill', this.job.skill, '--task-id', this.job.submission.task.id,
-                    '--media', this.job.media, '--output-dir', dirname(dirname(this.record))] };
+            out.next_action = {
+                command: 'task',
+                args: ['--skill', this.job.skill, '--task-id', this.job.submission.task.task_id,
+                    '--media', this.job.media, '--output-dir', dirname(dirname(this.record))],
+            };
         }
-        return { ...output, error: this.message, record_saved: false };
+        return { ...out, error: this.message, record_saved: false };
     }
 }
-const RESULT_METADATA_KEYS = [
-    'lyrics', 'seed', 'degraded_reason', 'map_type', 'result_type',
-    'profile_id', 'character_id', 'voice_id', 'duration', 'resolution',
-    // Keep the provider's segmented alignment unchanged, including empty segments.
-    'timestamps', 'alignment', 'normalized_alignment', 'voice_segments',
-    'composition_plan', 'song_metadata', 'words_timestamps',
-];
-const SCRIBE_RESULT_METADATA_KEYS = ['words', 'transcripts', 'edited_transcript', 'entities', 'language_code',
-    'language_probability', 'audio_duration_secs', 'channel_index'];
-const STRUCTURED_AUDIO_MODELS = new Set(['paraformer-v2', 'paraformer-8k-v2', 'cohere-transcribe', ...SCRIBE_MODELS]);
-const LLM_SUBMIT_TIMEOUT_MS = 120_000;
-/** Keep task-specific fields visible without exposing the full remote response. */
-function resultMetadata(task, model) {
-    if (ELEVEN_VOICE_MODELS.has(model)) {
-        try {
-            return voiceObject(task);
-        }
-        catch {
-            return;
-        }
-    }
-    const metadata = {};
-    const keys = model === 'scribe-v2' ? [...RESULT_METADATA_KEYS, ...SCRIBE_RESULT_METADATA_KEYS] : RESULT_METADATA_KEYS;
-    for (const key of keys) {
-        const value = task[key];
-        if (value !== undefined && (value !== null || key === 'alignment' || key === 'normalized_alignment'))
-            metadata[key] = value;
-    }
-    for (const item of task.results ?? []) {
-        if (!item || typeof item !== 'object' || Array.isArray(item))
-            continue;
-        const record = item;
-        for (const key of keys) {
-            const value = record[key];
-            if (value !== undefined && (value !== null || key === 'alignment' || key === 'normalized_alignment') && metadata[key] === undefined)
-                metadata[key] = value;
-        }
-    }
-    return Object.keys(metadata).length ? metadata : undefined;
-}
-async function newJob(cfg, media, model, outputDir, existingRecord) {
-    const id = randomUUID();
-    const parent = await findTaskInfo(outputDir);
-    const record = existingRecord ?? (parent ? recordPath(outputDir, id) : (await createTask(outputDir, cfg.skill, 'aihub-job', 'task.json', [cfg.apiKey])).record);
-    assertOutsideInstallation(record);
-    const now = new Date().toISOString();
-    return { record, job: { schema_version: 1, local_id: id, created_at: now, updated_at: now,
-            skill: cfg.skill, media, model, service_url: cfg.baseUrl, credential_id: credentialId(cfg.apiKey),
-            output_dir: await outputDirectory(record, join(dirname(record), 'files')), submission: { state: 'submitting' }, files: [], failed: [] } };
-}
-export function result(job, record, statusOverride) {
-    const sub = job.submission;
-    let status;
-    if (sub.state !== 'known')
-        status = sub.state === 'submitting' ? 'submission_unknown' : sub.state;
-    else if (sub.task.status === 'failed')
-        status = 'remote_failed';
-    else if (sub.task.status !== 'completed')
-        status = job.last_error ? 'query_failed' : 'waiting';
-    else if (job.media === 'understanding' && job.text !== undefined)
-        status = 'delivered';
-    else if (job.failed.length)
-        status = job.files.length ? 'partial' : 'download_failed';
-    else
-        status = job.files.length ? 'delivered' : 'download_pending';
-    const error = sub.state === 'known'
-        ? sub.task.error ?? job.last_error
-        : sub.state === 'submitting' ? 'The process stopped before submission was confirmed. Do not resubmit automatically.' : sub.error;
-    const metadata = sub.state === 'known' ? resultMetadata(sub.task, job.model) : undefined;
-    const showUsage = ELEVEN_AUDIO_MODELS.has(job.model) || ELEVEN_VOICE_MODELS.has(job.model) || job.model === ELEVEN_MUSIC_MODEL || job.model === 'scribe-v2' || SUNO_MODELS.has(job.model);
-    let voice = {};
-    if (sub.state === 'known' && sub.task.status === 'completed') {
-        try {
-            if (job.model === VOICE_DESIGN_MODEL)
-                voice = { voice_design: previewOutput(voiceDesign(sub.task), job.files),
-                    selection_required: true, user_notice: '请试听全部候选后明确选择一个；候选 generated_voice_id 不能用于语音合成，尚未创建音色。' };
-            if (job.model === VOICE_CREATE_MODEL)
-                voice = { voice: createdVoice(sub.task), voice_id: createdVoice(sub.task).voice_id, user_notice: SAVE_VOICE_ID_NOTICE };
-        }
-        catch { /* Incomplete provider results stay visible in the saved task; never invent an ID. */ }
-    }
-    const tracks = SUNO_MODELS.has(job.model) && sub.state === 'known' ? (sub.task.results ?? []).map(item => {
-        const track = item && typeof item === 'object' && !Array.isArray(item) ? item : {};
-        const url = typeof track.audio_url === 'string' && track.audio_url ? track.audio_url : track.url;
-        return { ...Object.fromEntries(['id', 'title', 'lyrics', 'duration'].filter(key => track[key] !== undefined).map(key => [key, track[key]])),
-            ...(typeof url === 'string' ? { audio_url: url, file: job.files.find(file => file.url === url)?.path } : {}) };
-    }) : undefined;
-    return { schema_version: 1, status: statusOverride ?? status, record, media: job.media, model: job.model,
-        ...voice,
-        ...(job.failure ? { failure: job.failure } : {}),
-        ...(sub.state === 'known' ? { task_id: sub.task.id, remote_status: sub.task.status, progress: sub.task.progress } : {}),
-        ...(showUsage && sub.state === 'known' && sub.task.usage !== undefined ? { usage: sub.task.usage } : {}),
-        ...(tracks ? { tracks } : {}),
-        ...(job.text !== undefined ? { text: job.text } : {}), files: job.files, failed: job.failed, ...(metadata ? { result_metadata: metadata } : {}), ...(error ? { error } : {}),
-        ...(sub.state === 'known' && status !== 'remote_failed' && status !== 'delivered'
-            ? { next_action: { command: 'resume', args: ['--skill', job.skill, '--record', record, '--wait-seconds', '30'] } }
-            : {}) };
-}
-async function save(record, job, cfg) {
+const STRUCTURED_AUDIO_MODELS = new Set(['paraformer-v2', 'paraformer-8k-v2', ...SCRIBE_MODELS]);
+const IGNORED_INPUT_URL_KEYS = new Set(['file_url', 'source_url', 'input_url', 'reference_url', 'mask_url', 'cover_url']);
+const PRIMARY_MEDIA_URL_KEYS = ['image_url', 'video_url', 'audio_url', 'url'];
+function isHttpUrl(value) {
+    if (typeof value !== 'string' || !value.trim())
+        return false;
     try {
-        await writeJob(record, sanitized(job, [cfg.apiKey]));
+        const parsed = new URL(value);
+        return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password;
     }
-    catch (error) {
-        if (job.submission.state === 'known')
-            throw new TaskPersistenceError(job, record, `Task is known, but its recovery record could not be saved: ${cleanError(error, cfg)}. Keep task_id; use task after repairing storage.`);
-        throw error;
+    catch {
+        return false;
     }
 }
-async function finishTextResult(job, record, cfg) {
-    if (job.media !== 'understanding' || job.text === undefined || job.submission.state !== 'known' || job.submission.task.status !== 'completed')
-        return;
-    await mkdir(job.output_dir, { recursive: true });
-    const bytes = Buffer.byteLength(job.text, 'utf8');
-    const existing = job.files.find(file => file.mime_type === 'text/plain' && file.path.startsWith(resolve(job.output_dir)));
-    if (existing) {
-        try {
-            const info = await stat(existing.path);
-            if (info.isFile() && info.size === bytes)
-                return;
-        }
-        catch { /* Recreate a missing text result below. */ }
-    }
-    const path = join(job.output_dir, `result-${job.local_id}.txt`);
-    await writeFile(path, job.text, { encoding: 'utf8', mode: 0o600 });
-    job.files = [{ url: `task://${job.submission.task.id}/text`, path, bytes, mime_type: 'text/plain' }];
-    await save(record, job, cfg);
-}
-async function finishDownload(job, record, cfg) {
-    if (job.submission.state !== 'known' || job.submission.task.status !== 'completed' || job.media === 'understanding')
-        return;
-    const urls = [...new Set(job.model === VOICE_DESIGN_MODEL ? voiceDesign(job.submission.task).previews.map(p => p.url) : (job.submission.task.results ?? []).flatMap(item => {
-            if (!item || typeof item !== 'object' || Array.isArray(item))
-                return [];
-            const result = item;
-            if (SUNO_MODELS.has(job.model)) {
-                const url = typeof result.audio_url === 'string' && result.audio_url ? result.audio_url : result.url;
-                return typeof url === 'string' && url ? [url] : [];
-            }
-            return ['url', 'image_url', 'video_url', 'audio_url']
-                .flatMap(key => typeof result[key] === 'string' ? [result[key]] : []);
-        }))];
-    if (!urls.length) {
-        job.failed = [{ url: '', error: 'The completed task contains no downloadable media URL.' }];
-        await save(record, job, cfg);
-        return;
-    }
-    // Keep verified successful files when retrying only failed or missing assets.
-    const kept = [];
-    for (const file of job.files) {
-        try {
-            const info = await stat(file.path);
-            if (urls.includes(file.url) && info.isFile() && info.size === file.bytes && info.size > 0)
-                kept.push(file);
-        }
-        catch { /* A removed file must be downloaded again. */ }
-    }
-    job.files = kept;
-    const pending = urls.filter(url => !kept.some(file => file.url === url));
-    if (pending.length) {
-        if (job.media !== 'document')
-            await checkMediaTools();
-        const downloaded = await downloadAssets(pending, job.output_dir, job.media);
-        job.files.push(...downloaded.files);
-        job.failed = downloaded.failed;
-    }
-    else
-        job.failed = [];
-    await save(record, job, cfg);
-}
-async function finishVoiceResult(job, record, cfg) {
-    if (job.submission.state !== 'known' || job.submission.task.status !== 'completed')
-        return;
-    const task = job.submission.task;
-    let body;
-    let markdown;
-    if (job.model === VOICE_DESIGN_MODEL) {
-        body = voiceDesign(task);
-        await finishDownload(job, record, cfg);
-        job.files.sort((a, b) => body.previews.findIndex(p => p.url === a.url) - body.previews.findIndex(p => p.url === b.url));
-        const output = previewOutput(body, job.files);
-        markdown = '# ElevenLabs 音色候选\n\n请试听全部候选，然后在对话中明确选择一个。候选 ID 不能用于语音合成；尚未创建音色。\n\n' +
-            '试听文本：\n\n' + JSON.stringify(body.text) + '\n\n' + output.previews.map(p => `- 候选 ${p.candidate_number}：${JSON.stringify(p.generated_voice_id)}\n  [试听音频](${encodeURI(p.url).replace(/[()]/g, c => encodeURIComponent(c))})` +
-            (p.file ? `\n  本地音频：${JSON.stringify(basename(String(p.file)))}（也可在任务音频列表中试听）` : '')).join('\n') + '\n';
-    }
-    else {
-        body = createdVoice(task);
-        job.failed = [];
-        markdown = '# ElevenLabs 音色已创建\n\n**' + SAVE_VOICE_ID_NOTICE + '**\n\nvoice_id：' + JSON.stringify(body.voice_id) +
-            '\n\n后续自定义音色合成请显式选择 Speech / Dialogue 的 custom-voice 模型，并使用此 voice_id。平台任务查询仍可用，但不能替代自行保存。\n';
-    }
-    await mkdir(job.output_dir, { recursive: true });
-    for (const [extension, text, mime] of [['json', JSON.stringify(body, null, 2) + '\n', 'application/json'], ['md', markdown, 'text/markdown']]) {
-        const path = join(job.output_dir, `${job.model}-${job.local_id}.${extension}`);
-        await writePrivateText(path, text);
-        job.files = job.files.filter(file => file.path !== path);
-        job.files.push({ url: `task://${task.id}/voice.${extension}`, path, bytes: Buffer.byteLength(text), mime_type: mime });
-    }
-    await save(record, job, cfg);
-}
-function structuredResultUrls(task) {
+function structuredResultUrls(data) {
     const urls = [];
     const visit = (value) => {
         if (!value || typeof value !== 'object')
@@ -250,19 +78,377 @@ function structuredResultUrls(task) {
             return;
         }
         for (const [key, entry] of Object.entries(value)) {
-            if ((key === 'transcription_url' || key === 'result_url') && typeof entry === 'string')
+            if ((key === 'transcription_url' || key === 'result_url') && isHttpUrl(entry))
                 urls.push(entry);
             else if (key !== 'file_url')
                 visit(entry);
         }
     };
-    visit(task.results);
+    visit(data);
     return [...new Set(urls)];
 }
-async function finishStructuredAudio(job, record, cfg) {
-    if (job.submission.state !== 'known' || job.submission.task.status !== 'completed')
+/**
+ * Extract downloadable media URLs from any V3 `task.data` structure.
+ * Combines explicit model-family shapes (images[], musics[], stems[], videos[], video.url, etc.)
+ * with a safe generic URL scanner so newly launched models work without downloader edits.
+ */
+export function extractV3MediaUrls(data, media, model) {
+    if (!data || typeof data !== 'object')
+        return [];
+    const urls = [];
+    const push = (v) => { if (isHttpUrl(v) && !urls.includes(v))
+        urls.push(v); };
+    if (model === VOICE_DESIGN_MODEL && Array.isArray(data.previews)) {
+        for (const p of data.previews) {
+            if (p && typeof p === 'object') {
+                push(p.audio_url ?? p.url);
+            }
+        }
+        return urls;
+    }
+    // Suno audio models return musics[] / stems[] with both audio_url and cover image_url; pick primary media.
+    if (isSunoModel(model)) {
+        if (Array.isArray(data.videos)) {
+            for (const v of data.videos)
+                if (v && typeof v === 'object')
+                    push(v.video_url ?? v.url);
+        }
+        if (Array.isArray(data.musics)) {
+            for (const m of data.musics)
+                if (m && typeof m === 'object')
+                    push(m.audio_url ?? m.url);
+        }
+        if (Array.isArray(data.stems)) {
+            for (const s of data.stems)
+                if (s && typeof s === 'object')
+                    push(s.audio_url ?? s.url);
+        }
+        if (urls.length)
+            return urls;
+    }
+    // Direct top-level URLs & nested media objects (`sync-3` / `fabric-1.0` return `data.video.url`).
+    if (media === 'image') {
+        push(data.image_url);
+        if (data.image && typeof data.image === 'object')
+            push(data.image.url);
+        if (Array.isArray(data.images)) {
+            for (const item of data.images) {
+                if (typeof item === 'string')
+                    push(item);
+                else if (item && typeof item === 'object')
+                    push(item.url ?? item.image_url);
+            }
+        }
+    }
+    else if (media === 'video') {
+        push(data.video_url);
+        if (data.video && typeof data.video === 'object')
+            push(data.video.url);
+        if (Array.isArray(data.videos)) {
+            for (const item of data.videos) {
+                if (typeof item === 'string')
+                    push(item);
+                else if (item && typeof item === 'object')
+                    push(item.video_url ?? item.url);
+            }
+        }
+    }
+    else if (media === 'audio') {
+        push(data.audio_url);
+        if (data.audio && typeof data.audio === 'object')
+            push(data.audio.url);
+        for (const arrKey of ['audios', 'musics', 'stems']) {
+            const arr = data[arrKey];
+            if (Array.isArray(arr)) {
+                for (const item of arr) {
+                    if (typeof item === 'string')
+                        push(item);
+                    else if (item && typeof item === 'object')
+                        push(item.audio_url ?? item.url);
+                }
+            }
+        }
+    }
+    if (urls.length)
+        return urls;
+    // Generic recursive URL scanner for future models (skips input echoes & transcription JSON links).
+    const visit = (node, depth) => {
+        if (!node || typeof node !== 'object' || depth > 5)
+            return;
+        if (Array.isArray(node)) {
+            for (const item of node)
+                visit(item, depth + 1);
+            return;
+        }
+        for (const [key, value] of Object.entries(node)) {
+            if (IGNORED_INPUT_URL_KEYS.has(key) || key === 'transcription_url' || key === 'result_url' || key === 'preview_url')
+                continue;
+            if (PRIMARY_MEDIA_URL_KEYS.includes(key) || key.endsWith('_url')) {
+                if (isHttpUrl(value))
+                    push(value);
+            }
+            else {
+                visit(value, depth + 1);
+            }
+        }
+    };
+    visit(data, 0);
+    return urls;
+}
+function resultMetadata(task, model) {
+    if (ELEVEN_VOICE_MODELS.has(model)) {
+        try {
+            return voiceObject(task);
+        }
+        catch {
+            return;
+        }
+    }
+    const data = task.data;
+    if (!data || typeof data !== 'object')
+        return undefined;
+    const keepKeys = [
+        'lyrics', 'seed', 'duration', 'resolution', 'aspect_ratio', 'size', 'quality', 'output_format',
+        'job_id', 'source_task_id', 'design_task_id', 'voice_id', 'persona_id', 'model_id',
+        'language_code', 'language_probability', 'audio_duration_secs', 'words', 'result', 'elements', 'voices',
+        'finish_reason', 'task_metrics',
+    ];
+    const meta = {};
+    for (const key of keepKeys) {
+        if (data[key] !== undefined)
+            meta[key] = data[key];
+    }
+    return Object.keys(meta).length ? meta : undefined;
+}
+async function newJob(cfg, media, model, outputDir, protocol, existingRecord) {
+    const id = randomUUID();
+    const parent = await findTaskInfo(outputDir);
+    const record = existingRecord ?? (parent ? recordPath(outputDir, id) : (await createTask(outputDir, cfg.skill, 'aihub-job', 'task.json', [cfg.apiKey])).record);
+    assertOutsideInstallation(record);
+    const now = new Date().toISOString();
+    return {
+        record,
+        job: {
+            schema_version: 1,
+            local_id: id,
+            created_at: now,
+            updated_at: now,
+            skill: cfg.skill,
+            media,
+            model,
+            protocol,
+            service_url: cfg.baseUrl,
+            credential_id: credentialId(cfg.apiKey),
+            output_dir: await outputDirectory(record, join(dirname(record), 'files')),
+            submission: { state: 'submitting' },
+            files: [],
+            failed: [],
+        },
+    };
+}
+export function result(job, record, statusOverride) {
+    const sub = job.submission;
+    let status;
+    if (sub.state !== 'known')
+        status = sub.state === 'submitting' ? 'submission_unknown' : sub.state;
+    else if (sub.task.status === 'FAILURE')
+        status = 'remote_failed';
+    else if (sub.task.status !== 'SUCCESS')
+        status = job.last_error ? 'query_failed' : 'waiting';
+    else if (job.failed.length)
+        status = job.files.length ? 'partial' : 'download_failed';
+    else
+        status = job.files.length || job.text !== undefined ? 'delivered' : 'download_pending';
+    const error = sub.state === 'known'
+        ? sub.task.error ?? (sub.task.fail_reason ? { message: sub.task.fail_reason } : undefined) ?? job.last_error
+        : sub.state === 'submitting' ? 'The process stopped before submission was confirmed. Do not resubmit automatically.' : sub.error;
+    const metadata = sub.state === 'known' ? resultMetadata(sub.task, job.model) : undefined;
+    let voice = {};
+    if (sub.state === 'known' && sub.task.status === 'SUCCESS') {
+        try {
+            if (job.model === VOICE_DESIGN_MODEL) {
+                voice = {
+                    voice_design: previewOutput(voiceDesign(sub.task), job.files),
+                    selection_required: true,
+                    user_notice: '请试听全部候选后明确选择一个；尚未创建永久音色，确认后通过 voice-create 保存。',
+                };
+            }
+            if (job.model === VOICE_CREATE_MODEL) {
+                const created = createdVoice(sub.task);
+                voice = { voice: created, voice_id: created.voice_id, user_notice: SAVE_VOICE_ID_NOTICE };
+            }
+        }
+        catch { /* Incomplete provider data stays visible in saved record; never invent IDs. */ }
+    }
+    const musics = isSunoModel(job.model) && sub.state === 'known' && Array.isArray(sub.task.data?.musics)
+        ? sub.task.data.musics.map(track => {
+            const url = typeof track.audio_url === 'string' && track.audio_url ? track.audio_url : track.url;
+            return {
+                ...Object.fromEntries(['music_id', 'title', 'lyrics', 'duration', 'image_url'].filter(k => track[k] !== undefined).map(k => [k, track[k]])),
+                ...(typeof url === 'string' ? { audio_url: url, file: job.files.find(f => f.url === url)?.path } : {}),
+            };
+        })
+        : undefined;
+    return {
+        schema_version: 1,
+        status: statusOverride ?? status,
+        record,
+        media: job.media,
+        model: job.model,
+        protocol: job.protocol ?? 'v3-async-task',
+        ...voice,
+        ...(job.failure ? { failure: job.failure } : {}),
+        ...(sub.state === 'known' ? { task_id: sub.task.task_id, remote_status: sub.task.status, progress: sub.task.progress } : {}),
+        ...(sub.state === 'known' && sub.task.usage !== undefined ? { usage: sub.task.usage } : {}),
+        ...(musics ? { tracks: musics } : {}),
+        ...(job.entities && Object.keys(job.entities).length ? { entities: job.entities } : {}),
+        ...(job.text !== undefined ? { text: job.text } : {}),
+        files: job.files,
+        failed: job.failed,
+        ...(metadata ? { result_metadata: metadata } : {}),
+        ...(error ? { error } : {}),
+        ...(sub.state === 'known' && status !== 'remote_failed' && status !== 'delivered'
+            ? { next_action: { command: 'resume', args: ['--skill', job.skill, '--record', record, '--wait-seconds', '30'] } }
+            : {}),
+    };
+}
+async function save(record, job, cfg) {
+    try {
+        await writeJob(record, sanitized(job, [cfg.apiKey]));
+    }
+    catch (error) {
+        if (job.submission.state === 'known') {
+            throw new TaskPersistenceError(job, record, `Task is known, but its recovery record could not be saved: ${cleanError(error, cfg)}. Keep task_id; use task after repairing storage.`);
+        }
+        throw error;
+    }
+}
+function attachProducedEntities(job) {
+    if (job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS')
         return;
-    const urls = structuredResultUrls(job.submission.task);
+    const fallback = loadBundledFallbackIndex();
+    const entry = findIndexModel(fallback, job.model);
+    const extracted = extractProducedEntities(entry?.workflow, job.submission.task.data);
+    if (Object.keys(extracted.byType).length) {
+        job.entities = extracted.byType;
+    }
+}
+async function finishInlineStructuredResult(job, record, cfg) {
+    if (job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS')
+        return;
+    const data = job.submission.task.data ?? {};
+    await mkdir(job.output_dir, { recursive: true });
+    const jsonPath = join(job.output_dir, `result-${job.local_id}.json`);
+    const jsonText = JSON.stringify(data, null, 2) + '\n';
+    await writePrivateText(jsonPath, jsonText);
+    const files = [{
+            url: `task://${job.submission.task.task_id}/data.json`,
+            path: jsonPath,
+            bytes: Buffer.byteLength(jsonText, 'utf8'),
+            mime_type: 'application/json',
+        }];
+    let extractedText;
+    if (typeof data.text === 'string' && data.text.trim())
+        extractedText = data.text;
+    else if (Array.isArray(data.lyrics)) {
+        extractedText = data.lyrics
+            .map(item => [item.title ? `# ${item.title}` : '', item.text ?? ''].filter(Boolean).join('\n'))
+            .filter(Boolean).join('\n\n');
+    }
+    else if (data.result && typeof data.result === 'object' && typeof data.result.tags === 'string') {
+        extractedText = String(data.result.tags);
+    }
+    if (extractedText) {
+        job.text = extractedText;
+        const txtPath = join(job.output_dir, `result-${job.local_id}.txt`);
+        await writePrivateText(txtPath, extractedText + '\n');
+        files.push({
+            url: `task://${job.submission.task.task_id}/result.txt`,
+            path: txtPath,
+            bytes: Buffer.byteLength(extractedText + '\n', 'utf8'),
+            mime_type: 'text/plain',
+        });
+    }
+    job.files = files;
+    job.failed = [];
+    await save(record, job, cfg);
+}
+async function finishDownload(job, record, cfg) {
+    if (job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS')
+        return;
+    const data = job.submission.task.data;
+    const urls = extractV3MediaUrls(data, job.media, job.model);
+    if (!urls.length) {
+        // Pure text / JSON V3 tasks (e.g. suno/lyrics, suno/upsample-tags, suno/waveform, kling-4.0/elements, elevenlabs/public-voices).
+        if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+            await finishInlineStructuredResult(job, record, cfg);
+            return;
+        }
+        job.failed = [{ url: '', error: 'The completed V3 task contains no downloadable media URL or structured data.' }];
+        await save(record, job, cfg);
+        return;
+    }
+    const kept = [];
+    for (const file of job.files) {
+        try {
+            const info = await stat(file.path);
+            if (urls.includes(file.url) && info.isFile() && info.size === file.bytes && info.size > 0)
+                kept.push(file);
+        }
+        catch { /* Redownload removed files. */ }
+    }
+    job.files = kept;
+    const pending = urls.filter(url => !kept.some(file => file.url === url));
+    if (pending.length) {
+        await checkMediaTools();
+        const downloaded = await downloadAssets(pending, job.output_dir, job.media);
+        job.files.push(...downloaded.files);
+        job.failed = downloaded.failed;
+    }
+    else
+        job.failed = [];
+    if (typeof data?.text === 'string' && data.text.trim())
+        job.text = data.text;
+    await save(record, job, cfg);
+}
+async function finishVoiceResult(job, record, cfg) {
+    if (job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS')
+        return;
+    const task = job.submission.task;
+    let body;
+    let markdown;
+    if (job.model === VOICE_DESIGN_MODEL) {
+        const design = voiceDesign(task);
+        body = design;
+        await finishDownload(job, record, cfg);
+        job.files.sort((a, b) => design.previews.findIndex(p => p.url === a.url) - design.previews.findIndex(p => p.url === b.url));
+        const out = previewOutput(design, job.files);
+        markdown = '## ElevenLabs 音色候选\n\n请试听全部候选，然后在对话中明确选择一个。尚未创建永久音色。\n\n' +
+            '试听文本：\n\n' + JSON.stringify(design.text) + '\n\n' + out.previews.map(p => `- 候选 ${p.candidate_number}（preview_index=${p.preview_index}${p.generated_voice_id ? `，id=${p.generated_voice_id}` : ''}）\n  [试听音频](${encodeURI(p.url).replace(/[()]/g, c => encodeURIComponent(c))})` +
+            (p.file ? `\n  本地音频：${JSON.stringify(basename(String(p.file)))}` : '')).join('\n') + '\n';
+    }
+    else {
+        const created = createdVoice(task);
+        body = created;
+        job.failed = [];
+        markdown = '## ElevenLabs 音色已创建\n\n**' + SAVE_VOICE_ID_NOTICE + '**\n\nvoice_id：' + JSON.stringify(created.voice_id) +
+            '\n\n后续语音合成请直接使用此 voice_id 调用 `eleven_v4/text-to-speech` 或 `eleven_v4/text-to-dialogue`。\n';
+    }
+    await mkdir(job.output_dir, { recursive: true });
+    const safeName = job.model.replace(/[^A-Za-z0-9._-]+/g, '-');
+    for (const [extension, text, mime] of [['json', JSON.stringify(body, null, 2) + '\n', 'application/json'], ['md', markdown, 'text/markdown']]) {
+        const path = join(job.output_dir, `${safeName}-${job.local_id}.${extension}`);
+        await writePrivateText(path, text);
+        job.files = job.files.filter(file => file.path !== path);
+        job.files.push({ url: `task://${task.task_id}/voice.${extension}`, path, bytes: Buffer.byteLength(text), mime_type: mime });
+    }
+    await save(record, job, cfg);
+}
+async function finishStructuredAudio(job, record, cfg) {
+    if (job.submission.state !== 'known' || job.submission.task.status !== 'SUCCESS')
+        return;
+    const data = job.submission.task.data;
+    const urls = structuredResultUrls(data);
     let downloaded;
     if (urls.length) {
         const kept = [];
@@ -282,9 +468,12 @@ async function finishStructuredAudio(job, record, cfg) {
     else {
         await mkdir(job.output_dir, { recursive: true });
         const path = join(job.output_dir, `transcription-${job.local_id}.json`);
-        const body = JSON.stringify(job.submission.task.results ?? [], null, 2) + '\n';
+        const body = JSON.stringify(data ?? {}, null, 2) + '\n';
         await writePrivateText(path, body);
-        downloaded = { files: [{ url: `task://${job.submission.task.id}/results`, path, bytes: Buffer.byteLength(body), mime_type: 'application/json' }], failed: [] };
+        downloaded = {
+            files: [{ url: `task://${job.submission.task.task_id}/results`, path, bytes: Buffer.byteLength(body), mime_type: 'application/json' }],
+            failed: [],
+        };
     }
     job.files = downloaded.files;
     job.failed = downloaded.failed;
@@ -295,10 +484,9 @@ async function finishStructuredAudio(job, record, cfg) {
     await save(record, job, cfg);
 }
 async function finishResult(job, record, cfg) {
+    attachProducedEntities(job);
     if (ELEVEN_VOICE_MODELS.has(job.model))
         await finishVoiceResult(job, record, cfg);
-    else if (job.media === 'understanding')
-        await finishTextResult(job, record, cfg);
     else if (job.media === 'audio' && STRUCTURED_AUDIO_MODELS.has(job.model))
         await finishStructuredAudio(job, record, cfg);
     else
@@ -307,11 +495,11 @@ async function finishResult(job, record, cfg) {
 async function queryAndDeliver(client, cfg, job, record, waitSeconds) {
     if (job.submission.state !== 'known')
         return result(job, record);
-    const id = job.submission.task.id;
+    const id = job.submission.task.task_id;
     delete job.last_error;
     try {
         const task = waitSeconds > 0
-            ? await client.pollTask(id, waitSeconds, false, async (update) => {
+            ? await client.pollTask(id, waitSeconds, async (update) => {
                 job.submission = { state: 'known', task: sanitized(update, [cfg.apiKey]) };
                 await save(record, job, cfg);
             })
@@ -320,8 +508,6 @@ async function queryAndDeliver(client, cfg, job, record, waitSeconds) {
         delete job.failure;
         if (task.model)
             job.model = task.model;
-        if (job.media === 'understanding' && task.status === 'completed')
-            job.text = extractText(task) ?? undefined;
         await save(record, job, cfg);
     }
     catch (error) {
@@ -338,67 +524,243 @@ async function queryAndDeliver(client, cfg, job, record, waitSeconds) {
         try {
             await save(record, job, cfg);
         }
-        catch { /* Return the known task ID even if persistence fails. */ }
+        catch { /* Preserve task ID even if write fails. */ }
         return result(job, record, 'query_failed');
     }
-    try {
-        await finishResult(job, record, cfg);
-    }
-    catch (error) {
-        if (error instanceof TaskPersistenceError)
-            throw error;
-        job.last_error = cleanError(error, cfg);
+    if (job.submission.task.status === 'SUCCESS') {
         try {
-            await save(record, job, cfg);
+            await finishResult(job, record, cfg);
         }
-        catch { /* Remote task must stay visible to the caller. */ }
-        return result(job, record, 'download_failed');
+        catch (error) {
+            if (error instanceof TaskPersistenceError)
+                throw error;
+            job.last_error = cleanError(error, cfg);
+            try {
+                await save(record, job, cfg);
+            }
+            catch { /* Keep task visible. */ }
+            return result(job, record, 'download_failed');
+        }
     }
     return result(job, record);
 }
+function extensionForMime(mime, media) {
+    const clean = mime.split(';')[0].trim().toLowerCase();
+    const map = {
+        'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
+        'image/svg+xml': '.svg', 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/flac': '.flac',
+        'audio/ogg': '.ogg', 'audio/mp4': '.m4a', 'video/mp4': '.mp4', 'video/webm': '.webm',
+    };
+    return map[clean] ?? (media === 'image' ? '.png' : media === 'audio' ? '.mp3' : '.mp4');
+}
+async function writeBase64PrivateMedia(dir, prefix, base64Data, mimeType, media) {
+    await mkdir(dir, { recursive: true });
+    const bytes = Buffer.from(base64Data, 'base64');
+    if (!bytes.length)
+        throw new Error('Inline base64 media payload is empty.');
+    const ext = extensionForMime(mimeType, media);
+    const path = join(dir, `${prefix}-${randomUUID()}${ext}`);
+    await createPrivateFile(path);
+    await writeFile(path, bytes);
+    try {
+        return await validateLocalMedia(path, media);
+    }
+    catch (error) {
+        await unlink(path).catch(() => { });
+        throw error;
+    }
+}
+/**
+ * Protocol 3: `gemini-native` (`POST /v1beta/models/{model}:generateContent`).
+ * Supports Gemini 3 image models AND Lyria 3 music.
+ * Strictly filters out `part.thought === true` (both thought text and temporary thought images).
+ */
+export async function executeGeminiNative(cfg, options) {
+    if (!Array.isArray(options.body.contents) || !options.body.contents.length) {
+        throw new Error('Gemini 原生请求必须包含非空 contents 数组。');
+    }
+    assertOutsideInstallation(options.outputDir);
+    await checkMediaTools();
+    const kind = options.media === 'audio' ? 'aihub-native-music' : 'aihub-gemini-native';
+    const fileName = options.media === 'audio' ? 'native-music.json' : 'gemini-native.json';
+    const parent = await findTaskInfo(options.outputDir);
+    const record = parent
+        ? join(resolve(options.outputDir), fileName)
+        : (await createTask(options.outputDir, cfg.skill, kind, fileName, [cfg.apiKey])).record;
+    await bindDiagnosticRecord(cfg, record, { model: options.model, parameters: options.body, original_request: null });
+    const saveStatus = (status, error) => writePrivateRecord(record, sanitized({
+        schema_version: 1, kind, protocol: 'gemini-native', media: options.media, model: options.model,
+        status, files: [], updated_at: new Date().toISOString(),
+        ...(error ? { error: cleanError(error, cfg), failure: failureInfo(error, cfg) } : {}),
+    }, [cfg.apiKey]));
+    await saveStatus('not_submitted');
+    let submitted = false;
+    let received = false;
+    try {
+        await options.onSubmit?.();
+        await saveStatus('submission_unknown');
+        submitted = true;
+        const response = await new AihubmaxClient(cfg).generateGeminiNative(options.model, options.body);
+        received = true;
+        const allParts = response.candidates?.flatMap(candidate => candidate.content?.parts ?? []) ?? [];
+        // Spec 2.2.3: explicitly skip every part with `part.thought === true` (thought text and thought images).
+        const finalParts = allParts.filter(part => part.thought !== true);
+        const dir = await outputDirectory(record, join(dirname(record), 'files'));
+        const files = [];
+        const texts = [];
+        for (const part of finalParts) {
+            if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType ?? (options.media === 'image' ? 'image/png' : 'audio/mpeg');
+                const savedFile = await writeBase64PrivateMedia(dir, options.media === 'audio' ? 'lyria' : 'gemini', part.inlineData.data, mime, options.media);
+                files.push(savedFile);
+            }
+            else if (typeof part.text === 'string' && part.text.trim()) {
+                texts.push(part.text.trim());
+            }
+        }
+        if (!files.length) {
+            throw new Error(`Gemini 原生响应（${options.model}）过滤思考分片后没有可用的 ${options.media} inlineData 产物。`);
+        }
+        const text = texts.length ? texts.join('\n\n') : undefined;
+        const delivered = {
+            schema_version: 1,
+            kind,
+            protocol: 'gemini-native',
+            status: 'delivered',
+            record,
+            media: options.media,
+            model: options.model,
+            files,
+            ...(response.usageMetadata ? { usage: response.usageMetadata } : {}),
+            ...(text ? { text } : {}),
+            updated_at: new Date().toISOString(),
+        };
+        try {
+            await writePrivateRecord(record, sanitized(delivered, [cfg.apiKey]));
+            await touchTask(record);
+        }
+        catch {
+            return { ...delivered, metadata_warning: 'Media was saved, but its record needs local repair. Do not regenerate.' };
+        }
+        return delivered;
+    }
+    catch (error) {
+        const status = !submitted || (error instanceof ApiError && !error.ambiguous) ? 'not_submitted' : received ? 'failed' : 'submission_unknown';
+        await saveStatus(status, error).catch(() => { });
+        await touchTask(record);
+        throw error;
+    }
+}
+/**
+ * Protocol 4: `openai-image` (`POST /v1/images/generations` or `/v1/images/edits`).
+ */
+export async function executeOpenAIImage(cfg, options) {
+    assertOutsideInstallation(options.outputDir);
+    await checkMediaTools();
+    const endpoint = options.params.image !== undefined || options.params.mask !== undefined || Array.isArray(options.params.image_urls)
+        ? '/v1/images/edits'
+        : '/v1/images/generations';
+    const parent = await findTaskInfo(options.outputDir);
+    const record = parent
+        ? join(resolve(options.outputDir), 'openai-image.json')
+        : (await createTask(options.outputDir, cfg.skill, 'aihub-openai-image', 'openai-image.json', [cfg.apiKey])).record;
+    await bindDiagnosticRecord(cfg, record, { model: options.model, parameters: options.params, original_request: null });
+    const saveStatus = (status, error) => writePrivateRecord(record, sanitized({
+        schema_version: 1, kind: 'aihub-openai-image', protocol: 'openai-image', media: 'image', model: options.model,
+        status, files: [], updated_at: new Date().toISOString(),
+        ...(error ? { error: cleanError(error, cfg), failure: failureInfo(error, cfg) } : {}),
+    }, [cfg.apiKey]));
+    await saveStatus('not_submitted');
+    let submitted = false;
+    let received = false;
+    try {
+        await options.onSubmit?.();
+        await saveStatus('submission_unknown');
+        submitted = true;
+        const response = await new AihubmaxClient(cfg).generateOpenAIImage(endpoint, { ...options.params, model: options.model });
+        received = true;
+        const dir = await outputDirectory(record, join(dirname(record), 'files'));
+        const urls = response.data.map(item => item.url).filter((u) => isHttpUrl(u));
+        const files = [];
+        const failed = [];
+        if (urls.length) {
+            const downloaded = await downloadAssets(urls, dir, 'image');
+            files.push(...downloaded.files);
+            failed.push(...downloaded.failed);
+        }
+        for (const item of response.data) {
+            if (typeof item.b64_json === 'string' && item.b64_json.trim()) {
+                const mime = options.params.output_format === 'webp' ? 'image/webp'
+                    : options.params.output_format === 'jpeg' ? 'image/jpeg'
+                        : 'image/png';
+                files.push(await writeBase64PrivateMedia(dir, 'openai-image', item.b64_json, mime, 'image'));
+            }
+        }
+        if (!files.length)
+            throw new Error('OpenAI Image 响应未产生可校验的本地图片文件。');
+        const delivered = {
+            schema_version: 1,
+            kind: 'aihub-openai-image',
+            protocol: 'openai-image',
+            status: failed.length ? 'partial' : 'delivered',
+            record,
+            media: 'image',
+            model: options.model,
+            files,
+            failed,
+            ...(response.usage ? { usage: response.usage } : {}),
+            updated_at: new Date().toISOString(),
+        };
+        await writePrivateRecord(record, sanitized(delivered, [cfg.apiKey]));
+        await touchTask(record);
+        return delivered;
+    }
+    catch (error) {
+        const status = !submitted || (error instanceof ApiError && !error.ambiguous) ? 'not_submitted' : received ? 'failed' : 'submission_unknown';
+        await saveStatus(status, error).catch(() => { });
+        await touchTask(record);
+        throw error;
+    }
+}
 export async function generate(cfg, options) {
-    if (options.model === VOICE_CREATE_MODEL)
+    if (options.model === VOICE_CREATE_MODEL) {
         throw new Error('Use voice-create with a completed Design record and explicit user selection after all candidate auditions. Direct Create generation is disabled.');
+    }
     return generateJob(cfg, options);
 }
 async function generateJob(cfg, options) {
-    // Stored run candidates are already resolved, even when they contain no voice ID.
-    const params = options.parametersResolved ? options.params : speechParameters(options.model, options.params, cfg.speech?.defaultVoiceId, cfg.elevenlabs?.defaultVoiceId);
-    const path = validateGeneration(options.media, options.model, params);
-    const requestParams = SUNO_MODELS.has(options.model) ? sunoParameters(options.model, params) : elevenAudioParameters(options.model, params);
-    let body = { ...requestParams, model: options.model };
-    if (SCRIBE_MODELS.has(options.model) && typeof params.file === 'string') {
-        // Whole-file multipart is independent of Paraformer's splitting and upload protocol.
-        // Keep memory bounded in the Node 18 runtime; larger inputs use the documented URL path.
-        const info = await stat(params.file);
-        const maxBytes = 256 * 1024 * 1024;
-        if (!info.isFile() || !info.size || info.size > maxBytes)
-            throw new Error(`Scribe local file must be nonempty and <=256 MiB; use ${options.model === 'scribe-v2' ? 'source_url' : 'audio_url'} for larger inputs.`);
-        const bytes = await readFile(params.file);
-        if (bytes.length > maxBytes || bytes.length !== info.size)
-            throw new Error('Scribe file changed while reading; no task was submitted.');
-        const form = new FormData();
-        form.set('model', options.model);
-        form.set('file', new Blob([bytes]), basename(params.file));
-        for (const [key, value] of Object.entries(requestParams)) {
-            if (key === 'file' || value == null)
-                continue; // Nullable controls are unspecified by contract.
-            form.set(key, typeof value === 'string' ? value : JSON.stringify(value));
-        }
-        body = form;
+    const params = options.parametersResolved
+        ? options.params
+        : speechParameters(options.model, options.params, cfg.speech?.defaultVoiceId, cfg.elevenlabs?.defaultVoiceId);
+    const validated = await validateGeneration(options.media, options.model, params);
+    const protocol = options.protocol ?? validated.protocol;
+    if (protocol === 'gemini-native') {
+        return executeGeminiNative(cfg, { media: options.media, model: options.model, body: params, outputDir: options.outputDir, onSubmit: options.onSubmit });
     }
+    if (protocol === 'openai-image') {
+        return executeOpenAIImage(cfg, { model: options.model, params, outputDir: options.outputDir, onSubmit: options.onSubmit });
+    }
+    const inputParams = isSunoModel(options.model)
+        ? sunoParameters(options.model, params)
+        : ELEVEN_ALL_V3_MODELS.has(options.model)
+            ? elevenAudioParameters(options.model, params)
+            : params;
+    // Never duplicate `model` inside V3 `input`.
+    const cleanInput = { ...inputParams };
+    delete cleanInput.model;
     assertOutsideInstallation(options.outputDir);
-    if (options.media !== 'document' && options.model !== VOICE_CREATE_MODEL)
+    if (options.model !== VOICE_CREATE_MODEL)
         await checkMediaTools();
-    const { job, record } = await newJob(cfg, options.media, options.model, options.outputDir);
-    await bindDiagnosticRecord(cfg, record, { model: options.model, parameters: params, original_request: null });
+    const { job, record } = await newJob(cfg, options.media, options.model, options.outputDir, 'v3-async-task');
+    await bindDiagnosticRecord(cfg, record, { model: options.model, parameters: cleanInput, original_request: null });
     const client = new AihubmaxClient(cfg);
     job.submission = { state: 'not_submitted', error: 'Model availability has not been verified. No generation was submitted.' };
     await save(record, job, cfg);
     try {
         const live = await client.listLiveModels();
-        if (!generationModelAvailable(live, options.model, options.params))
-            throw new Error('The model and requested variant are not present in the current key model list. Run models and check the requested parameters. No generation was submitted.');
+        if (!generationModelAvailable(live, options.model, cleanInput)) {
+            throw new Error('The model is not visible in the current key /v1/models list. Run models or check key groups via aihub-setting. No generation was submitted.');
+        }
     }
     catch (error) {
         job.submission = { state: 'not_submitted', error: cleanError(error, cfg) };
@@ -411,7 +773,9 @@ async function generateJob(cfg, options) {
     process.stderr.write(`AIhub task record: ${record}\n`);
     return withJobLock(record, async () => {
         try {
-            const task = await client.submitGeneration(path, body);
+            const task = await client.submitV3Task(options.model, cleanInput, {
+                ...(options.notifyHook ? { notify_hook: options.notifyHook } : {}),
+            });
             job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };
             await save(record, job, cfg);
         }
@@ -427,18 +791,21 @@ async function generateJob(cfg, options) {
             try {
                 await save(record, job, cfg);
             }
-            catch { /* Still return the submission outcome. */ }
+            catch { /* Still return submission outcome. */ }
             return result(job, record);
         }
-        if (job.submission.task.status === 'completed' || job.submission.task.status === 'failed') {
-            try {
-                await finishResult(job, record, cfg);
-            }
-            catch (error) {
-                if (error instanceof TaskPersistenceError)
-                    throw error;
-                job.last_error = cleanError(error, cfg);
-                return result(job, record, 'download_failed');
+        // Spec 2.2.1: synchronous SUCCESS on submit finishes immediately without polling.
+        if (job.submission.task.status === 'SUCCESS' || job.submission.task.status === 'FAILURE') {
+            if (job.submission.task.status === 'SUCCESS') {
+                try {
+                    await finishResult(job, record, cfg);
+                }
+                catch (error) {
+                    if (error instanceof TaskPersistenceError)
+                        throw error;
+                    job.last_error = cleanError(error, cfg);
+                    return result(job, record, 'download_failed');
+                }
             }
             return result(job, record);
         }
@@ -447,7 +814,7 @@ async function generateJob(cfg, options) {
         return queryAndDeliver(client, cfg, job, record, options.waitSeconds);
     });
 }
-async function registerVoiceCreateTask(designRecord, taskRecord, cfg, result) {
+async function registerVoiceCreateTask(designRecord, taskRecord, cfg, res) {
     try {
         const infoPath = await findTaskInfo(designRecord);
         if (!infoPath)
@@ -457,15 +824,17 @@ async function registerVoiceCreateTask(designRecord, taskRecord, cfg, result) {
             if (!info.records.some(entry => resolve(dirname(infoPath), entry.path) === resolve(taskRecord))) {
                 info.records.push({ path, kind: 'aihub-job', purpose: 'primary' });
             }
-            const completed = result?.status === 'delivered' && typeof result.voice_id === 'string' && result.voice_id.trim();
-            info.delivery = { status: completed ? 'completed' : 'partial', at: new Date().toISOString(),
-                reason: completed ? '已创建用户选中的音色，请自行妥善保存 voice_id；平台不提供音色查询或 ID 找回。'
-                    : result?.status === 'remote_failed' ? '候选已交付；音色创建失败，尚未获得可合成的 voice_id。请由 Agent 核对原任务。'
-                        : '候选已交付；音色创建结果尚未确认。请由 Agent 继续原任务，勿重复创建。' };
+            const completed = res?.status === 'delivered' && typeof res.voice_id === 'string' && res.voice_id.trim();
+            info.delivery = {
+                status: completed ? 'completed' : 'partial',
+                at: new Date().toISOString(),
+                reason: completed ? '已创建用户选中的音色，请自行妥善保存 voice_id。'
+                    : res?.status === 'remote_failed' ? '候选已交付；音色创建失败，尚未获得可合成的 voice_id。请由 Agent 核对原任务。'
+                        : '候选已交付；音色创建结果尚未确认。请由 Agent 继续原任务，勿重复创建。',
+            };
         });
     }
     catch (error) {
-        // Metadata can be repaired on recovery; it must never cause another Create submission.
         process.stderr.write(`Create task metadata update failed; recover the saved task, do not resubmit: ${cleanError(error, cfg)}\n`);
     }
 }
@@ -486,20 +855,28 @@ export async function createVoice(cfg, designRecord, selection, waitSeconds) {
         }
         const binding = await designBinding(cfg, job, !state);
         const saveState = () => writePrivateRecord(record, sanitized(state, [cfg.apiKey]));
-        const present = () => ({ ...(state?.result ?? { status: 'submission_unknown', error: 'Create was prepared but its submission outcome is unknown. Reconcile the original task; never submit another Create.' }),
-            creation_record: record, design_record: source, selected_generated_voice_id: state.selection.generated_voice_id });
+        const present = () => ({
+            ...(state?.result ?? { status: 'submission_unknown', error: 'Create was prepared but its submission outcome is unknown. Reconcile the original task; never submit another Create.' }),
+            creation_record: record,
+            design_record: source,
+            ...(state?.selection.generated_voice_id ? { selected_generated_voice_id: state.selection.generated_voice_id } : {}),
+            ...(state?.selection.preview_index !== undefined ? { selected_preview_index: state.selection.preview_index } : {}),
+        });
         if (state) {
-            if (state.schema_version !== 1 || state.kind !== 'aihub-voice-create' || state.design_record !== source || state.design_fingerprint !== binding.fingerprint)
+            if (state.schema_version !== 1 || state.kind !== 'aihub-voice-create' || state.design_record !== source || state.design_fingerprint !== binding.fingerprint) {
                 throw new Error('Create recovery does not match this Design result. Preserve the original records.');
+            }
             const parsed = selectionParams(state.selection, binding.design, binding.taskId);
             if (JSON.stringify(parsed.params) !== JSON.stringify(state.params))
                 throw new Error('Saved Create parameters no longer match the user selection.');
-            if (selection && JSON.stringify(selectionParams(selection, binding.design, binding.taskId).params) !== JSON.stringify(state.params))
+            if (selection && JSON.stringify(selectionParams(selection, binding.design, binding.taskId).params) !== JSON.stringify(state.params)) {
                 throw new Error('A Create attempt already exists for another selection. Recover that attempt; do not create all candidates.');
+            }
             if (state.task_record) {
                 const childPath = relative(dirname(source), state.task_record);
-                if (!childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath))
+                if (!childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath)) {
                     throw new Error('Create task record must remain inside its Design task.');
+                }
                 const child = await readJob(state.task_record);
                 if (child.model !== VOICE_CREATE_MODEL)
                     throw new Error('Create recovery refers to another model.');
@@ -511,16 +888,27 @@ export async function createVoice(cfg, designRecord, selection, waitSeconds) {
             return present();
         }
         if (!selection)
-            throw new Error('First Create requires --selection-file with the explicit user choice and all auditioned candidate IDs.');
+            throw new Error('First Create requires --selection-file with the explicit user choice and all auditioned candidate IDs/indices.');
         const parsed = selectionParams(selection, binding.design, binding.taskId);
-        validateGeneration('audio', VOICE_CREATE_MODEL, parsed.params);
-        state = { schema_version: 1, kind: 'aihub-voice-create', design_record: source, design_fingerprint: binding.fingerprint,
-            selection: parsed.selection, params: parsed.params };
-        // Persist intent before any submission. A crash without a known task record cannot safely replay.
+        await validateGeneration('audio', VOICE_CREATE_MODEL, parsed.params);
+        state = {
+            schema_version: 1,
+            kind: 'aihub-voice-create',
+            design_record: source,
+            design_fingerprint: binding.fingerprint,
+            selection: parsed.selection,
+            params: parsed.params,
+        };
         await saveState();
         try {
-            state.result = await generateJob(cfg, { media: 'audio', model: VOICE_CREATE_MODEL, params: parsed.params, outputDir: dirname(source), waitSeconds,
-                onRecord: async (path) => { state.task_record = path; await saveState(); await registerVoiceCreateTask(source, path, cfg); } });
+            state.result = await generateJob(cfg, {
+                media: 'audio',
+                model: VOICE_CREATE_MODEL,
+                params: parsed.params,
+                outputDir: dirname(source),
+                waitSeconds,
+                onRecord: async (path) => { state.task_record = path; await saveState(); await registerVoiceCreateTask(source, path, cfg); },
+            });
         }
         catch (error) {
             if (error instanceof TaskPersistenceError) {
@@ -550,6 +938,25 @@ export async function resume(cfg, recordInput, waitSeconds) {
         await participate(record, [cfg.apiKey]);
         await bindDiagnosticRecord(cfg, record);
         if (job.submission.state !== 'known')
+            return result(job, record);
+        // If already locally updated to SUCCESS (e.g., via batch POST /v3/task/fetch), finish downloads directly.
+        if (job.submission.task.status === 'SUCCESS') {
+            try {
+                await finishResult(job, record, cfg);
+            }
+            catch (error) {
+                if (error instanceof TaskPersistenceError)
+                    throw error;
+                job.last_error = cleanError(error, cfg);
+                try {
+                    await save(record, job, cfg);
+                }
+                catch { /* Keep task visible. */ }
+                return result(job, record, 'download_failed');
+            }
+            return result(job, record);
+        }
+        if (job.submission.task.status === 'FAILURE')
             return result(job, record);
         return queryAndDeliver(new AihubmaxClient(cfg), cfg, job, record, waitSeconds);
     });
@@ -581,12 +988,14 @@ export async function adoptTask(cfg, id, media, outputDir, waitSeconds) {
             if (!metadata)
                 throw new Error('Adopted task metadata is missing; repair locally before querying again.');
             const info = await readTaskInfo(metadata);
-            if (info.task_id !== saved.task_id || info.skill !== cfg.skill || await realpath(info.project_root) !== await realpath(process.cwd()))
+            if (info.task_id !== saved.task_id || info.skill !== cfg.skill || await realpath(info.project_root) !== await realpath(process.cwd())) {
                 throw new Error('Adoption pointer task binding is invalid.');
+            }
             if (await stat(record).then(s => s.isFile()).catch(() => false)) {
                 const job = await readJob(record);
-                if (job.submission.state !== 'known' || job.submission.task.id !== id || job.media !== media)
+                if (job.submission.state !== 'known' || job.submission.task.task_id !== id || job.media !== media) {
                     throw new Error('Adoption pointer refers to another remote task.');
+                }
                 return resume(cfg, record, waitSeconds);
             }
         }
@@ -598,7 +1007,7 @@ export async function adoptTask(cfg, id, media, outputDir, waitSeconds) {
                 throw new Error('Adoption task metadata is missing.');
             await writePrivateRecord(pointer, { identity, record, task_id: (await readTaskInfo(metadata)).task_id });
         }
-        const { job } = await newJob(cfg, media, '', outputDir, record);
+        const { job } = await newJob(cfg, media, '', outputDir, 'v3-async-task', record);
         await bindDiagnosticRecord(cfg, record, { task_id: id, original_request: null });
         const client = new AihubmaxClient(cfg);
         let task;
@@ -612,211 +1021,83 @@ export async function adoptTask(cfg, id, media, outputDir, waitSeconds) {
         job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };
         await save(record, job, cfg);
         return withJobLock(record, async () => {
-            if (waitSeconds && task.status !== 'completed' && task.status !== 'failed')
+            if (waitSeconds && task.status !== 'SUCCESS' && task.status !== 'FAILURE')
                 return queryAndDeliver(client, cfg, job, record, waitSeconds);
-            try {
-                await finishResult(job, record, cfg);
-            }
-            catch (error) {
-                if (error instanceof TaskPersistenceError)
-                    throw error;
-                job.last_error = cleanError(error, cfg);
-                return result(job, record, 'download_failed');
+            if (task.status === 'SUCCESS') {
+                try {
+                    await finishResult(job, record, cfg);
+                }
+                catch (error) {
+                    if (error instanceof TaskPersistenceError)
+                        throw error;
+                    job.last_error = cleanError(error, cfg);
+                    return result(job, record, 'download_failed');
+                }
             }
             return result(job, record);
         });
     });
 }
-function extractText(task) {
-    const first = Array.isArray(task.results) ? task.results[0] : undefined;
-    if (typeof first === 'string')
-        return first;
-    if (!first || typeof first !== 'object')
-        return null;
-    const record = first;
-    const choices = Array.isArray(record.choices) ? record.choices : [];
-    const message = choices[0]?.message;
-    const messageText = message && typeof message === 'object' ? message.content : undefined;
-    if (typeof messageText === 'string')
-        return messageText;
-    if (typeof record.text === 'string')
-        return record.text;
-    if (typeof record.content === 'string')
-        return record.content;
-    return null;
-}
-export async function understand(cfg, options) {
-    if (!options.content.length)
-        throw new Error('understand 至少需要一个 image_url、audio_url、video_url 或 file_url 内容块。');
-    if (!options.content.some((item) => ['image_url', 'audio_url', 'video_url', 'file_url'].includes(String(item.type))))
-        throw new Error('understand 只接受图片、音频、视频或文件内容块；纯文本请求不属于 E1。');
-    for (const item of options.content) {
-        const type = String(item.type);
-        if (!['image_url', 'audio_url', 'video_url', 'file_url'].includes(type))
-            continue;
-        const value = item[type];
-        if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.url !== 'string') {
-            throw new Error(`understand 的 ${type} 内容块必须是 {"url":"https://..."} 对象。`);
-        }
-    }
-    const { job, record } = await newJob(cfg, 'understanding', options.model, options.outputDir);
-    await bindDiagnosticRecord(cfg, record, { model: options.model, prompt: options.prompt, content: options.content, original_request: null });
-    const client = new AihubmaxClient(cfg);
-    job.submission = { state: 'not_submitted', error: 'Model capabilities have not been verified. No generation was submitted.' };
-    await save(record, job, cfg);
-    try {
-        const available = await client.listLlmModels();
-        const live = available.find((item) => item.id === options.model);
-        if (!live)
-            throw new Error(`模型 ${options.model} 不在 /e/v1/configs/llm_generations_models 返回的当前账号清单中。`);
-        const needed = new Set(options.content.map((item) => String(item.type).replace('_url', '').replace('image', 'vision')));
-        if (live.capabilities && [...needed].some((cap) => !live.capabilities.includes(cap)))
-            throw new Error(`模型 ${options.model} 不具备所需多模态能力；不会静默切换模型。`);
-    }
-    catch (error) {
-        job.submission = { state: 'not_submitted', error: cleanError(error, cfg) };
-        await save(record, job, cfg);
-        throw error;
-    }
-    // E1 uses llm-custom (OpenAI messages). Its Gemini/Anthropic adapters extract
-    // system messages; a top-level system_prompt belongs to the other protocols.
-    const body = { model: options.model, messages: [
-            ...(options.systemPrompt ? [{ role: 'system', content: options.systemPrompt }] : []),
-            { role: 'user', content: [{ type: 'text', text: options.prompt }, ...options.content] },
-        ] };
-    if (options.maxTokens !== undefined)
-        body.max_tokens = options.maxTokens;
-    if (options.temperature !== undefined)
-        body.temperature = options.temperature;
-    job.submission = { state: 'submitting' };
-    await save(record, job, cfg);
-    await options.onRecord?.(record);
-    return withJobLock(record, async () => {
-        try {
-            const task = await client.submitGeneration('/e/v1/llm/generations', body, { timeoutMs: LLM_SUBMIT_TIMEOUT_MS });
-            job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };
-            await save(record, job, cfg);
-        }
-        catch (error) {
-            if (error instanceof TaskPersistenceError)
-                throw error;
-            job.failure = failureInfo(error, cfg);
-            job.submission = { state: error instanceof ApiError && !error.ambiguous ? 'not_submitted' : 'submission_unknown', error: cleanError(error, cfg) };
-            await save(record, job, cfg).catch(() => { });
-            return result(job, record);
-        }
-        if (job.submission.task.status === 'completed' || job.submission.task.status === 'failed') {
-            if (job.submission.task.status === 'completed')
-                job.text = extractText(job.submission.task) ?? undefined;
-            try {
-                await finishResult(job, record, cfg);
-            }
-            catch (error) {
-                job.last_error = cleanError(error, cfg);
-                return result(job, record, 'download_failed');
-            }
-            return result(job, record);
-        }
-        if (!options.waitSeconds)
-            return result(job, record, 'submitted');
-        return queryAndDeliver(client, cfg, job, record, options.waitSeconds);
-    });
-}
 export async function nativeMusic(cfg, options) {
-    if (options.model !== 'lyria-3-pro-preview')
-        throw new Error('Gemini 原生音乐命令只接受模型 lyria-3-pro-preview；异步 lyria-3-pro 请使用 generate。');
-    if (!Array.isArray(options.body.contents) || !options.body.contents.length)
-        throw new Error('Gemini 原生音乐请求必须包含非空 contents。');
+    if (options.model !== 'lyria-3-pro-preview') {
+        throw new Error('Gemini 原生音乐命令只接受模型 lyria-3-pro-preview；其余音乐模型（suno/*、music_v2_5/music）请使用 run / generate。');
+    }
     const generationConfig = options.body.generationConfig;
-    const modalities = generationConfig && typeof generationConfig === 'object' ? generationConfig.responseModalities : undefined;
+    const modalities = generationConfig && typeof generationConfig === 'object'
+        ? generationConfig.responseModalities : undefined;
     if (!Array.isArray(modalities) || !modalities.includes('AUDIO')) {
         throw new Error('Gemini 原生音乐请求的 generationConfig.responseModalities 必须包含 AUDIO。');
     }
-    assertOutsideInstallation(options.outputDir);
-    await checkMediaTools();
-    const parent = await findTaskInfo(options.outputDir);
-    const record = parent ? join(resolve(options.outputDir), 'native-music.json')
-        : (await createTask(options.outputDir, cfg.skill, 'aihub-native-music', 'native-music.json', [cfg.apiKey])).record;
-    await bindDiagnosticRecord(cfg, record, { model: options.model, parameters: options.body, original_request: null });
-    const saveStatus = (status, error) => writePrivateRecord(record, sanitized({ schema_version: 1, kind: 'aihub-native-music', model: options.model, status, files: [], updated_at: new Date().toISOString(), ...(error ? { error: cleanError(error, cfg) } : {}) }, [cfg.apiKey]));
-    await saveStatus('not_submitted');
-    let submitted = false, received = false;
-    try {
-        await options.onSubmit?.();
-        await saveStatus('submission_unknown');
-        submitted = true;
-        const response = await new AihubmaxClient(cfg).generateGeminiMusic(options.model, options.body);
-        received = true;
-        const parts = response.candidates?.flatMap((candidate) => candidate.content?.parts ?? []) ?? [];
-        const audio = parts.find((item) => item.inlineData?.data);
-        if (!audio?.inlineData?.data)
-            throw new Error('Gemini 音乐响应没有 inlineData 音频结果。');
-        const mime = audio.inlineData.mimeType ?? 'audio/mpeg';
-        const ext = mime === 'audio/wav' ? '.wav' : '.mp3';
-        const dir = await outputDirectory(record, join(dirname(record), 'files'));
-        await mkdir(dir, { recursive: true });
-        const path = join(dir, `lyria-${randomUUID()}${ext}`);
-        const bytes = Buffer.from(audio.inlineData.data, 'base64');
-        if (!bytes.length)
-            throw new Error('Gemini 音乐 inlineData 为空。');
-        await writeFile(path, bytes, { mode: 0o600, flag: 'wx' });
-        let file;
-        try {
-            file = await validateLocalMedia(path, 'audio');
-        }
-        catch (error) {
-            await import('node:fs/promises').then(fs => fs.unlink(path)).catch(() => { });
-            throw error;
-        }
-        const text = parts.find((item) => item.text)?.text;
-        const delivered = { schema_version: 1, kind: 'aihub-native-music', status: 'delivered', record, model: options.model, files: [file], updated_at: new Date().toISOString(), ...(text ? { text } : {}) };
-        try {
-            await writePrivateRecord(record, sanitized(delivered, [cfg.apiKey]));
-            await touchTask(record);
-        }
-        catch {
-            return { ...delivered, metadata_warning: 'Music was saved, but its record needs local repair. Do not regenerate.' };
-        }
-        return delivered;
-    }
-    catch (error) {
-        const status = !submitted || (error instanceof ApiError && !error.ambiguous) ? 'not_submitted' : received ? 'failed' : 'submission_unknown';
-        await saveStatus(status, error).catch(() => { });
-        await touchTask(record);
-        throw error;
-    }
+    return executeGeminiNative(cfg, { media: 'audio', model: options.model, body: options.body, outputDir: options.outputDir, onSubmit: options.onSubmit });
 }
+/** V3 multipart file upload (`aihub-file-upload`, <= 50 MiB). Legacy /e/v1 base64/url uploads are retired. */
 export async function upload(cfg, input) {
-    const supplied = ['path', 'url', 'base64'].filter(key => input[key] !== undefined);
-    if (supplied.length !== 1)
-        throw new Error('Provide exactly one upload source: path, url or base64.');
-    for (const key of supplied)
-        if (typeof input[key] !== 'string' || !input[key])
-            throw new Error(`${key} must be a nonempty string.`);
-    if (input.file_name !== undefined && typeof input.file_name !== 'string')
-        throw new Error('file_name must be a string.');
-    const client = new AihubmaxClient(cfg);
-    const name = input.file_name;
-    try {
-        let data;
-        if (typeof input.url === 'string') {
-            const url = new URL(input.url);
-            if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-                throw new Error('Upload URL must use HTTP(S) without embedded credentials.');
-            data = await client.uploadUrl(input.url, name);
-        }
-        else if (typeof input.path === 'string') {
-            data = await client.uploadFile(input.path, { fileName: name });
-        }
-        else {
-            const base64 = input.base64;
-            if (base64.length > Math.ceil(LEGACY_UPLOAD_MAX_BYTES / 3) * 4 + 256)
-                throw new Error('Base64 upload exceeds the 20 MiB limit.');
-            data = await client.uploadBase64(base64, name);
-        }
-        return { schema_version: 1, status: 'ok', ...data };
+    if (typeof input.base64 === 'string' || typeof input.file_data === 'string' || typeof input.url === 'string') {
+        throw new Error('旧版 /e/v1/files/upload/base64 与 /e/v1/files/upload/url 已在 aihub-studio 8.0.0 彻底退役。请传入本地文件路径 {"path": "..."} 通过 V3 aihub-file-upload 上传（最大 50 MiB）。');
     }
-    catch (error) {
-        return { schema_version: 1, status: error instanceof ApiError && error.ambiguous ? 'submission_unknown' : 'not_submitted', error: cleanError(error, cfg), failure: failureInfo(error, cfg) };
+    const rawPath = typeof input.path === 'string' ? input.path : typeof input.file_path === 'string' ? input.file_path : '';
+    if (!rawPath.trim()) {
+        throw new Error('upload input-file 必须包含非空本地路径 path（可选 file_name）。');
     }
+    const fileName = typeof input.file_name === 'string' && input.file_name.trim() ? input.file_name.trim() : undefined;
+    const receipt = await new AihubmaxClient(cfg).uploadFile(rawPath, { fileName });
+    return { schema_version: 1, status: 'ok', protocol: 'v3-sync-multipart', file: receipt };
 }
+/** Sync a batch of known in-flight V3 task records using a single `POST /v3/task/fetch` call. */
+export async function refreshTaskRecordsBatch(cfg, taskRecords) {
+    if (taskRecords.length < 2)
+        return;
+    const pending = [];
+    for (const recordPathItem of taskRecords) {
+        try {
+            const job = await readJob(recordPathItem);
+            if (job.submission.state === 'known' && job.submission.task.status !== 'SUCCESS' && job.submission.task.status !== 'FAILURE') {
+                pending.push({ record: recordPathItem, taskId: job.submission.task.task_id });
+            }
+        }
+        catch { /* Individual record errors are handled during resume. */ }
+    }
+    if (!pending.length)
+        return;
+    try {
+        const updates = await new AihubmaxClient(cfg).fetchTasks(pending.map(p => p.taskId));
+        const byId = new Map(updates.map(task => [task.task_id, task]));
+        for (const item of pending) {
+            const latest = byId.get(item.taskId);
+            if (!latest)
+                continue;
+            await withJobLock(item.record, async () => {
+                const job = await readJob(item.record);
+                if (job.submission.state === 'known' && job.submission.task.task_id === item.taskId) {
+                    job.submission = { state: 'known', task: sanitized(latest, [cfg.apiKey]) };
+                    if (latest.model)
+                        job.model = latest.model;
+                    await writeJob(item.record, sanitized(job, [cfg.apiKey]));
+                }
+            });
+        }
+    }
+    catch { /* Fall back cleanly to individual resume queries without failing the run. */ }
+}
+/** Pre-warm PricingIndex in non-blocking helper if needed. */
+export { loadPricingIndex };

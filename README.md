@@ -1,12 +1,12 @@
 # AIhub Marketplace
 
-这个市场提供 AIhub 多媒体创作与理解、tikin 社交媒体数据与分析的完整 Plugin。按需要选择安装对象。
+这个市场提供 AIhub 多媒体创作与账户设置、tikin 社交媒体数据与分析的完整 Plugin。按需要选择安装对象。
 
-当前源码版本见下方版本表。Studio 已适配上线的 Gateway v0.9.16 合同，单人语音默认 Eleven Speech、有序多音色对话默认 Eleven Dialogue，ASR 默认 Paraformer V2；音乐的描述歌曲、已有歌词演唱、纯音乐三个场景默认 Suno V6。提供 ElevenLabs 预置音色库，支持筛选、试听、收藏及项目／全局保存；音色设计提供全部候选试听，用户明确选择后免费创建；创建后请自行保存 voice_id。文生图使用 GPT Image 2.6，图片编辑使用 2.5，完整包现含五个 Skill。发布与实际验证状态见各 Plugin 使用说明。业务 Plugin 配置中心显示当前生效值、逐项来源与分层编辑，支持选择文件并预览保存或移除覆盖后的结果。
+当前源码版本见下方版本表。Studio 8.0.0 全面迁移至 AIhub V3 统一异步契约与路线 C 动态元数据/同口径估价/多步动作链引擎，移除 `aihub-understanding`，新增 `aihub-setting`（支持通过独立账户管理页与最小权限 PAT 管理 API Key、迁移退役分组、找回密钥及配置主账号余额飞书提醒）。GPT Image 2.6 全面开放编辑与 SVG/GIF 输出；视频、音频、音乐全面接入 Seedance / MiniMax H3 / ElevenLabs 11 个 V3 模型 / Suno 全套 34 动作链与 Gemini 原生协议。业务创作配置中心（`--page configuration`）与独立账户管理页（`--page account`）运行时隔离，均提供保存失败三级兜底。完整包现含五个 Skill。发布与实际验证状态见各 Plugin 使用说明。
 
 | Plugin | 能做什么 | 包含的 Skill |
 | --- | --- | --- |
-| [AIhub Studio](aihub-studio/README.md)（`aihub-studio`） | 图片、视频、音频、音乐、多模态理解 | 5 个 `aihub-*` Skill |
+| [AIhub Studio](aihub-studio/README.md)（`aihub-studio`） | 图片、视频、音频、音乐创作与账户设置（API Key 管理） | 5 个 `aihub-*` Skill |
 | [tikin Social](tikin-social/README.md)（`tikin-social`） | 社交媒体数据查询、素材下载、账号与评论分析、趋势研究 | 17 个 `tikin-*` Skill |
 
 仓库提供 Claude Code、Codex 和 WorkBuddy 的市场清单，以及 Hermes 的两个原生 Plugin 入口；共享 22 个 Skill 与业务实现。清单登记不代表所有宿主与操作系统的完整调用都已验证；各 Plugin 的运行工具、配置要求与验证范围见其 README。
@@ -103,6 +103,6 @@ Studio 3.0.1 与 Tikin 4.0.1 修复首次配置保存并显示实际字段名，
 <!-- release-table:begin -->
 | 目标 | 版本 | Release |
 |---|---|---|
-| aihub-studio | 7.0.0 | [aihub-studio/v7.0.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv7.0.0) |
+| aihub-studio | 8.0.0 | [aihub-studio/v8.0.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.0.0) |
 | tikin-social | 4.3.2 | [tikin-social/v4.3.2](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.3.2) |
 <!-- release-table:end -->

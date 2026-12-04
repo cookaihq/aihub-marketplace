@@ -10,19 +10,20 @@ import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { fixtureTransport } from './fixture-transport.js';
 const exec = promisify(execFile);
-const first = 'gpt-image-2.5-flare'; const second = 'gpt-image-2.5-sunburst';
+const first = 'gpt-image-2.6-flare'; const second = 'gpt-image-2.6-sunburst';
 
 async function fixture(skill = 'aihub-image') {
   const dir = await mkdtemp(join(tmpdir(), 'aihub-run-'));
   const imagePath = join(dir, 'image.png');
   await exec('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=16x16', '-frames:v', '1', '-y', imagePath]);
   const image = await readFile(imagePath);
-  const state = { posts: [] as string[], firstVisible: true, firstStatus: 'failed', queryStatus: 'failed', rejection: 0, queryFailure: false, assetFailure: false,
+  const state = { posts: [] as string[], firstVisible: true, firstStatus: 'FAILURE', queryStatus: 'FAILURE', rejection: 0, queryFailure: false, assetFailure: false,
     terminalCode: 'model_unavailable', nativeAudio: '' };
   let base = '';
   const server = createServer(async (req, res) => {
     const json = (value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
-    if (req.url === '/v1/models') return json({ data: [first, second].filter(id => id !== first || state.firstVisible).map(id => ({ id })) });
+    if (req.url === '/v1/models') return json({ data: [first, second, 'lyria-3-pro-preview'].filter(id => id !== first || state.firstVisible).map(id => ({ id })) });
+    if (req.url === '/api/pricing') return json({ data: [first, second, 'lyria-3-pro-preview'].map(model_name => ({ model_name, quota_type: 1, model_price: 0.05 })) });
     if (req.method === 'POST') {
       let text = ''; for await (const chunk of req) text += chunk;
       const body = JSON.parse(text);
@@ -33,14 +34,16 @@ async function fixture(skill = 'aihub-image') {
       }
       state.posts.push(body.model);
       if (body.model === first && state.rejection) return json({ error: { code: state.rejection === 422 ? 'model_not_support_capability' : 'fixture_failure' } }, state.rejection);
-      return json({ id: body.model, model: body.model, status: body.model === first ? state.firstStatus : 'completed',
-        ...(body.model === first && state.firstStatus === 'failed' ? { error: { code: state.terminalCode, type: 'task_error' } } : {}), results: [{ url: `${base}/image.png` }] });
+      return json({ task_id: body.model, model: body.model, status: body.model === first ? state.firstStatus : 'SUCCESS',
+        ...(body.model === first && state.firstStatus === 'FAILURE' ? { fail_reason: state.terminalCode, error: { code: state.terminalCode, type: 'task_error' } } : {}),
+        data: { images: [{ url: `${base}/image.png` }] } });
     }
-    if (req.url?.startsWith('/e/v1/tasks/')) {
+    if (req.url?.startsWith('/v3/task/')) {
       if (state.queryFailure) return json({ error: { message: 'fixture denied' } }, 403);
       const id = decodeURIComponent(req.url.split('/').at(-1)!);
-      return json({ id, model: id, status: id === first ? state.queryStatus : 'completed',
-        ...(id === first && state.queryStatus === 'failed' ? { error: { code: state.terminalCode, type: 'task_error' } } : {}), results: [{ url: `${base}/image.png` }] });
+      return json({ task_id: id, model: id, status: id === first ? state.queryStatus : 'SUCCESS',
+        ...(id === first && state.queryStatus === 'FAILURE' ? { fail_reason: state.terminalCode, error: { code: state.terminalCode, type: 'task_error' } } : {}),
+        data: { images: [{ url: `${base}/image.png` }] } });
     }
     if (state.assetFailure) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': image.length }); res.end(image);
@@ -53,7 +56,7 @@ async function fixture(skill = 'aihub-image') {
     const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'fixture-run-secret',
       AIHUB_IMAGE_MODELS: `${first},${second}`, AIHUB_MODEL_FALLBACK_POLICY: 'auto', AIHUB_MODEL_MAX_ATTEMPTS: '', ...options };
     let stdout: string; let stderr: string;
-    try { ({ stdout, stderr } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', skill, '--no-global-config'], { cwd: dir, env, timeout: process.platform === 'win32' ? 60_000 : 20_000 })); }
+    try { ({ stdout, stderr } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', skill, '--no-global-config'], { cwd: dir, env, timeout: process.platform === 'win32' ? 90_000 : 20_000 })); }
     catch (error) {
       ({ stdout, stderr } = error as { stdout: string; stderr: string });
       if (!stdout?.trim()) throw error;
@@ -62,7 +65,7 @@ async function fixture(skill = 'aihub-image') {
     return JSON.parse(stdout!);
   };
   return { dir, request, state, call, start: (options: Record<string, string> = {}) => call(options, 'run', '--request-file', request, '--output-dir', dir),
-    close: async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); await rm(dir, { recursive: true, force: true }); } };
+    close: async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } };
 }
 
 test('real packaged CLI advances from terminal failure to the next model once and delivers actual files', async () => {
@@ -112,14 +115,14 @@ test('off, preflight_only and attempt limits prevent additional generation submi
 test('continue queries an accepted task and advances only after confirmed terminal failure', async () => {
   const f = await fixture();
   try {
-    f.state.firstStatus = 'pending'; f.state.queryStatus = 'processing';
+    f.state.firstStatus = 'SUBMITTED'; f.state.queryStatus = 'IN_PROGRESS';
     const started = await f.start(); assert.equal(started.status, 'submitted');
     const waiting = await f.call({}, 'continue', '--record', started.run_record, '--wait-seconds', '0');
     assert.equal(waiting.status, 'waiting'); assert.deepEqual(f.state.posts, [first]);
     f.state.queryFailure = true;
     assert.equal((await f.call({}, 'continue', '--record', started.run_record, '--wait-seconds', '0')).status, 'query_failed');
     assert.deepEqual(f.state.posts, [first]);
-    f.state.queryFailure = false; f.state.queryStatus = 'failed';
+    f.state.queryFailure = false; f.state.queryStatus = 'FAILURE';
     const done = await f.call({}, 'continue', '--record', started.run_record, '--wait-seconds', '0');
     assert.equal(done.status, 'delivered'); assert.deepEqual(f.state.posts, [first, second]);
   } finally { await f.close(); }
@@ -138,7 +141,7 @@ test('ambiguous submissions, common auth failures and failed downloads never cre
   }
   const f = await fixture();
   try {
-    f.state.firstStatus = 'completed'; f.state.queryStatus = 'completed'; f.state.assetFailure = true;
+    f.state.firstStatus = 'SUCCESS'; f.state.queryStatus = 'SUCCESS'; f.state.assetFailure = true;
     const broken = await f.start(); assert.equal(broken.status, 'download_failed'); assert.deepEqual(f.state.posts, [first]);
     f.state.assetFailure = false;
     assert.equal((await f.call({}, 'continue', '--record', broken.run_record, '--wait-seconds', '0')).status, 'delivered');

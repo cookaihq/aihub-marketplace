@@ -1,80 +1,268 @@
-/** 模型目录：读取 Plugin 自带的 catalog.zh.json，不依赖调用方工作目录。 */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { normalizeModelId } from "./modelId.js";
-const CATALOG_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "catalog", "catalog.zh.json");
-let cached = null;
-export function loadCatalog() {
-    if (!cached)
-        cached = JSON.parse(readFileSync(CATALOG_PATH, "utf8"));
-    return cached;
-}
-/** 返回已收录的生成条目（image/video/audio/document），不代表当前 Key 可用。 */
-export function generationEntries() {
-    return genIndex().entries;
-}
-let genIndexCache = null;
-function genIndex() {
-    if (genIndexCache)
-        return genIndexCache;
-    const entries = loadCatalog().entries.filter((e) => e.category === "generation");
-    const byModel = new Map();
-    for (const e of entries) {
-        for (const model of e.models) {
-            // 一个模型可能出现在多个 spec 文件（系列文件 + 变体文件）；留参数最丰富的那条
-            const cur = byModel.get(model);
-            if (!cur || e.params.length > cur.params.length)
-                byModel.set(model, e);
-        }
+/** Route C dynamic metadata loader: live index.json + lazy apiSpec/detailDoc + 15-min disk cache + bundled fallback. */
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AihubmaxClient } from './apiClient.js';
+import { AIHUB_SERVICE_URL } from './config.js';
+import { writePrivateRecord } from './state.js';
+import { elevenMigration } from './elevenlabs.js';
+import { sunoMigration } from './suno.js';
+export const METADATA_CACHE_TTL_MS = 15 * 60 * 1000;
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const FALLBACK_INDEX_CANDIDATES = [
+    join(MODULE_DIR, '..', 'catalog', 'fallback-index.json'),
+    join(MODULE_DIR, '..', '..', 'catalog', 'fallback-index.json'),
+];
+let bundledFallbackCache = null;
+/** Default OS-level user cache directory (outside Plugin installation, inheriting OS directory permissions). */
+export function metadataCacheDir(env = process.env, homeDirectory) {
+    const home = homeDirectory ?? homedir();
+    if (process.platform === 'win32') {
+        const base = env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local');
+        return join(base, 'aihub-studio', 'cache', 'metadata');
     }
-    genIndexCache = { entries, byModel };
-    return genIndexCache;
+    const xdg = env.XDG_CACHE_HOME?.trim() || join(home, '.cache');
+    return join(xdg, 'aihub-studio', 'metadata');
 }
-/** 一个模型可能出现在多个 spec 文件（如系列文件 + 变体文件）；返回参数最丰富的那条。 */
-export function findEntryByModel(model) {
-    return genIndex().byModel.get(model);
+export function loadBundledFallbackIndex() {
+    if (!bundledFallbackCache) {
+        const resolvedPath = FALLBACK_INDEX_CANDIDATES.find(p => existsSync(p)) ?? FALLBACK_INDEX_CANDIDATES[0];
+        bundledFallbackCache = JSON.parse(readFileSync(resolvedPath, 'utf8'));
+    }
+    return bundledFallbackCache;
 }
-/**
- * 为一个 live id 找参数说明：先精确匹配，再按归一化 family 匹配。
- *
- * 例如源仓已记录的 `veo-3.1[4k]`、`google/veo-3.1[fast]` 可以取 `veo-3.1`
- * 的参数说明；能否提交仍须查询当前 Key 的 /v1/models。
- */
-export function resolveEntry(modelId) {
-    const exact = findEntryByModel(modelId);
-    if (exact)
-        return { entry: exact, catalogModel: modelId, match: "exact" };
-    const { base } = normalizeModelId(modelId);
-    if (base === modelId)
-        return undefined;
-    const viaBase = findEntryByModel(base);
-    if (viaBase)
-        return { entry: viaBase, catalogModel: base, match: "family" };
+function safeSlug(value) {
+    return value.replace(/[^A-Za-z0-9._-]+/g, '--');
+}
+async function readCachedEnvelope(path) {
+    try {
+        const parsed = JSON.parse(await readFile(path, 'utf8'));
+        if (parsed && typeof parsed.fetched_at === 'number' && parsed.data !== undefined)
+            return parsed;
+    }
+    catch { /* Missing or corrupted cache falls through cleanly. */ }
     return undefined;
 }
-/** 展开为「模型 → 摘要」列表（一个条目可含多个模型）。 */
-export function listModelSummaries(opts) {
-    const kw = opts.keyword?.toLowerCase();
-    const seen = new Set();
-    const out = [];
-    for (const e of generationEntries()) {
-        if (opts.mediaType && e.mediaType !== opts.mediaType)
-            continue;
-        for (const model of e.models) {
-            if (seen.has(model))
-                continue;
-            if (kw && !`${model} ${e.title} ${e.summary ?? ""}`.toLowerCase().includes(kw))
-                continue;
-            seen.add(model);
-            out.push({
-                model,
-                mediaType: e.mediaType,
-                title: e.title,
-                summary: e.summary,
-                file: e.file,
-            });
+async function writeCachedEnvelope(path, envelope) {
+    try {
+        await mkdir(dirname(path), { recursive: true });
+        await writePrivateRecord(path, envelope);
+    }
+    catch { /* Cache write failures never break business execution. */ }
+}
+function isValidPricingIndex(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return false;
+    const rec = value;
+    return typeof rec.version === 'string' && Array.isArray(rec.models);
+}
+/** Merge bundled fallback entries (such as lyria-3-pro-preview) if absent from remote index. */
+function enrichWithBundledMetadata(index) {
+    const bundled = loadBundledFallbackIndex();
+    const bundledById = new Map(bundled.models.map(m => [m.id, m]));
+    const models = index.models.map(m => {
+        const fallback = bundledById.get(m.id);
+        if (!fallback)
+            return m;
+        return {
+            ...m,
+            protocol: m.protocol ?? fallback.protocol,
+            upstreams: m.upstreams ?? fallback.upstreams,
+            workflow: m.workflow ?? fallback.workflow,
+            pricingRules: m.pricingRules ?? fallback.pricingRules,
+        };
+    });
+    const seen = new Set(models.map(m => m.id));
+    for (const extra of bundled.models) {
+        if (extra.id === 'lyria-3-pro-preview' && !seen.has(extra.id)) {
+            models.push(extra);
         }
     }
-    return out.sort((a, b) => a.model.localeCompare(b.model));
+    return {
+        version: index.version,
+        groupMeta: { ...bundled.groupMeta, ...(index.groupMeta ?? {}) },
+        hiddenModels: Array.isArray(index.hiddenModels) ? index.hiddenModels : bundled.hiddenModels,
+        models,
+    };
+}
+/**
+ * Load pricing/model index along the Route C fallback chain:
+ * live fetch (with ETag) -> fresh cache (<15m) -> stale cache -> bundled fallback-index.json.
+ */
+export async function loadPricingIndex(opts = {}) {
+    const now = opts.now ?? Date.now();
+    const cacheDir = opts.cacheDir ?? metadataCacheDir();
+    const cachePath = join(cacheDir, 'index.json');
+    const cached = await readCachedEnvelope(cachePath);
+    const isFresh = Boolean(cached && now - cached.fetched_at < METADATA_CACHE_TTL_MS && isValidPricingIndex(cached.data));
+    if (!opts.refresh && isFresh && cached) {
+        return { index: enrichWithBundledMetadata(cached.data), source: 'fresh_cache', fetched_at: cached.fetched_at };
+    }
+    if (opts.online !== false) {
+        const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+        try {
+            const res = await client.fetchPublicAsset('/pricing/data/index.json', { etag: cached?.etag });
+            if (res.status === 304 && cached && isValidPricingIndex(cached.data)) {
+                const refreshed = { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data };
+                await writeCachedEnvelope(cachePath, refreshed);
+                return { index: enrichWithBundledMetadata(cached.data), source: 'live', fetched_at: now };
+            }
+            if (res.status === 200) {
+                const parsed = JSON.parse(res.text);
+                if (isValidPricingIndex(parsed)) {
+                    await writeCachedEnvelope(cachePath, { fetched_at: now, etag: res.etag, data: parsed });
+                    return { index: enrichWithBundledMetadata(parsed), source: 'live', fetched_at: now };
+                }
+            }
+        }
+        catch { /* Fall through to stale cache or bundled fallback. */ }
+    }
+    if (cached && isValidPricingIndex(cached.data)) {
+        return { index: enrichWithBundledMetadata(cached.data), source: 'stale_cache', fetched_at: cached.fetched_at };
+    }
+    return { index: loadBundledFallbackIndex(), source: 'bundled_fallback' };
+}
+/** Lazy-load a single model's `data/models/<slug>.json` spec, keyed by index version. */
+export async function loadModelApiSpec(entry, indexVersion, opts = {}) {
+    const now = opts.now ?? Date.now();
+    const cacheDir = opts.cacheDir ?? metadataCacheDir();
+    const specCachePath = join(cacheDir, 'specs', safeSlug(indexVersion), `${safeSlug(entry.id)}.json`);
+    const cached = await readCachedEnvelope(specCachePath);
+    const isFresh = Boolean(cached && now - cached.fetched_at < METADATA_CACHE_TTL_MS && Array.isArray(cached.data?.upstreams));
+    if (!opts.refresh && isFresh && cached) {
+        return { spec: cached.data, source: 'fresh_cache' };
+    }
+    if (opts.online !== false && entry.apiSpec) {
+        const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+        const rel = entry.apiSpec.replace(/^\/+/, '');
+        try {
+            const res = await client.fetchPublicAsset(`/pricing/${rel}`, { etag: cached?.etag });
+            if (res.status === 304 && cached) {
+                await writeCachedEnvelope(specCachePath, { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data });
+                return { spec: cached.data, source: 'live' };
+            }
+            if (res.status === 200) {
+                const parsed = JSON.parse(res.text);
+                if (parsed && Array.isArray(parsed.upstreams)) {
+                    await writeCachedEnvelope(specCachePath, { fetched_at: now, etag: res.etag, data: parsed });
+                    return { spec: parsed, source: 'live' };
+                }
+            }
+        }
+        catch { /* Fall through to stale cache or bundled fallback. */ }
+    }
+    if (cached && Array.isArray(cached.data?.upstreams)) {
+        return { spec: cached.data, source: 'stale_cache' };
+    }
+    if (entry.upstreams?.length) {
+        return {
+            spec: { id: entry.id, upstreams: entry.upstreams, workflow: entry.workflow, pricingRules: entry.pricingRules },
+            source: 'bundled_fallback',
+        };
+    }
+    const bundled = loadBundledFallbackIndex().models.find(m => m.id === entry.id);
+    if (bundled?.upstreams?.length) {
+        return {
+            spec: { id: bundled.id, upstreams: bundled.upstreams, workflow: bundled.workflow, pricingRules: bundled.pricingRules },
+            source: 'bundled_fallback',
+        };
+    }
+    return { spec: undefined, source: 'bundled_fallback' };
+}
+/** Lazy-load a single model's `data/docs/<slug>.md` markdown documentation when requested. */
+export async function loadModelDetailDoc(entry, indexVersion, opts = {}) {
+    if (!entry.detailDoc)
+        return { doc: undefined, source: 'bundled_fallback' };
+    const now = opts.now ?? Date.now();
+    const cacheDir = opts.cacheDir ?? metadataCacheDir();
+    const docCachePath = join(cacheDir, 'docs', safeSlug(indexVersion), `${safeSlug(entry.id)}.json`);
+    const cached = await readCachedEnvelope(docCachePath);
+    if (!opts.refresh && cached && now - cached.fetched_at < METADATA_CACHE_TTL_MS && typeof cached.data === 'string') {
+        return { doc: cached.data, source: 'fresh_cache' };
+    }
+    if (opts.online !== false) {
+        const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+        const rel = entry.detailDoc.replace(/^\/+/, '');
+        try {
+            const res = await client.fetchPublicAsset(`/pricing/${rel}`, { etag: cached?.etag });
+            if (res.status === 304 && cached) {
+                await writeCachedEnvelope(docCachePath, { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data });
+                return { doc: cached.data, source: 'live' };
+            }
+            if (res.status === 200 && res.text.trim()) {
+                await writeCachedEnvelope(docCachePath, { fetched_at: now, etag: res.etag, data: res.text });
+                return { doc: res.text, source: 'live' };
+            }
+        }
+        catch { /* Fall through to stale cache. */ }
+    }
+    if (cached && typeof cached.data === 'string')
+        return { doc: cached.data, source: 'stale_cache' };
+    return { doc: undefined, source: 'bundled_fallback' };
+}
+/**
+ * Resolve preferred execution protocol for a model.
+ * Spec 2.2 rule: when a model declares both `v3-async-task` and `gemini-native`
+ * (e.g. `gemini-nano-banana-2.1`), always prefer `v3-async-task`.
+ */
+export function resolveExecutionProtocol(spec, entry) {
+    const upstreams = spec?.upstreams ?? entry?.upstreams ?? [];
+    const byProto = (target) => upstreams.find(u => u.protocol === target);
+    const v3Async = byProto('v3-async-task') ?? upstreams.find(u => u.path === '/v3/task/submit' && u.protocol !== 'v3-sync-multipart');
+    if (v3Async)
+        return { protocol: 'v3-async-task', upstream: v3Async };
+    const v3Multipart = byProto('v3-sync-multipart');
+    if (v3Multipart)
+        return { protocol: 'v3-sync-multipart', upstream: v3Multipart };
+    const gemini = byProto('gemini-native') ?? upstreams.find(u => u.path?.includes(':generateContent'));
+    if (gemini)
+        return { protocol: 'gemini-native', upstream: gemini };
+    const openai = byProto('openai-image') ?? upstreams.find(u => u.path?.startsWith('/v1/images/'));
+    if (openai)
+        return { protocol: 'openai-image', upstream: openai };
+    return { protocol: entry?.protocol ?? 'v3-async-task', upstream: upstreams[0] };
+}
+const LEGACY_SEEDANCE_MIGRATIONS = {
+    'seedance-2.5-text-to-video': 'seedance-2.5',
+    'seedance-2.5-image-to-video': 'seedance-2.5',
+    'seedance-2.5-reference-to-video': 'seedance-2.5',
+    'seedance-2.0-text-to-video': 'seedance-2.0',
+    'seedance-2.0-image-to-video': 'seedance-2.0',
+    'seedance-2.0-reference-to-video': 'seedance-2.0',
+    'seedance-2.0-fast-text-to-video': 'seedance-2.0-fast',
+    'seedance-2.0-fast-image-to-video': 'seedance-2.0-fast',
+    'seedance-2.0-fast-reference-to-video': 'seedance-2.0-fast',
+};
+const RETIRED_OTHER_MODELS = {
+    'voice-clone': 'AIhub Studio 不支持声音克隆能力（no cloning API is enabled），请改用 ElevenLabs 音色库或音色设计（eleven_ttv_v3/voice-design）。',
+    'minimax-voice-clone': 'AIhub Studio 不支持声音克隆能力（no cloning API is enabled），请改用 ElevenLabs 音色库或音色设计（eleven_ttv_v3/voice-design）。',
+    'doc2x-v3': 'AIhub 平台提供 doc2x-v3 模型（仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入，详见 https://api.aihubmax.com/pricing/doc2x-v3），但当前 aihub-studio 插件聚焦多媒体创作与账户设置、未内置文档转换 Skill；若需 Word 转 Markdown 请使用本地工具。',
+};
+/** Return an actionable migration/retirement message for retired or hidden models, never silently substituting. */
+export function retiredOrHiddenModelHint(model, index) {
+    const normalizedBase = model.replace(/^minimax\//i, '').replace(/\[[^\]]+\]$/, '');
+    if (normalizedBase === 'voice-clone' || normalizedBase === 'minimax-voice-clone') {
+        return RETIRED_OTHER_MODELS['voice-clone'];
+    }
+    const sunoHint = sunoMigration(model);
+    if (sunoHint)
+        return sunoHint;
+    const elevenHint = elevenMigration(model);
+    if (elevenHint)
+        return elevenHint;
+    const seedanceTarget = LEGACY_SEEDANCE_MIGRATIONS[model];
+    if (seedanceTarget) {
+        return `旧版三分离模型 ${model} 已随 /e/v1 网关在 aihub-studio 8.0.0 退役，请改用扁平 V3 模型 ${seedanceTarget}（或按次变体 ${seedanceTarget}-c），不会自动替换或重发请求。`;
+    }
+    if (RETIRED_OTHER_MODELS[model])
+        return RETIRED_OTHER_MODELS[model];
+    if (index?.hiddenModels?.includes(model)) {
+        return `模型 ${model} 已在模型广场标记为隐藏旧型号（hiddenModels），请通过 models 查询当前推荐 V3 模型，不会静默替换。`;
+    }
+    return undefined;
+}
+export function findIndexModel(index, modelId) {
+    return index.models.find(m => m.id === modelId);
 }

@@ -137,19 +137,27 @@ export function agentDefaults(options) {
     const names = agent === 'codex' ? ['AGENTS.override.md', 'AGENTS.md'] : [agent === 'claude-code' ? 'CLAUDE.md' : agent === 'hermes' ? 'SOUL.md' : 'CODEBUDDY.md'];
     const candidates = names.map(name => join(configDir, name));
     let primary = candidates[candidates.length - 1];
+    let primaryContent = '';
     for (const candidate of candidates) {
         if (!existsSync(candidate))
             continue;
         if (!statSync(candidate).isFile() || statSync(candidate).size > 1024 * 1024)
             throw new Error('Agent rule file is not a regular text file within the inspection limit.');
-        if (readFileSync(candidate, 'utf8').trim()) {
+        const content = readFileSync(candidate, 'utf8');
+        if (content.trim()) {
             primary = candidate;
+            primaryContent = content;
             break;
         }
     }
+    const legacyMarkers = ['aihub-understanding', 'AIHUB_UNDERSTANDING_MODELS', 'aihub-document'].filter(marker => primaryContent.includes(marker));
+    const upgradeRecommended = legacyMarkers.length > 0;
     const rule = readFileSync(new URL('../references/default-skills-rule.md', import.meta.url), 'utf8').trim();
     return { ...base, status: 'review_required', global_candidates: candidates, primary_rule: primary,
         primary_real_path: canonical(primary), additional_rules_directory: ['codex', 'hermes'].includes(agent) ? null : join(configDir, 'rules'),
         proposed_rule: rule, session_loaded: 'not_verified',
-        next_step: 'Read the active global and project instructions, imports and host overrides. Decide semantic equivalence before offering a default. Never infer missing rules from this report alone.' };
+        ...(upgradeRecommended ? { upgrade_recommended: true, legacy_rule_detected: true, legacy_markers: legacyMarkers } : {}),
+        next_step: upgradeRecommended
+            ? 'Detected retired aihub-understanding references in the installed default-skills rule block. Offer the user a one-click refresh to proposed_rule (updating multimedia defaults and adding aihub-setting).'
+            : 'Read the active global and project instructions, imports and host overrides. Decide semantic equivalence before offering a default. Never infer missing rules from this report alone.' };
 }

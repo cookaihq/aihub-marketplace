@@ -61,16 +61,35 @@ export async function writePrivateText(path, value) {
         throw error;
     }
 }
+const LEGACY_STATUSES = new Set(['pending', 'processing', 'completed', 'failed']);
 export async function readJob(path) {
-    const job = JSON.parse(await readFile(path, 'utf8'));
-    if (job.schema_version !== 1 || !['image', 'video', 'audio', 'document', 'understanding'].includes(job.media) ||
+    const raw = JSON.parse(await readFile(path, 'utf8'));
+    if (raw.media === 'understanding' || raw.skill === 'aihub-understanding') {
+        throw new Error('Legacy aihub-understanding records are retired in aihub-studio 8.0.0. Use your host native vision for image Q&A or create a new supported multimedia task; no request was resubmitted.');
+    }
+    if (raw.media === 'document') {
+        throw new Error('Legacy document records are retired in aihub-studio 8.0.0. For PDF conversion, see doc2x-v3 (https://api.aihubmax.com/pricing/doc2x-v3); no request was resubmitted.');
+    }
+    const sub = raw.submission;
+    const subTask = sub?.state === 'known' && sub.task && typeof sub.task === 'object' ? sub.task : undefined;
+    const isLegacyEv1Task = Boolean(subTask && !raw.protocol && ((typeof subTask.status === 'string' && LEGACY_STATUSES.has(subTask.status) && !subTask.task_id)
+        || (typeof subTask.object === 'string' && subTask.object.includes('/e/v1'))
+        || JSON.stringify(raw).includes('/e/v1/')));
+    if (isLegacyEv1Task) {
+        throw new Error('This task record belongs to the legacy /e/v1 gateway, which was retired in aihub-studio 8.0.0. Create a new task using the V3 workflow; no paid request was resubmitted.');
+    }
+    const job = raw;
+    if (job.schema_version !== 1 || !['image', 'video', 'audio'].includes(job.media) ||
         typeof job.skill !== 'string' || typeof job.service_url !== 'string' || typeof job.credential_id !== 'string' ||
         !isAbsolute(job.output_dir || '') || !Array.isArray(job.files) || !Array.isArray(job.failed) || !job.submission ||
         !['submitting', 'submission_unknown', 'not_submitted', 'known'].includes(job.submission.state)) {
         throw new Error('Invalid or unsupported AIhub task record.');
     }
-    if (job.submission.state === 'known' && (!job.submission.task?.id || typeof job.submission.task.id !== 'string'))
-        throw new Error('Task record has no remote task ID.');
+    if (job.submission.state === 'known') {
+        const taskId = job.submission.task?.task_id || job.submission.task?.id;
+        if (!taskId || typeof taskId !== 'string')
+            throw new Error('Task record has no remote task ID.');
+    }
     assertOutsideInstallation(path);
     assertOutsideInstallation(job.output_dir);
     return job;

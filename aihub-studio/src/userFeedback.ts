@@ -8,7 +8,7 @@ function record(value: unknown): RecordValue {
 
 const TASK_NAMES: Record<string, string> = {
   'aihub-image': '图片任务', 'aihub-video': '视频任务', 'aihub-audio': '音频任务',
-  'aihub-music': '音乐任务', 'aihub-understanding': '素材理解任务',
+  'aihub-music': '音乐任务', 'aihub-setting': '账户与密钥设置任务',
 };
 const INVESTIGATE = '由 Agent 核对原任务和已保存的请求证据；仍无法定位时，整理必要信息供服务管理员查询。';
 const CHECK_KEY_ACCESS = '由 Agent 先核对本次生效的 AIhub API Key 来源，使用同一把 Key 核对模型清单与本次接口错误。清单可见或缺项、通用 403、查询失败均不能单独证明模型授权。接口证据仍无法确认时，请你到 AIhub 控制台检查这把 Key 的模型使用权限；确认受限后调整此 Key 的授权，或按原选择规则选择有权限的 Key 或模型，再继续已有任务。';
@@ -37,10 +37,16 @@ function cause(output: RecordValue, events: readonly FailureEvent[], stages?: Fa
     reason: '服务明确返回可用额度不足。', advice: '请你核对 AIhub 账号的可用额度；由 Agent 在修复后核对原任务，避免重复提交。',
   };
   if (code === 'permission_denied') return access;
-  if (code === 'requested_options_unavailable' || code === 'unsupported_parameters') return {
-    reason: '服务无法满足本次请求中的部分选项。',
-    advice: '由 Agent 说明受影响的要求，请你选择保留要求稍后处理，或明确修改要求后新建请求。',
-  };
+  if (code === 'requested_options_unavailable' || code === 'unsupported_parameters') {
+    const hint = record(record(record(output.failure).details).hint);
+    const omit = Array.isArray(hint.omit_params) ? hint.omit_params.join('、') : '';
+    const adjust = hint.adjust_params && typeof hint.adjust_params === 'object' ? JSON.stringify(hint.adjust_params) : '';
+    const extra = omit || adjust ? `（服务端建议${omit ? `移除参数：${omit}` : ''}${omit && adjust ? '；' : ''}${adjust ? `调整参数：${adjust}` : ''}）` : '';
+    return {
+      reason: `服务无法满足本次请求中的部分选项${extra}。`,
+      advice: '由 Agent 说明受影响的要求与服务端降级建议，请你选择保留要求稍后处理，或明确修改要求后新建请求；不自动改参重发。',
+    };
+  }
   if (code === 'content_policy_violation') return {
     reason: '服务因内容规则拒绝了本次请求。', advice: '由 Agent 解释受影响的内容，请你决定是否调整需求；不自动改写后重发。',
   };

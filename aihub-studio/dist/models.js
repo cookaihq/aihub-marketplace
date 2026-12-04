@@ -1,373 +1,410 @@
+/** Route C model discovery, executable intersection, group diagnostics, describe, and dynamic validation. */
 import { ApiError } from './apiClient.js';
-import { listModelSummaries, resolveEntry } from './catalog.js';
-import { ELEVEN_AUDIO_MODELS, ELEVEN_DIALOGUE_MODELS, ELEVEN_MUSIC_MODEL, ELEVEN_VOICE_MODELS, VOICE_DESIGN_MODEL, VOICE_CREATE_MODEL, SCRIBE_MODELS, validateElevenLabs, elevenMigration } from './elevenlabs.js';
-import { SUNO_MODELS, SUNO_DEFAULT_MODEL, validateSuno } from './suno.js';
-/**
- * The catalog contains every documented endpoint. This Plugin deliberately
- * exposes the selected task scope instead of treating every media entry as a
- * supported workflow. These entries are excluded or return non-media results
- * that the file-delivery workflow cannot expose correctly.
- */
-const EXCLUDED_MODELS = {
-    'phota-image-enhance': 'A3 image enhancement is outside the selected image scope.',
-    'patina-material': 'A4 material generation is outside the selected image scope.',
-    'patina-material-extract': 'A5 material extraction is outside the selected image scope.',
-    'patina-pbr-maps': 'A6 PBR map generation is outside the selected image scope.',
-    'phota-create-profile': 'A7 profile creation is outside the selected image scope.',
-    'sora-2-character': 'Sora character creation is explicitly excluded.',
-    'topaz-upscale-video': 'Video upscaling and interpolation (B10) are explicitly excluded from this Plugin.',
-    'veed-subtitles': 'Subtitle generation/import/translation/style tasks are outside the selected C scope.',
-    'heygen-video-agent': 'Prompt-driven HeyGen video (C3) is outside the selected digital-human scope.',
-    'fabric-1.0-text': 'Text-driven avatar video (C3) is outside the selected digital-human scope.',
-    'live-avatar': 'Prompt-driven avatar video is outside the selected digital-human scope.',
-    'kling-video-create-voice': 'Voice creation is outside the selected media workflows.',
-    'voice-clone': 'Voice cloning is not supported by AIhub Studio; no cloning API is enabled.',
-    'minimax-voice-clone': 'Voice cloning is not supported by AIhub Studio; no cloning API is enabled.',
-};
+import { findIndexModel, loadBundledFallbackIndex, loadModelApiSpec, loadModelDetailDoc, loadPricingIndex, resolveExecutionProtocol, retiredOrHiddenModelHint, } from './catalog.js';
+import { DEPRECATED_GROUPS, estimateModelCost } from './pricing.js';
+import { ELEVEN_ALL_V3_MODELS, VOICE_CREATE_MODEL, validateElevenLabsV3 } from './elevenlabs.js';
+import { isSunoModel, SUNO_DEFAULT_MODEL, validateSunoV3 } from './suno.js';
 export const IMAGE_DEFAULT_MODELS = {
     generation: ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'],
-    edit: ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+    edit: ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'],
 };
-export const PREFERRED_MODELS = {
-    image: [...IMAGE_DEFAULT_MODELS.generation, ...IMAGE_DEFAULT_MODELS.edit],
-    video: [
-        'seedance-2.5-text-to-video', 'seedance-2.5-image-to-video',
-        'seedance-2.5-reference-to-video',
-    ],
-    audio: ['eleven-v4-text-to-speech', 'eleven-v4-text-to-dialogue', 'paraformer-v2', SUNO_DEFAULT_MODEL],
-    understanding: ['gemini-4-hydrogen'],
-};
-/** Built-in C1/C2 choices; explicit requests and configured lists take priority. */
 export const VIDEO_DEFAULT_MODELS = {
-    generation: PREFERRED_MODELS.video,
+    generation: ['seedance-2.5', 'seedance-2.5-c'],
     c1: ['sync-3'],
     c2: ['fabric-1.0'],
 };
-const VIDEO_DEFAULT_SET = new Set([
-    ...VIDEO_DEFAULT_MODELS.generation,
-    ...VIDEO_DEFAULT_MODELS.c1,
-    ...VIDEO_DEFAULT_MODELS.c2,
-]);
-const LEGACY_SEEDANCE_MODELS = new Set([
-    'seedance-2.0-text-to-video', 'seedance-2.0-image-to-video',
-    'seedance-2.0-reference-to-video', 'seedance-2.0-fast-text-to-video',
-    'seedance-2.0-fast-image-to-video', 'seedance-2.0-fast-reference-to-video',
-]);
-const VIDEO_SCOPE_MODELS = new Set([
-    ...PREFERRED_MODELS.video,
-    ...LEGACY_SEEDANCE_MODELS,
-    'lipsync-2', 'lipsync-2-pro', 'sync-3',
-    'fabric-1.0', 'fabric-1.0-fast', 'omnihuman-1.5', 'creatify-aurora',
-]);
-function excludedModel(model) {
-    return EXCLUDED_MODELS[model] ?? EXCLUDED_MODELS[resolveEntry(model)?.catalogModel ?? ''];
+export const PREFERRED_MODELS = {
+    image: ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+    video: ['seedance-2.5', 'seedance-2.5-f', 'minimax-h3', 'magi-2', 'sync-3', 'fabric-1.0'],
+    audio: ['eleven_v4/text-to-speech', 'eleven_v4/text-to-dialogue', 'paraformer-v2', SUNO_DEFAULT_MODEL],
+};
+const EXCLUDED_TOOL_MODELS = new Set(['doc2x-v3', 'aihub-file-upload']);
+export function mediaForIndexEntry(entry) {
+    if (entry.category === 'image')
+        return 'image';
+    if (entry.category === 'video')
+        return 'video';
+    if (entry.category === 'audio')
+        return 'audio';
+    if (entry.id === VOICE_CREATE_MODEL || entry.id === 'elevenlabs/public-voices')
+        return 'audio';
+    return null;
 }
-function capabilityForModel(model, media) {
-    if (media === 'image')
-        return model.startsWith('gpt-image-2.6-') ? 'A1 (static text-to-image)' : 'A1/A2';
-    if (media === 'video' && ['lipsync-2', 'lipsync-2-pro', 'sync-3'].includes(model))
-        return 'C1';
-    if (media === 'video' && ['fabric-1.0', 'fabric-1.0-fast', 'omnihuman-1.5', 'creatify-aurora'].includes(model))
-        return 'C2';
-    if (media === 'video' && model === 'seedance-2.5-text-to-video')
-        return 'text-to-video';
-    if (media === 'video' && model === 'seedance-2.5-image-to-video')
-        return 'starting-frame image-to-video';
-    if (media === 'video' && model === 'seedance-2.5-reference-to-video')
-        return 'reference-to-video';
-    if (media === 'video' && LEGACY_SEEDANCE_MODELS.has(model)) {
-        const mode = model.endsWith('-text-to-video') ? 'text-to-video'
-            : model.endsWith('-image-to-video') ? 'image-to-video' : 'reference-to-video';
-        return `Seedance 2.0 ${mode} (explicit selection)`;
-    }
-    if (media === 'audio' && model === 'paraformer-v2')
-        return 'D1 ASR';
-    if (ELEVEN_DIALOGUE_MODELS.has(model))
-        return 'D1 text-to-dialogue (ordered text/voice inputs)';
-    if (model === VOICE_DESIGN_MODEL)
-        return 'Voice Design (all previews; explicit user selection before Create)';
-    if (model === VOICE_CREATE_MODEL)
-        return 'Voice Create (selected Design candidate only; use voice-create)';
-    if (media === 'audio')
-        return 'D1 TTS/music';
-    return 'D (legacy audio workflow)';
-}
-function supported(model, entry) {
-    if (excludedModel(model))
-        return false;
-    if (entry.mediaType === 'video' && !VIDEO_SCOPE_MODELS.has(model))
-        return false;
-    return ['image', 'video'].includes(entry.mediaType || '') ||
-        entry.mediaType === 'audio';
-}
-export function modelEntry(model) {
-    const migration = elevenMigration(model);
-    if (migration)
-        throw new Error(migration);
-    const found = resolveEntry(model);
-    const excluded = excludedModel(model);
-    if (excluded)
-        throw new Error(`Model ${model} is not exposed by this Plugin: ${excluded}`);
-    if (found?.entry.mediaType === 'video' && !VIDEO_SCOPE_MODELS.has(model)) {
-        throw new Error(`Video model ${model} is not exposed for new generation by this Plugin. Video generation defaults to Seedance 2.5 text, starting-frame, or reference modes; Seedance 2.0 variants remain available for explicit selection, alongside the C1/C2 digital-human models. Existing task IDs and records can still be queried or resumed.`);
-    }
-    if (!found || !supported(model, found.entry))
-        throw new Error('No supported generation schema for this model. Use models and describe; this release supports the selected image, video, digital-human, music and TTS workflows.');
-    if (found.entry.method.toUpperCase() !== 'POST' || !/^\/e\/v1\/(images|videos|audios|audio|run)\/generations$/.test(found.entry.path))
-        throw new Error('Unsupported catalog generation endpoint.');
-    return found;
-}
-export async function models(client, media, keyword) {
-    if (media === 'understanding') {
-        try {
-            const available = await client.listLlmModels();
-            const kw = keyword?.toLowerCase();
-            const rows = available
-                .filter(item => !kw || `${item.id} ${(item.capabilities ?? []).join(' ')}`.toLowerCase().includes(kw))
-                .map(item => ({ model: item.id, media: 'llm', capabilities: item.capabilities ?? [], preferred: PREFERRED_MODELS.understanding.includes(item.id), default: PREFERRED_MODELS.understanding.includes(item.id) }));
-            return { status: 'ok', availability_known: true, models: rows, catalog_only: [], preferred_models: PREFERRED_MODELS.understanding,
-                note: 'E1 uses the separate /e/v1/configs/llm_generations_models registry. Only models declaring the requested media capability may be submitted; pure text is excluded.' };
-        }
-        catch (error) {
-            return { status: 'availability_unknown', availability_known: false, models: [], catalog_only: [], error: error.message,
-                ...(error instanceof ApiError ? { failure: { http_status: error.status, ambiguous: error.ambiguous } } : {}) };
-        }
-    }
-    const catalog = listModelSummaries({ mediaType: media, keyword }).filter(row => {
-        const found = resolveEntry(row.model);
-        return found && supported(row.model, found.entry);
-    });
-    try {
-        const live = await client.listLiveModels();
-        const rows = [];
-        const mapped = new Set();
-        // The gateway accepts Fabric's base model plus resolution, while /v1/models
-        // enumerates its billing variants. Expose the documented request ID once.
-        const ids = new Set([...live.keys()].map(id => /^fabric-1\.0\[(480p|720p)\]$/.test(id) ? 'fabric-1.0' : id));
-        for (const id of ids) {
-            const found = resolveEntry(id);
-            if (!found || !supported(id, found.entry))
-                continue;
-            mapped.add(found.catalogModel);
-            if (media && found.entry.mediaType !== media)
-                continue;
-            if (keyword && !`${id} ${found.entry.title} ${found.entry.summary}`.toLowerCase().includes(keyword.toLowerCase()))
-                continue;
-            const preferred = found.entry.mediaType === 'image'
-                ? PREFERRED_MODELS.image.includes(id)
-                : found.entry.mediaType === 'video'
-                    ? VIDEO_DEFAULT_SET.has(id)
-                    : found.entry.mediaType === 'audio'
-                        ? PREFERRED_MODELS.audio.includes(id)
-                        : false;
-            rows.push({ model: id, media: found.entry.mediaType, title: found.entry.title, catalog_model: found.catalogModel, preferred,
-                ...(id === 'fabric-1.0' ? { available_resolutions: ['480p', '720p'].filter(resolution => generationModelAvailable(live, id, { resolution })) } : {}),
-                ...(found.entry.mediaType === 'image' && preferred ? {
-                    default_for: id === IMAGE_DEFAULT_MODELS.generation[0] ? ['image-generate']
-                        : id === IMAGE_DEFAULT_MODELS.edit[0] ? ['image-edit'] : [],
-                } : {}),
-                default: (found.entry.mediaType === 'image' && (id === IMAGE_DEFAULT_MODELS.generation[0] || id === IMAGE_DEFAULT_MODELS.edit[0])) ||
-                    (found.entry.mediaType === 'video' && VIDEO_DEFAULT_SET.has(id)) ||
-                    (found.entry.mediaType === 'audio' && PREFERRED_MODELS.audio.includes(id)) });
-        }
-        return { status: 'ok', availability_known: true, models: rows, catalog_only: catalog.filter(row => !mapped.has(row.model)),
-            preferred_models: media === 'video' ? [...VIDEO_DEFAULT_SET] : media ? (PREFERRED_MODELS[media] ?? []) : { ...PREFERRED_MODELS, video: [...VIDEO_DEFAULT_SET] },
-            note: 'Listed request models are visible to this key; a working generation channel is not guaranteed. Fabric uses model fabric-1.0 plus resolution; available_resolutions maps the account billing IDs. preferred marks built-in recommendations, not the configured model order. Read model_selection for current configuration and use plan for task-specific candidates. run and continue follow the saved fallback policy and preserve all input requirements; no model is appended automatically. Explicit user model choices remain fixed. Legacy single-model commands do not perform fallback.' };
-    }
-    catch (error) {
-        return { status: 'availability_unknown', availability_known: false, models: [], catalog_only: catalog, error: error.message,
-            ...(error instanceof ApiError ? { failure: { http_status: error.status, ambiguous: error.ambiguous } } : {}) };
-    }
-}
-export function describe(model) {
-    const { entry, catalogModel, match } = modelEntry(model);
-    const params = entry.paramSpecs.filter(field => model !== 'sync-3' || !['temperature', 'active_speaker'].includes(field.name)).map((field) => field.name === 'model'
-        ? { ...field, default: model, description: `${field.description ?? ''}\nSelected model ID: ${model}.` }
-        : field);
-    return { status: 'ok', model, media: entry.mediaType, endpoint: `POST ${entry.path}`,
-        catalog_model: catalogModel, match, title: entry.title, params,
-        ...(entry.requestSchema ? { request_schema: entry.requestSchema } : {}),
-        required_params: entry.requiredParams, conditionally_required_params: entry.conditionalRequiredParams ?? [],
-        capability: capabilityForModel(catalogModel, entry.mediaType),
-        note: 'This is bundled schema information, not proof of model availability. Keep the exact ID returned by models. ' +
-            (catalogModel === 'seedance-2.5-reference-to-video'
-                ? 'Provide at least one nonempty reference array; image_urls, video_urls and audio_urls may be combined.'
-                : 'Conditional requirements belong to alternative modes; do not fill all of them.') };
-}
-export function validateGeneration(media, model, params) {
-    const { entry, catalogModel } = modelEntry(model);
-    if (entry.mediaType !== media)
-        throw new Error(`This model belongs to ${entry.mediaType}, not ${media}.`);
-    if ('model' in params && params.model !== model)
-        throw new Error('params.model conflicts with --model. Keep model only in --model.');
-    if (SUNO_MODELS.has(model)) {
-        validateSuno(model, params);
-        return entry.path;
-    }
-    if (ELEVEN_AUDIO_MODELS.has(model) || ELEVEN_VOICE_MODELS.has(model) || model === ELEVEN_MUSIC_MODEL || SCRIBE_MODELS.has(model)) {
-        if (!entry.requestSchema)
-            throw new Error('The bundled ElevenLabs request contract is missing.');
-        validateElevenLabs(model, params, entry.requestSchema);
-        return entry.path;
-    }
-    for (const field of entry.paramSpecs) {
-        if (field.name === 'model')
-            continue;
-        const value = params[field.name];
-        if (value === undefined) {
-            if (field.required)
-                throw new Error(`Missing required parameter: ${field.name}`);
-            continue;
-        }
-        if (field.required && (value === null || value === '' || (Array.isArray(value) && value.length === 0)))
-            throw new Error(`Required parameter is empty: ${field.name}`);
-        if (value === null && !field.required)
-            continue;
-        if (field.enum && !field.enum.includes(value))
-            throw new Error(`Invalid enum value for ${field.name}; use describe.`);
-        if (field.type === 'string' && typeof value !== 'string')
-            throw new Error(`${field.name} must be a string.`);
-        if (field.type === 'array' && !Array.isArray(value))
-            throw new Error(`${field.name} must be an array.`);
-        if (Array.isArray(value) && field.items) {
-            for (const item of value) {
-                const valid = field.items === 'integer' ? Number.isInteger(item)
-                    : field.items === 'number' ? typeof item === 'number' && Number.isFinite(item)
-                        : field.items === 'object' ? item !== null && typeof item === 'object' && !Array.isArray(item)
-                            : ['string', 'boolean'].includes(field.items) ? typeof item === field.items : true;
-                if (!valid)
-                    throw new Error(`${field.name} items must have type ${field.items}.`);
-            }
-        }
-        if (field.type === 'boolean' && typeof value !== 'boolean')
-            throw new Error(`${field.name} must be boolean.`);
-        if (field.type === 'integer' && !Number.isInteger(value))
-            throw new Error(`${field.name} must be an integer.`);
-        if (field.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value)))
-            throw new Error(`${field.name} must be a finite number.`);
-        if (field.type === 'object' && (typeof value !== 'object' || Array.isArray(value)))
-            throw new Error(`${field.name} must be an object.`);
-    }
-    if (PREFERRED_MODELS.image.includes(catalogModel))
-        validateImage25(params);
-    if (catalogModel.startsWith('gpt-image-2.6-')) {
-        const allowed = new Set(['model', 'prompt', 'num_outputs', 'resolution', 'quality', 'complexity', 'output_format', 'background']);
-        for (const name of Object.keys(params))
-            if (!allowed.has(name)) {
-                throw new Error(`${name} is not supported by GPT Image 2.6; only static text-to-image is available. Use an editing model for reference images or masks.`);
-            }
-        if (typeof params.prompt !== 'string' || !params.prompt.trim())
-            throw new Error('prompt must be a nonempty string.');
-    }
-    if (PREFERRED_MODELS.video.includes(catalogModel))
-        validateSeedance25(catalogModel, entry, params);
-    if (model === 'sync-3' || model === 'fabric-1.0')
-        validateDigitalHuman(model, params);
-    return entry.path;
-}
-/** Fabric's documented request uses a base ID plus resolution; the account list uses billing IDs. */
-export function generationModelAvailable(live, model, params) {
+/** Check whether a model is visible to the current API key's `/v1/models` list. */
+export function generationModelAvailable(live, model, params = {}) {
     if (live.has(model))
         return true;
-    return model === 'fabric-1.0' && ['480p', '720p'].includes(String(params.resolution)) && live.has(`${model}[${params.resolution}]`);
+    if (model === 'fabric-1.0' && ['480p', '720p'].includes(String(params.resolution)) && live.has(`${model}[${params.resolution}]`))
+        return true;
+    return false;
 }
-function validateDigitalHuman(model, params) {
-    const allowed = model === 'sync-3' ? ['model', 'video_url', 'audio_url', 'sync_mode'] : ['model', 'image_url', 'audio_url', 'resolution'];
-    for (const [field, value] of Object.entries(params)) {
-        if (!allowed.includes(field))
-            throw new Error(`${field} is not supported by ${model}; use describe.`);
-        if (value === null)
-            throw new Error(`${field} cannot be null; omit optional fields to use their defaults.`);
-        if (typeof value === 'string' && !value.trim())
-            throw new Error(`${field} must be a nonempty string.`);
+/** Diagnose why a model present in `/api/pricing` is absent from the current Key's `/v1/models`. */
+export function diagnoseUnavailableModel(modelId, pricingEntry, liveModels) {
+    if (liveModels.has(modelId))
+        return undefined;
+    if (!pricingEntry) {
+        return {
+            reason: `模型 ${modelId} 当前未在平台 /api/pricing 中启用。`,
+            enable_groups: [],
+            deprecated_groups_involved: [],
+            next_step: '请通过 models 查询当前平台已启用的可用模型。',
+        };
     }
-    if (model === 'sync-3' && params.sync_mode !== undefined && !['bounce', 'loop', 'cut_off', 'silence', 'remap'].includes(String(params.sync_mode))) {
-        throw new Error('sync_mode must be bounce, loop, cut_off, silence, or remap.');
-    }
-    if (model === 'fabric-1.0' && !['480p', '720p'].includes(String(params.resolution)))
-        throw new Error('fabric-1.0 resolution must be 480p or 720p.');
+    const enableGroups = pricingEntry.enable_groups ?? [];
+    const activeGroups = enableGroups.filter(g => !DEPRECATED_GROUPS.has(g));
+    const deprecatedGroups = enableGroups.filter(g => DEPRECATED_GROUPS.has(g));
+    const groupList = activeGroups.length ? activeGroups.join('、') : enableGroups.join('、');
+    return {
+        reason: `模型 ${modelId} 已在平台启用（所属分组：${groupList || '未声明'}），但不在当前 API Key 的 /v1/models 可见清单中。可能原因：当前 Key 未包含对应分组、仍绑定即将退役分组（default/Official/Enterprise）或未开启 Auto 自动分组。`,
+        enable_groups: enableGroups,
+        deprecated_groups_involved: deprecatedGroups,
+        next_step: '请使用 aihub-setting 查看并修改当前 API Key 分组（建议迁移至 Auto），或新建一把默认 Auto 分组的 API Key。',
+    };
 }
-// These checks follow the Gateway's model schemas. Keep them model-specific:
-// other catalog entries have different nullable fields and input conventions.
-const IMAGE_25_RESOLUTIONS = new Set([
-    'auto', '1024x768', '768x1024', '1024x1024', '1536x1024', '1024x1536',
-    '1920x1080', '1080x1920', '2560x1440', '1440x2560', '3840x2160', '2160x3840',
-]);
-function validateImage25(params) {
-    for (const field of ['num_outputs', 'resolution', 'quality', 'output_format', 'background']) {
-        if (params[field] === null)
-            throw new Error(`${field} cannot be null; omit it to use the default.`);
+/**
+ * Route C three-source executable discovery:
+ * `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(index.hiddenModels)`
+ */
+export async function models(client, media, keyword, opts = {}) {
+    const indexResult = await loadPricingIndex({ ...opts, client, online: opts.online ?? true });
+    const { index, source: catalogSource } = indexResult;
+    const hiddenSet = new Set(index.hiddenModels ?? []);
+    const kw = keyword?.trim().toLowerCase();
+    let live;
+    let pricingTable;
+    try {
+        [live, pricingTable] = await Promise.all([client.listLiveModels(), client.getPricing()]);
     }
-    if (params.num_outputs !== undefined && (Number(params.num_outputs) < 1 || Number(params.num_outputs) > 10)) {
-        throw new Error('num_outputs must be an integer between 1 and 10.');
+    catch (error) {
+        const fallbackRows = index.models
+            .filter(entry => {
+            if (hiddenSet.has(entry.id) || EXCLUDED_TOOL_MODELS.has(entry.id))
+                return false;
+            const m = mediaForIndexEntry(entry);
+            if (!m || (media && m !== media))
+                return false;
+            if (kw && !`${entry.id} ${entry.displayName ?? ''} ${entry.description ?? ''}`.toLowerCase().includes(kw))
+                return false;
+            return true;
+        })
+            .map(entry => ({
+            model: entry.id,
+            display_name: entry.displayName ?? entry.id,
+            media: mediaForIndexEntry(entry),
+            protocol: resolveExecutionProtocol(undefined, entry).protocol,
+            ...(entry.workflow ? { workflow: entry.workflow } : {}),
+        }));
+        return {
+            status: 'availability_unknown',
+            availability_known: false,
+            catalog_source: catalogSource,
+            catalog_version: index.version,
+            models: [],
+            catalog_only: fallbackRows,
+            error: error.message,
+            ...(error instanceof ApiError ? { failure: { http_status: error.status, ambiguous: error.ambiguous } } : {}),
+        };
     }
-    const resolution = params.resolution;
-    if (resolution !== undefined) {
-        if (typeof resolution === 'string') {
-            if (!IMAGE_25_RESOLUTIONS.has(resolution))
-                throw new Error('resolution must be a documented preset, auto, or a width/height object; use describe.');
+    // Normalize Fabric billing variants (fabric-1.0[480p], fabric-1.0[720p]) across live & pricing maps.
+    const effectiveLive = new Map(live);
+    const fabricResolutions = ['480p', '720p'].filter(res => live.has(`fabric-1.0[${res}]`) || live.has('fabric-1.0'));
+    if (!effectiveLive.has('fabric-1.0') && fabricResolutions.length > 0) {
+        effectiveLive.set('fabric-1.0', { id: 'fabric-1.0' });
+    }
+    const effectivePricing = new Map(pricingTable.models);
+    if (!effectivePricing.has('fabric-1.0')) {
+        const fabricVariant = pricingTable.models.get('fabric-1.0[720p]') ?? pricingTable.models.get('fabric-1.0[480p]');
+        if (fabricVariant) {
+            effectivePricing.set('fabric-1.0', { ...fabricVariant, model_name: 'fabric-1.0' });
         }
-        else {
-            if (!resolution || typeof resolution !== 'object' || Array.isArray(resolution))
-                throw new Error('resolution must be a preset string or a width/height object.');
-            const { width, height } = resolution;
-            if (!Number.isInteger(width) || !Number.isInteger(height))
-                throw new Error('resolution.width and resolution.height must be integers.');
-            const w = width;
-            const h = height;
-            if (w % 16 !== 0 || h % 16 !== 0 || w < 256 || w > 3840 || h < 256 || h > 3840) {
-                throw new Error('resolution.width and resolution.height must be multiples of 16 between 256 and 3840.');
+    }
+    const indexById = new Map(index.models.map(m => [m.id, m]));
+    const rows = [];
+    const unavailableDiagnostics = [];
+    const matchedIds = new Set();
+    for (const [id, pricingEntry] of effectivePricing.entries()) {
+        if (hiddenSet.has(id) || EXCLUDED_TOOL_MODELS.has(id))
+            continue;
+        const indexEntry = indexById.get(id);
+        if (!indexEntry || indexEntry.category === 'chat')
+            continue;
+        const entryMedia = mediaForIndexEntry(indexEntry);
+        if (!entryMedia)
+            continue;
+        if (media && entryMedia !== media)
+            continue;
+        if (kw && !`${id} ${indexEntry.displayName ?? ''} ${indexEntry.description ?? ''} ${indexEntry.workflow?.family ?? ''}`.toLowerCase().includes(kw))
+            continue;
+        if (!effectiveLive.has(id)) {
+            const diag = diagnoseUnavailableModel(id, pricingEntry, effectiveLive);
+            if (diag && (kw === id.toLowerCase() || unavailableDiagnostics.length < 20)) {
+                unavailableDiagnostics.push({ model: id, media: entryMedia, ...diag });
             }
-            if (w * h < 655_360 || w * h > 8_294_400)
-                throw new Error('resolution total pixels must be between 655360 and 8294400.');
-            if (Math.max(w, h) / Math.min(w, h) > 3)
-                throw new Error('resolution long/short edge ratio must not exceed 3:1.');
+            continue;
         }
+        if (!opts.includeNonEntry && !kw && indexEntry.workflow && indexEntry.workflow.role !== 'entry') {
+            continue;
+        }
+        matchedIds.add(id);
+        const { protocol } = resolveExecutionProtocol(undefined, indexEntry);
+        const estimate = await estimateModelCost(indexEntry, { pricingTable, index, skipComparison: true });
+        const enableGroups = pricingEntry.enable_groups ?? [];
+        const nonDeprecatedGroups = enableGroups.filter(g => !DEPRECATED_GROUPS.has(g));
+        const preferred = entryMedia === 'image'
+            ? PREFERRED_MODELS.image.includes(id)
+            : entryMedia === 'video'
+                ? PREFERRED_MODELS.video.includes(id)
+                : PREFERRED_MODELS.audio.includes(id);
+        rows.push({
+            model: id,
+            display_name: indexEntry.displayName ?? id,
+            vendor: indexEntry.vendor,
+            media: entryMedia,
+            protocol,
+            preferred,
+            default: (entryMedia === 'image' && id === IMAGE_DEFAULT_MODELS.generation[0])
+                || (entryMedia === 'video' && (id === 'seedance-2.5' || id === 'sync-3' || id === 'fabric-1.0'))
+                || (entryMedia === 'audio' && ['eleven_v4/text-to-speech', 'eleven_v4/text-to-dialogue', 'paraformer-v2', SUNO_DEFAULT_MODEL].includes(id)),
+            enable_groups: enableGroups,
+            ...(id === 'fabric-1.0' && fabricResolutions.length ? { available_resolutions: fabricResolutions } : {}),
+            ...(nonDeprecatedGroups.length === 0 && enableGroups.length > 0 ? { deprecated_groups_only: true } : {}),
+            ...(indexEntry.workflow ? { workflow: indexEntry.workflow } : {}),
+            pricing_summary: {
+                mode: estimate.mode,
+                estimated_cost_usd: estimate.estimated_cost_usd,
+                ...(estimate.min_group_estimate ? { min_group: estimate.min_group_estimate } : {}),
+                ...(estimate.standard_group_estimate ? { standard_group: estimate.standard_group_estimate } : {}),
+                ...(estimate.billing_unit_summary ? { unit_summary: estimate.billing_unit_summary } : {}),
+                is_estimate: true,
+            },
+        });
     }
-    if (Array.isArray(params.image_urls) && params.image_urls.some(url => typeof url !== 'string' || !url.trim())) {
-        throw new Error('image_urls items must be nonempty strings.');
+    // Explicit retirement/hidden hint if caller searched directly for a legacy or hidden ID.
+    const queryMigrationHint = keyword ? retiredOrHiddenModelHint(keyword.trim(), index) : undefined;
+    return {
+        status: 'ok',
+        availability_known: true,
+        catalog_source: catalogSource,
+        catalog_version: index.version,
+        models: rows.sort((a, b) => Number(b.preferred) - Number(a.preferred) || String(a.model).localeCompare(String(b.model))),
+        ...(unavailableDiagnostics.length ? { unavailable_in_current_key: unavailableDiagnostics } : {}),
+        ...(queryMigrationHint ? { migration_hint: queryMigrationHint } : {}),
+        preferred_models: media ? PREFERRED_MODELS[media] : PREFERRED_MODELS,
+        note: '已按三源交集过滤（/api/pricing 启用 ∧ 当前 Key /v1/models 可见 ∧ 非 hiddenModels）。默认仅展示入口创作模型；按关键词查询或显式指定模型可查看 setup/followup/utility 动作链模型。估价仅供参考，最终扣费以服务端账单为准，任务失败全额退还。',
+    };
+}
+/** Lazy-load and describe a single model's live or cached V3/native contract. */
+export async function describe(model, opts = {}) {
+    const indexResult = await loadPricingIndex({ ...opts, online: opts.online ?? false });
+    const { index, source: indexSource } = indexResult;
+    const migration = retiredOrHiddenModelHint(model, index);
+    if (migration)
+        throw new Error(migration);
+    const entry = findIndexModel(index, model);
+    if (!entry || entry.category === 'chat') {
+        throw new Error(`未在模型目录中找到受支持的多媒体模型 ${model}。请运行 models 查询当前可用 V3 模型。`);
     }
-    if (typeof params.mask_url === 'string') {
-        if (!params.mask_url.trim())
-            throw new Error('mask_url must be a nonempty string.');
-        if (!Array.isArray(params.image_urls) || !params.image_urls.length)
-            throw new Error('mask_url requires image_urls; the mask applies to the first reference image.');
+    const media = mediaForIndexEntry(entry);
+    if (!media) {
+        throw new Error(`模型 ${model} 不属于当前多媒体创作工作流。`);
+    }
+    const specResult = await loadModelApiSpec(entry, index.version, { ...opts, online: opts.online ?? false });
+    const { protocol, upstream } = resolveExecutionProtocol(specResult.spec, entry);
+    const docResult = opts.includeDoc ? await loadModelDetailDoc(entry, index.version, opts) : undefined;
+    const parameters = (upstream?.parameters ?? []).map(p => ({
+        ...p,
+        ...(p.name === 'model' ? { default: model } : {}),
+    }));
+    const requiredParams = parameters.filter(p => p.required).map(p => p.name.replace(/^input\./, ''));
+    return {
+        status: 'ok',
+        model,
+        display_name: entry.displayName ?? model,
+        media,
+        protocol,
+        endpoint: `${upstream?.method ?? 'POST'} ${upstream?.path ?? '/v3/task/submit'}`,
+        ...(upstream?.pollPath ? { poll_endpoint: upstream.pollPath } : {}),
+        catalog_source: specResult.source === 'live' ? 'live' : indexSource,
+        catalog_version: index.version,
+        description: entry.description ?? upstream?.summary ?? '',
+        params: parameters,
+        required_params: requiredParams,
+        ...(upstream?.requestBody ? { request_example: upstream.requestBody } : {}),
+        ...(entry.workflow ? { workflow: entry.workflow } : {}),
+        ...(entry.pricingRules ? { pricing_rules: entry.pricingRules } : {}),
+        ...(entry.referencePricing ? { reference_pricing: entry.referencePricing } : {}),
+        ...(entry.pricingNote ? { pricing_note: entry.pricingNote } : {}),
+        ...(entry.detailDoc ? { detail_doc_url: `https://api.aihubmax.com/pricing/${model}` } : {}),
+        ...(docResult?.doc ? { detail_doc: docResult.doc } : {}),
+        note: '参数规格按需从定价元数据加载，不代表当前 Key 已开通对应分组权限；正式提交前请结合 models 与 plan 校验可用性与费用估算。',
+    };
+}
+function checkParamTypes(parameters, params, model) {
+    const byName = new Map();
+    for (const field of parameters) {
+        if (field.name === 'model')
+            continue;
+        const shortName = field.name.replace(/^input\./, '');
+        // Skip nested dotted parameter docs (e.g. input.settings.resolution) at top-level check.
+        if (shortName.includes('.'))
+            continue;
+        byName.set(shortName, field);
+    }
+    for (const [name, field] of byName.entries()) {
+        const value = params[name];
+        if (value === undefined) {
+            if (field.required)
+                throw new Error(`Missing required parameter for ${model}: ${name}`);
+            continue;
+        }
+        if (field.required && (value === null || value === '' || (Array.isArray(value) && value.length === 0))) {
+            throw new Error(`Required parameter is empty for ${model}: ${name}`);
+        }
+        if (value === null && !field.required)
+            continue;
+        if (field.enum && field.enum.length > 0 && !field.enum.includes(value) && !field.enum.includes(String(value))) {
+            throw new Error(`Invalid enum value for ${name} on ${model}; allowed: ${field.enum.join(', ')}.`);
+        }
+        if (field.type === 'string' && typeof value !== 'string')
+            throw new Error(`${name} must be a string.`);
+        if ((field.type === 'array' || field.type === 'string[]') && !Array.isArray(value))
+            throw new Error(`${name} must be an array.`);
+        if (field.type === 'boolean' && typeof value !== 'boolean')
+            throw new Error(`${name} must be a boolean.`);
+        if (field.type === 'integer' && !Number.isInteger(value))
+            throw new Error(`${name} must be an integer.`);
+        if (field.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value)))
+            throw new Error(`${name} must be a finite number.`);
+        if (field.type === 'object' && (typeof value !== 'object' || Array.isArray(value)))
+            throw new Error(`${name} must be an object.`);
+    }
+}
+function validateGptImageV3(model, params) {
+    if (typeof params.prompt !== 'string' || !params.prompt.trim()) {
+        throw new Error(`${model} requires a nonempty prompt.`);
+    }
+    const n = params.n;
+    if (n !== undefined && (!Number.isInteger(n) || Number(n) < 1 || Number(n) > 10)) {
+        throw new Error('n must be an integer between 1 and 10.');
+    }
+    if (params.output_format === 'svg' && n !== undefined && Number(n) !== 1) {
+        throw new Error('SVG output format requires n=1.');
     }
     if (params.background === 'transparent' && params.output_format === 'jpeg') {
         throw new Error('transparent background requires png or webp output_format.');
     }
-}
-function validateSeedance25(model, entry, params) {
-    const allowed = new Set(entry.params);
-    for (const [field, value] of Object.entries(params)) {
-        if (!allowed.has(field))
-            throw new Error(`${field} is not supported by ${model}; use describe for this input mode.`);
-        if (value === null)
-            throw new Error(`${field} cannot be null; omit optional fields to use their defaults.`);
-    }
-    if (typeof params.prompt === 'string' && !params.prompt.trim())
-        throw new Error('prompt must be a nonempty string.');
-    const duration = params.duration ?? 5;
-    if (!Number.isInteger(duration) || Number(duration) < 4 || Number(duration) > 30)
-        throw new Error('duration must be an integer between 4 and 30 seconds.');
-    if (params.resolution === '1080p' && ![5, 10, 30].includes(Number(duration)))
-        throw new Error('Seedance 2.5 at 1080p supports duration 5, 10, or 30 seconds.');
-    if (model === 'seedance-2.5-image-to-video' && typeof params.image_url === 'string' && !params.image_url.trim()) {
-        throw new Error('image_url must be a nonempty starting-frame image URL.');
-    }
-    if (model === 'seedance-2.5-reference-to-video') {
-        let references = 0;
-        for (const [field, maximum] of [['image_urls', 30], ['video_urls', 10], ['audio_urls', 10]]) {
-            const urls = params[field];
-            if (!Array.isArray(urls))
-                continue; // Field types are checked above.
-            if (urls.some(url => typeof url !== 'string' || !url.trim()))
-                throw new Error(`${field} items must be nonempty strings.`);
-            if (urls.length > maximum)
-                throw new Error(`${field} must not exceed ${maximum} items.`);
-            references += urls.length;
+    if (typeof params.mask_url === 'string' && params.mask_url.trim()) {
+        if (!Array.isArray(params.image_urls) || !params.image_urls.length) {
+            throw new Error('mask_url requires nonempty image_urls.');
         }
-        if (!references)
-            throw new Error('reference-to-video requires at least one image_urls, video_urls, or audio_urls item.');
     }
+    if (Array.isArray(params.image_urls) && params.image_urls.length > 16) {
+        throw new Error('image_urls allows at most 16 reference images.');
+    }
+}
+function validateSeedanceV3(model, params) {
+    if (params.image_url !== undefined && params.image_urls !== undefined) {
+        throw new Error('image_url cannot be combined with image_urls.');
+    }
+    if (params.end_image_url !== undefined && !params.image_url) {
+        throw new Error('end_image_url requires image_url.');
+    }
+    if (params.duration !== undefined && params.duration !== -1) {
+        const maxSec = model.startsWith('seedance-2.0') ? 15 : 30;
+        if (!Number.isInteger(params.duration) || Number(params.duration) < 4 || Number(params.duration) > maxSec) {
+            throw new Error(`${model} duration must be an integer between 4 and ${maxSec} seconds (or -1 where supported).`);
+        }
+    }
+    for (const [field, max] of [['image_urls', 30], ['video_urls', 10], ['audio_urls', 10]]) {
+        const arr = params[field];
+        if (Array.isArray(arr) && arr.length > max)
+            throw new Error(`${field} must not exceed ${max} items.`);
+    }
+}
+function validateSync3V3(params) {
+    const allowed = new Set(['video_url', 'audio_url', 'sync_mode']);
+    for (const key of Object.keys(params)) {
+        if (!allowed.has(key))
+            throw new Error(`sync-3 does not support parameter ${key}.`);
+    }
+    if (typeof params.video_url !== 'string' || !params.video_url.trim())
+        throw new Error('sync-3 requires video_url.');
+    if (typeof params.audio_url !== 'string' || !params.audio_url.trim())
+        throw new Error('sync-3 requires audio_url.');
+    if (params.sync_mode !== undefined && !['bounce', 'loop', 'cut_off', 'silence', 'remap'].includes(String(params.sync_mode))) {
+        throw new Error('sync-3 sync_mode must be one of bounce, loop, cut_off, silence, remap.');
+    }
+}
+function validateFabricV3(params) {
+    const allowed = new Set(['image_url', 'audio_url', 'resolution']);
+    for (const key of Object.keys(params)) {
+        if (!allowed.has(key))
+            throw new Error(`fabric-1.0 does not support parameter ${key}.`);
+    }
+    if (typeof params.image_url !== 'string' || !params.image_url.trim())
+        throw new Error('fabric-1.0 requires image_url.');
+    if (typeof params.audio_url !== 'string' || !params.audio_url.trim())
+        throw new Error('fabric-1.0 requires audio_url.');
+    if (params.resolution !== undefined && !['480p', '720p'].includes(String(params.resolution))) {
+        throw new Error('fabric-1.0 resolution must be 480p or 720p.');
+    }
+}
+/** Validate generation parameters dynamically against Route C index + apiSpec and resolve execution protocol. */
+export function validateGenerationSync(media, model, params, index = loadBundledFallbackIndex(), spec) {
+    const migration = retiredOrHiddenModelHint(model, index);
+    if (migration)
+        throw new Error(migration);
+    const entry = findIndexModel(index, model);
+    if (!entry || entry.category === 'chat') {
+        throw new Error(`No supported V3/native schema for model ${model}. Run models and describe.`);
+    }
+    const entryMedia = mediaForIndexEntry(entry);
+    if (!entryMedia)
+        throw new Error(`Model ${model} is not a supported multimedia creation model.`);
+    if (entryMedia !== media)
+        throw new Error(`Model ${model} belongs to ${entryMedia}, not ${media}.`);
+    if ('model' in params && params.model !== model)
+        throw new Error('params.model conflicts with --model. Keep model only in --model.');
+    const resolved = resolveExecutionProtocol(spec, entry);
+    const protocol = resolved.protocol;
+    const endpointPath = resolved.upstream?.path
+        ?? (protocol === 'gemini-native' ? `/v1beta/models/${encodeURIComponent(model)}:generateContent`
+            : protocol === 'openai-image' ? '/v1/images/generations'
+                : '/v3/task/submit');
+    if (isSunoModel(model)) {
+        validateSunoV3(model, params);
+    }
+    else if (ELEVEN_ALL_V3_MODELS.has(model)) {
+        validateElevenLabsV3(model, params);
+    }
+    else if (model.startsWith('gpt-image-2.6-') || model.startsWith('gpt-image-2.5-')) {
+        validateGptImageV3(model, params);
+    }
+    else if (model.startsWith('seedance-')) {
+        validateSeedanceV3(model, params);
+    }
+    else if (model === 'sync-3') {
+        validateSync3V3(params);
+    }
+    else if (model === 'fabric-1.0') {
+        validateFabricV3(params);
+    }
+    if (protocol === 'gemini-native') {
+        if (!Array.isArray(params.contents) || !params.contents.length) {
+            throw new Error(`Gemini native model ${model} requires nonempty contents array.`);
+        }
+    }
+    else if (resolved.upstream?.parameters?.length) {
+        // Only enforce parameter list checks for flat V3 input models where spec parameters are declared.
+        if (!isSunoModel(model) && !ELEVEN_ALL_V3_MODELS.has(model)) {
+            checkParamTypes(resolved.upstream.parameters, params, model);
+        }
+    }
+    return { entry, spec, protocol, endpointPath, media: entryMedia };
+}
+export async function validateGeneration(media, model, params, opts = {}) {
+    const { index } = await loadPricingIndex({ ...opts, online: opts.online ?? false });
+    const entry = findIndexModel(index, model);
+    const spec = entry ? (await loadModelApiSpec(entry, index.version, { ...opts, online: opts.online ?? false })).spec : undefined;
+    return validateGenerationSync(media, model, params, index, spec);
 }

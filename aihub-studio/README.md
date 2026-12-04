@@ -1,3 +1,17 @@
+## AIhub Studio Plugin 8.0.0
+
+全面迁移至 AIhub **V3 统一异步契约**与**路线 C 动态元数据/同口径估价/多步动作链引擎**，正式移除 `aihub-understanding`，新增内置账户管理 Skill **`aihub-setting`（`1.0.0`）** 及与业务创作配置中心分离的**独立账户管理页面（`--page account`）**，并在两页与 CLI 全面接入保存失败三级兜底。
+
+- **不兼容变更与迁移**：
+  - 彻底移除 `/e/v1` 端点及历史 6.x `/e/v1` 任务兼容分支（继续旧 `/e/v1` 或 `understanding` 记录时会给出明确退役提示并指引新建任务，绝不静默重发付费请求）。
+  - 正式移除 `aihub-understanding` Skill、`understand` 命令及 `AIHUB_UNDERSTANDING_MODELS` 配置项（旧 `.env` 中残留的 `AIHUB_UNDERSTANDING_MODELS` 与 `AIHUB_RESULT_CHECK_*` 静默忽略，不报错也不修改原文件）。普通看图与图片问答继续优先使用当前宿主原生视觉能力。
+  - 全面开放 **GPT Image 2.6** 多图/遮罩编辑与 SVG/GIF 输出；视频、音频、音乐统一采用扁平 V3 型号（`seedance-2.5`、`minimax-h3*`、`eleven_v4/text-to-speech`、`eleven_v4/text-to-dialogue`、`scribe_v3/speech-to-text`、`suno/music` 等），传入旧型号时精确提示迁移。
+- **内置 Skill 版本**：Image `5.0.0`、Video `5.0.0`、Audio `8.0.0`、Music `7.0.0`、Setting `1.0.0`（新增）；Understanding 移除。
+- **平台文档转换说明（`doc2x-v3`）**：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://api.aihubmax.com/pricing/doc2x-v3>）；本插件聚焦多媒体创作与账户设置，未内置文档转换 Skill，Word 转 Markdown 请使用本地工具（如 `pandoc`、`markitdown` 等）。
+- **验收状态**：Windows 本地离线全量验证已通过：`npm run build` / `npm run typecheck`、全部 35 个 Node 测试文件（232/232 项分组无争抢复跑 100% 通过，覆盖 V3 协议、路线 C 估价与动作链、`aihub-setting` 全生命周期、长音频分片与回执恢复）、61/61 项 Python UI 测试及 `test_sync_ui.py`、五 Skill `skill-schema`（`standard` + `workspace`）零错误；隔离 `CODEX_HOME` 下 Windows 原生 Codex 0.172.0 已通过 `aihub-studio@aihub-marketplace 8.0.0` 安装、五 Skill 发现（`aihub-understanding` 缺失确认）与离线 `config-check` / `describe` / `plan` / `default-skills` 实测；独立浏览器（`ego-browser`）已验证 `--page configuration` 与 `--page account` 桌面端及 `390×844` 移动端（0 溢出）、PAT/飞书折叠指引、`#account-panel-slot` 及触发失败后的 L1/L2/L3 兜底区。按 2026-12-02 规则不使用 WorkBuddy 测试；**线上实网联调（待 `new-api-plugin` `cookaihq/aihub-studio-v7-prep` 与 `projects_ops` 合并部署后执行）及 macOS 待验**；未调用真实线上付费服务。
+
+以下为历史 7.0.0 的功能与验收记录。
+
 ## AIhub Studio Plugin 7.0.0
 
 移除外部 AI 模型结果内容检查流程（不再默认或自动调用 `gemini-4-hydrogen` 等外部模型复核产物），仅保留纯本地确定性交付校验（`delivery_check`：文件可读性、SHA-256、输出数量、像素尺寸/宽高比、格式、时长、音轨等），零额外模型费用与上传开销。
@@ -238,13 +252,13 @@ Hermes 原生入口注册当前五个 Skill，继续使用共享业务脚本。�
 
 ## 默认使用与提醒
 
-首次在一个会话中调用本 Plugin 的任意 Skill，Agent 会检查自己的全局及当前项目规则是否已包含相应默认路由：生成类任务使用对应 Skill，图片理解优先使用当前 Agent 的原生视觉能力。已有等效规则时不询问；缺少时依次提供“设为默认 (推荐) / 本次跳过 / 不再提醒”，同一会话只提示一次，未答复仍继续当前任务。
+首次在一个会话中调用本 Plugin 的任意 Skill，Agent 会检查自己的全局及当前项目规则是否已包含相应默认路由：图片/视频/音频/音乐创作与 AIhub 账户设置（`aihub-setting`）使用对应 Skill，普通看图、识字、图片问答继续优先使用当前 Agent 的原生视觉能力（`aihub-understanding` 已于 8.0.0 移除）。已有等效规则时不询问；缺少时依次提供“设为默认 (推荐) / 本次跳过 / 不再提醒”，同一会话只提示一次，未答复仍继续当前任务。
 
-选择“设为默认”后，Agent 直接写入当前 Agent 的全局规则，不再二次确认；完成并回读后，展示实际写入的[完整规则](references/default-skills-rule.md)、文件位置和影响范围。图片问答、识字、看图分析和截图查看优先使用当前会话实际可用的原生视觉能力；你明确指定 AIHub，或当前 Agent 确实无法读取图片、缺少所需视觉能力时，才通过 `aihub-understanding` 处理。原生处理不会为此上传图片或发起 AIHub 理解请求；任务复杂或猜测外部模型更好不构成缺少能力的依据。
+选择“设为默认”后，Agent 直接写入当前 Agent 的全局规则，不再二次确认；完成并回读后，展示实际写入的 [完整规则](references/default-skills-rule.md)、文件位置和影响范围。原生看图不会为此上传图片或发起 AIhub 理解请求。若你询问 PDF 或 Word 转 Markdown 能力，规则与 `aihub-setting` 会如实告知平台 `doc2x-v3` 仅支持 PDF 转 Markdown / LaTeX / DOCX（不支持 Word 输入）、本插件未内置文档转换 Skill、Word 转换请用本地工具。
 
-生成类任务、音频／视频／文件理解仍按默认路由使用对应 Skill；网页或演示文稿中的图片生成等适用子任务也遵循此选择。每个子任务分别选择执行通道，只有选定 AIHub 后才要求实际通过其流程执行。AIHub 未安装、不可用、失败或能力不适用时，Agent 说明原因；需要其他通道时沿用你对本任务的明确选择或授权，其他不受影响的子任务继续执行。普通对话、代码、搜索、图表和通用 Office 创作不强行转交，辅助文件处理与按 Skill 流程进行的 Agent 结果检查仍可使用适用工具。相同规则文件被多个 Agent 共用时会在选择前说明；写入成功与新会话实际加载会分别报告。
+生成类任务及 AIhub 账户管理按默认路由使用对应 Skill；网页或演示文稿中的图片生成等适用子任务也遵循此选择。每个子任务分别选择执行通道，只有选定 AIhub 后才要求实际通过其流程执行。AIhub 未安装、不可用、失败或能力不适用时，Agent 说明原因；需要其他通道时沿用你对本任务的明确选择或授权，其他不受影响的子任务继续执行。普通对话、代码、搜索、图表和通用 Office 创作不强行转交，辅助文件处理与宿主本地查看成品仍可使用适用工具。相同规则文件被多个 Agent 共用时会在选择前说明；写入成功与新会话实际加载会分别报告。
 
-已有旧版默认规则时，Agent 会说明它已覆盖的范围及图片理解路由的差异；更新 Plugin 不会自动修改个人规则。你可以说“把已有的 AIhub 默认规则升级为图片理解优先使用 Agent 原生能力”；Agent 会更新原规则或其引用的场景文件、核对读取入口并消除相反旧条款，完成后展示内容和差异。
+已有旧版默认规则（例如仍含已移除的 `aihub-understanding`）时，Agent 会自动识别差异并说明；更新 Plugin 不会自动修改个人规则。你可以说“把已有的 AIhub 默认规则升级到 8.0.0 新版（移除 understanding，加入 aihub-setting）”；Agent 会更新原规则或其引用的场景文件、核对读取入口并消除旧条款，完成后展示内容和差异。
 
 “不再提醒”只记录提醒选择，不设置默认，也不删除已有规则。你可以说：
 
@@ -260,15 +274,15 @@ Hermes 原生入口注册当前五个 Skill，继续使用共享业务脚本。�
 
 | 你要完成的事 | 对应 Skill | 可以得到的结果 |
 | --- | --- | --- |
-| 按描述画图，或参考已有图片进行编辑 | `aihub-image` | 图片文件 |
-| 按文字、首帧图片或参考素材生成视频；用音频驱动人像或同步视频唇形 | `aihub-video` | 视频文件 |
-| 把文字读成语音、生成多音色对话、把录音转成文字 | `aihub-audio` | 语音文件，或转写文本及服务返回的时间戳等信息 |
-| 按描述生成音乐 | `aihub-music` | 音乐文件 |
-| 明确要求 AIHub 分析图片，或 Agent 缺少所需视觉能力；理解音频、视频或文件内容 | `aihub-understanding` | 文字回答及文本文件 |
+| 按描述画图、多图/遮罩编辑（GPT Image 2.6/2.5、Gemini、Kling 4.0、Midjourney 动作链）与 SVG/GIF 输出 | `aihub-image` | 图片文件（含安全 SVG 校验）与可延续实体记录 |
+| 按文字、首帧图或参考素材生成视频（Seedance 2.5/-c/-f、MiniMax H3 7 型号、MAGI-2、Midjourney Video）、唇形同步（Sync 3）与数字人（Fabric 1.0） | `aihub-video` | 视频文件及按秒/按次同口径估算对比 |
+| 语音合成、多音色对话、音效、人声分离、变声、配音、音色库/音色设计与大录音分片转写（ElevenLabs 11 个 V3 模型 + Paraformer V2） | `aihub-audio` | 音频文件、转写全文与时间戳或新创建音色 `voice_id` |
+| 音乐创作与全套后期制作（Suno 34 个 V3 动作链、ElevenLabs Music、Lyria） | `aihub-music` | 音乐、分轨、MIDI、歌词或 MV 产物 |
+| 管理 AIhub 账户访问令牌与 API Key（个人/团队/Agent 创建、找回保存、修改/迁移退役分组、停用、删除）及主账号余额飞书提醒 | `aihub-setting` | 脱敏操作回执、私有权限 Key 文件或飞书余额通知 |
 
-目前不提供图片增强、材质贴图、人物档案创建、视频高清放大、插帧、Sora 角色创建、仅凭文字生成数字人、字幕制作或纯文本聊天入口。视频的严格首尾帧控制、保留原片的编辑与续写、精确动作控制和转场尚未验证，不能保证达到这些效果。
+目前插件未内置文档转换 Skill；AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://api.aihubmax.com/pricing/doc2x-v3>），Word 转 Markdown 请使用本地工具。普通看图和图片问答优先直接使用当前 Agent 的原生视觉能力。
 
-你可以本次指定模型，也可以为每个 Skill 配置按顺序尝试的模型。没有模型配置时，静态文生图使用 GPT Image 2.6，编辑使用 2.5；常规任务选 Flare，明确细节优先且速度次要时选 Sunburst。视频按文字、明确首帧、参考素材选择对应的 Seedance 2.5 型号；人像与音频驱动使用 Fabric 1.0，视频唇形同步使用 Sync 3；素材理解使用 Gemini 4 Hydrogen，并按本次生效 Key 的清单核对对应媒体能力。语音和旁白默认 Eleven Speech，对话默认 Eleven Dialogue；音乐三个场景均默认 Suno。候选必须符合输入和输出要求，切换规则见下文。Flare 与 Sunburst 的速度和细节差异尚无严格对照实测，不能保证固定提升。
+你可以本次指定模型，也可以为四个创作 Skill 配置按顺序尝试的模型。没有模型配置时，路线 C 动态引擎结合实时价格、当前 Key 可见分组与能力自动选型：图片默认 GPT Image 2.6（速度优先 Flare、细节优先 Sunburst，均支持文生图与参考图/遮罩编辑及 SVG/GIF）；视频默认扁平 V3 `seedance-2.5`（自动对比 `-c` 按次拐点价，原生过脸用 `-f`），唇形同步默认 `sync-3`，人像数字人默认 `fabric-1.0`；音频 TTS 默认 `eleven_v4/text-to-speech`、对话默认 `eleven_v4/text-to-dialogue`、大录音转写默认 `paraformer-v2`；音乐默认 `suno/music`（`mv: "chirp-v6"`）。候选必须符合输入和输出要求，估价仅供参考、最终以服务端账单为准（任务失败全额退还）。
 
 可以把这些话复制给 Agent：
 
@@ -370,11 +384,22 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 共享 `.env`、`.env.local` 及 `<skill-name>/.env.local`、`<skill-name>/.env` 可保留相对位置；旧根 `.env.<skill-name>` 须单独确认新的 Skill 子目录目标及覆盖关系，不扫描备份文件，也不把各 Skill 的不同配置任选一份合并到共享文件。Windows 原生与 WSL 仍分别使用各自用户目录，不跨环境复制。安装、配置迁移和真实业务验证分别报告，旧目录在迁移确认前保持原状。
 
-## 完成首次配置
+## 完成首次配置（业务配置页 & 独立账户管理页）
 
-业务缺少 API Key 时，Agent 会打开本 Plugin 自带的配置中心；已有配置可以直接使用。你也可以说：
+AIhub Studio 8.0.0 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
 
-> 打开 AIhub Studio 的配置页面。我会在网页填写 API Key，保存后请检查本机配置，再继续原任务。
+- **业务创作配置中心（`--page configuration`）**：配置 `AIHUB_API_KEY`、四类模型优先级列表、切换策略与音色库；
+- **独立账户管理页面（`--page account`）**：专供 `aihub-setting` 配置最小权限访问令牌 `AIHUB_ACCESS_TOKEN`（PAT）与可选飞书余额提醒 `AIHUB_FEISHU_WEBHOOK_URL`（页面内含最小权限勾选指引与飞书机器人获取指引，并预留后续 API Key 用量扩展位）。
+
+业务缺少 API Key 时，Agent 会打开业务配置中心；需要创建/管理 API Key 或配置飞书余额提醒时，Agent 会打开独立账户管理页面。你也可以直接复制下面任意一句话给 Agent：
+
+> 打开 AIhub Studio 的业务配置页面。我会在网页填写 API Key，保存后请检查本机配置，再继续原任务。
+
+> 用 aihub-setting 打开 AIhub 独立账户管理页面。我会在网页填写最小权限访问令牌（PAT）和飞书余额提醒 Webhook，保存后请检查本机配置。
+
+> 如果页面点击保存失败，请帮我用记事本打开目标配置文件，或直接告诉我精确的文件路径和填写格式。
+
+两页均内置 **保存失败三级兜底**：若网页保存受沙箱、权限或连接阻断，页面失败状态栏会立即提供 **L1「复制配置行」** 与 **L2「用记事本打开配置文件」** 按钮，同时展示 **L3 完整绝对路径与填写样例**；你在记事本粘贴保存后回到对话发送「已手动保存配置，请检查」，Agent 即用原加载器回读验证。详细流程见 [配置与双页面说明](references/credential-setup.md) 与 [账户与 API Key 手册](references/account-and-keys.md)。
 
 页面先展示当前生效配置及逐项来源。展开项目／全局与文件只查看，不改变输入或草稿位置；普通修改沿用各项原位置。点击“使用已有内容”或“保存并使用”才明确切换，预览需要清理的高层同项，其他设置保留。不同内容必须明确选择，再次编辑会使旧决定失效。Key 标题旁有 [AIhub 控制台](https://api.aihubmax.com/console) 获取链接，也可联系团队负责人分配。模型顺序和提醒偏好可在同页调整，服务地址无需展示或填写。
 
@@ -416,7 +441,7 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 修复按每个字段的实际来源确定原文件；来源为进程环境变量时，在原注入位置修复，页面只读展示其状态。
 
-下面以图片 Skill `aihub-image` 为例，越靠前越优先。视频、音频、音乐和素材理解分别将全局 Skill 子目录名和普通 Skill 回退目录名中的 `aihub-image` 换成 `aihub-video`、`aihub-audio`、`aihub-music`、`aihub-understanding`；Plugin 目录始终叫 `aihub-studio`。
+下面以图片 Skill `aihub-image` 为例，越靠前越优先。视频、音频、音乐和账户设置分别将全局 Skill 子目录名和普通 Skill 回退目录名中的 `aihub-image` 换成 `aihub-video`、`aihub-audio`、`aihub-music`、`aihub-setting`；Plugin 目录始终叫 `aihub-studio`。
 
 | 顺序 | 位置 | 作用 |
 | --- | --- | --- |
@@ -477,8 +502,8 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 | 视频与数字人 | `AIHUB_VIDEO_MODELS` |
 | 音频与语音 | `AIHUB_AUDIO_MODELS` |
 | 音乐 | `AIHUB_MUSIC_MODELS` |
-| 素材理解 | `AIHUB_UNDERSTANDING_MODELS` |
-| 文档转换 | `AIHUB_DOCUMENT_MODELS` |
+
+旧 `.env` 文件中残留的 `AIHUB_UNDERSTANDING_MODELS`、`AIHUB_DOCUMENT_MODELS` 与 `AIHUB_RESULT_CHECK_*` 会被自动忽略，不会报错也不会改写原文件。
 
 列表使用逗号分隔的精确型号，按顺序尝试；高优先级文件中的列表整体替换后面的列表。未配置时只选一个内置型号，不自动添加备用。本次对话明确指定型号时只用该型号，不再 fallback。
 
@@ -501,7 +526,7 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 
 任务完成并下载文件后，程序会自动执行纯本地确定性校验（`delivery_check`）：核对文件可读性、字节大小、SHA-256、输出数量、明确像素尺寸或短边分辨率、宽高比、图片格式、音视频时长及音轨存在性。
 
-这一步完全在本地完成，不上传成品、不调用外部模型、不产生额外额度消耗，也不生成 `review.json`。若程序测出硬性输出条件不符，仍会交付已下载文件并说明具体差异，由你决定是否调整或重做，不会自动重新生成。需要核对画面、配音或内容细节时，可直接打开成品查看，或按需让当前 Agent 使用宿主能力 / `aihub-understanding` 单独检查。
+这一步完全在本地完成，不上传成品、不调用外部模型、不产生额外额度消耗，也不生成 `review.json`。若程序测出硬性输出条件不符，仍会交付已下载文件并说明具体差异，由你决定是否调整或重做，不会自动重新生成。需要核对画面、配音或内容细节时，可直接打开成品查看，或让当前 Agent 使用宿主原生视觉能力查看图片。
 
 7.0.0 起移除 `AIHUB_RESULT_CHECK_ENABLED`、`AIHUB_RESULT_CHECK_PROVIDER`、`AIHUB_RESULT_CHECK_MODELS` 配置项与 `review` / `review-submit` / `review-recover` 命令。旧配置文件中的残留行会被忽略，不会导致配置加载失败。
 
@@ -554,12 +579,13 @@ Markdown 详情现在显示标题、强调、列表、表格和文档同目录�
 
 | 对 Agent 说什么 | 预期结果 |
 | --- | --- |
-| 用 aihub-image 编辑我提供的 product.png，把背景改成浅灰色，尽量保留产品外观；细节优先，不赶时间。 | 编辑后的图片；精确像素尺寸和遮罩外逐像素不变尚未验证 |
-| 用 aihub-video 把我提供的 landscape.png 作为首帧，生成 5 秒、720p 的视频，让镜头缓慢向前移动。 | 视频文件及实际检查说明；Seedance 2.5 的真实生成效果尚未完成验证 |
+| 用 aihub-image 编辑我提供的 product.png，把背景改成浅灰色，尽量保留产品外观；细节优先，不赶时间。 | 使用 GPT Image 2.6 Sunburst（或配置的编辑模型）生成编辑图及本地校验结果 |
+| 用 aihub-video 把我提供的 landscape.png 作为首帧，生成 5 秒、720p 的视频，让镜头缓慢向前移动。 | 视频文件、按秒 vs `-c` 按次估算对比与本地校验结果 |
 | 用 aihub-audio 把“欢迎收听今天的节目”读成中文语音，使用我已保存的默认音色，保存音频并告诉我文件位置。 | 语音文件和文件检查结果 |
 | 用 aihub-audio 把我提供的 interview.mp3 转成文字，保留服务返回的时间戳，并给我结果文件。 | 转写文字和保存结构化结果的 JSON 文件；是否含时间戳以服务返回内容为准 |
-| 用 aihub-music 生成一段轻快的钢琴背景音乐，使用纯音乐场景，保存到当前项目并给我音频链接。 | 音乐文件；可播放性检查与实际试听结果分别说明 |
-| 用 aihub-understanding 描述我提供的 photo.jpg 中有哪些物体及其位置，并把回答保存为文本文件。 | 文字回答和文本文件路径 |
+| 用 aihub-music 生成一段轻快的钢琴背景音乐，使用纯音乐场景，保存到当前项目并给我音频链接。 | 音乐文件（`suno/music`）及后续可延续的实体记录 |
+| 用 aihub-setting 帮我创建一把个人自用 AIhub API Key（默认 Auto 低价优先、开启跨组重试），先给我预览确认，确认后写入我的全局配置。 | 经两段确认后创建并写入 `~/.config/aihub-studio/.env`，全程不输出明文 Key |
+| 用 aihub-setting 帮我检查主账号余额，低于 10 美元时通过我配置的飞书机器人 Webhook 发提醒；顺便告诉我怎么配置定时自动检查。 | 输出实时余额、按阈值推送脱敏飞书提醒，并附 Webhook 获取与定时任务指引 |
 
 ## 任务中断和结果保存
 

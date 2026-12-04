@@ -1,3 +1,21 @@
+## 8.0.0 — 2026-12-04
+
+- **破坏性变更（彻底移除 `/e/v1` 与 `aihub-understanding`）**：
+  - 删除 `skills/aihub-understanding/`、`understand` 命令、`--media understanding` 及 `AIHUB_UNDERSTANDING_MODELS` 配置项（用户旧 `.env` 中残留的 `AIHUB_UNDERSTANDING_MODELS` 与 `AIHUB_RESULT_CHECK_*` 静默忽略，不报错也不修改原文件）；普通看图与图片问答继续优先使用当前宿主原生视觉能力。
+  - 彻底移除所有 `/e/v1` 路径、旧三分离视频 ID（`seedance-2.5-text-to-video` 等）、旧 ElevenLabs/Suno `/e/v1` ID 与历史 `/e/v1` 任务兼容分支；对旧版 `/e/v1` 或 `understanding` 记录执行 `continue`/`resume`/`task` 时给出明确的退役提示，绝不静默重发付费请求。
+- **V3 统一协议与四类标准协议底座**：
+  - 驱动 `v3-async-task`（`POST /v3/task/submit`、`GET /v3/task/{id}`、`POST /v3/task/fetch` 1–50 条批量刷新、submit 同步 `SUCCESS` 立即落盘、`error.hint` 结构化参数降级建议、有状态实体 ID `ep_`/`ol_` 前缀无损透传）、`v3-sync-multipart`（`aihub-file-upload`）、`gemini-native`（严格过滤 `part.thought === true` 思考文本与思考图）与 `openai-image`。
+  - ElevenLabs 预置音色库切换至 V3 免费同步分页模型 `elevenlabs/public-voices`（`limit=500`）并保留原子缓存替换；Paraformer 大录音转写改用 V3 批量 `fetch` 并延续 6.5/6.6 FLAC 分片与 `upload-recover` 回执恢复。
+- **路线 C 动态元数据、同口径估价与多步动作链**：
+  - 运行时融合 `GET /pricing/data/index.json`（15 分钟 ETag 本地磁盘缓存 + 按需懒加载 `data/models/*.json` & `data/docs/*.md` + 随包精简兜底 `catalog/fallback-index.json`，取代 622 KB 静态 `catalog.zh.json`）、`GET /api/pricing` 与 `GET /v1/models` 三源交集过滤与缺失分组诊断。
+  - 新增全 7 种 `pricingRules` 同口径估价（含 Seedance `_ref_video` 切档 vs MiniMax H3 `output_plus_reference_video` 累加参考视频秒数、按秒 vs `-c` 按次拐点比较、`max_mode` 2 倍倍率、`Auto` 最低优惠组/标准组区间）与 5 大模型族 `workflow` 多步动作链衔接（`from_record`、`entity_index`、多实体消歧）。
+  - 全面开放 GPT Image 2.6 多图/遮罩编辑与 SVG/GIF 输出及本地安全 SVG 校验；覆盖 Seedance 2.5/2.0、MiniMax H3 全 7 型号、MAGI-2、Midjourney 15 动作、Kling 4.0 4 型号、ElevenLabs 11 个 V3 模型（含 `voice-design` → `voice-create`、音效、人声分离、变声、配音、Scribe V3）与 Suno 全套 34 个 V3 动作链。
+- **新增内置 Skill `aihub-setting`（`1.0.0`）与独立账户管理 UI（`--page account`）**：
+  - 新增 `AIHUB_ACCESS_TOKEN` 与 `AIHUB_FEISHU_WEBHOOK_URL`（共享 `~/.config/aihub-studio/.env` 且按端点与 `AIHUB_API_KEY` 严格隔离）；支持 `key-list` / `key-inspect`（高亮即将退役分组 `default`/`Official`/`Enterprise` 迁移建议）、`key-create`（个人/团队 AIhub/团队 Agent/自定义/批量 + 原样保留用户指定名称 + 双额度说明 + 受限权限本地交付文件）、`key-reveal`（下载目录路径确认门后私有写盘）、`key-update` / `key-status` / `key-delete`（全写操作 SHA-256 两段确认门）、`balance-check`（主账号余额检查与飞书 Webhook 接入及定时提醒引导）及 `doc2x-v3` 仅支持 PDF 的准确解答。
+  - 新增与业务配置页（`--page configuration`）运行时隔离的独立账户管理页（`--page account`），预留后续 API Key 用量扩展容器位；两页与 CLI `config-open-editor` 统一配备「L1 页内复制配置行 → L2 系统记事本打开（`POST /api/open-editor` 白名单校验）→ L3 精确路径与模板」三级保存兜底。
+- **内置 Skill 版本**：Image `5.0.0`、Video `5.0.0`、Audio `8.0.0`、Music `7.0.0`、Setting `1.0.0`（新增）；Understanding 移除。
+- **验收状态**：Windows 本地离线全量验证已通过：`npm run build` / `npm run typecheck`、全部 35 个 Node 测试文件（232/232 项分组复跑 100% 通过）、61/61 项 Python UI 测试及 `test_sync_ui.py`、五 Skill `skill-schema`（`standard` + `workspace`）零错误；隔离 `CODEX_HOME` 下 Windows 原生 Codex 0.172.0 已通过 `aihub-studio@aihub-marketplace 8.0.0` 安装、五 Skill 发现（确认无 `aihub-understanding`）与离线 `config-check` / `describe` / `plan` / `default-skills` 实测；独立浏览器（`ego-browser`）已验证 `--page configuration` 与 `--page account` 桌面端及 `390×844` 移动端（0 横向溢出）、PAT/飞书折叠指引、`#account-panel-slot` 及 L1/L2/L3 兜底区。按 2026-12-02 规则不使用 WorkBuddy 测试；**线上联调（待 `new-api-plugin` 与 `projects_ops` 合并部署后补测）与 macOS 待验**，未调用真实付费服务。
+
 ## 7.0.0 — 2026-12-03
 
 - **破坏性变更**：移除外部 AI 结果内容检查模块（不再自动或默认调用 `gemini-4-hydrogen` 等外部模型复核产物），删除 `review`、`review-submit`、`review-recover` 命令及 `src/review.ts`、`src/reviewRecovery.ts`、`src/documentText.ts`、`references/result-checks.md`。

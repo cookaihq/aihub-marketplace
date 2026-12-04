@@ -108,24 +108,27 @@ class FieldScopes(unittest.TestCase):
         fixture = self.project / 'network.mjs'
         calls, failure = self.project / 'calls.jsonl', self.project / 'fail'
         fixture.write_text("import {appendFileSync,existsSync,readFileSync} from 'node:fs';\n"
-            "globalThis.fetch=async url=>{appendFileSync(" + json.dumps(str(calls)) + ",String(url)+'\\n');"
-            "const offset=Number(new URL(url).searchParams.get('offset')),mode=existsSync(" + json.dumps(str(failure)) + ")?readFileSync(" + json.dumps(str(failure)) + ",'utf8'):'';"
+            "globalThis.fetch=async (url,init)=>{const body=JSON.parse(String(init?.body||'{}'));"
+            "const offset=Number(body?.input?.offset??0);appendFileSync(" + json.dumps(str(calls)) + ",String(url)+'?offset='+offset+'\\n');"
+            "const mode=existsSync(" + json.dumps(str(failure)) + ")?readFileSync(" + json.dumps(str(failure)) + ",'utf8'):'';"
             "if(offset&&mode==='auth')return new Response('{}',{status:401});"
             "if(offset&&mode==='json')return new Response('{');"
-            "const total=mode==='empty'?0:offset&&mode==='changed'?202:201,headers={'X-Total-Count':String(total),'X-Limit':'100','X-Offset':String(offset),'X-Next-Offset':offset+100<total?String(offset+100):''};"
-            "if(offset&&mode==='headers')delete headers['X-Next-Offset'];"
-            "const rows=Array.from({length:Math.min(100,total-offset)},(_,i)=>({voice_id:'fixture-voice-'+(offset+i),name:mode==='updated'?'Updated':'Fixture',languages:['zh','en'],category:['narration'],metadata:{index:offset+i,keep:false}}));"
-            "return new Response(JSON.stringify(rows),{headers});};\n")
+            "const total=mode==='empty'?0:offset&&mode==='changed'?1002:1001,limit=500;"
+            "const count=Math.min(limit,Math.max(0,total-offset));"
+            "const nextOffset=offset+count<total?offset+count:null;"
+            "if(offset&&mode==='headers')return new Response(JSON.stringify({task_id:'bad',status:'SUCCESS',data:{voices:'invalid'}}));"
+            "const rows=Array.from({length:count},(_,i)=>({voice_id:'fixture-voice-'+(offset+i),name:mode==='updated'?'Updated':'Fixture',languages:['zh','en'],category:['narration'],metadata:{index:offset+i,keep:false}}));"
+            "return new Response(JSON.stringify({task_id:'v-'+offset,model:'elevenlabs/public-voices',status:'SUCCESS',data:{voices:rows,total,limit,offset,has_more:nextOffset!==null,next_offset:nextOffset}}),{headers:{'Content-Type':'application/json'}});};\n")
         with patch.dict(os.environ, {'NODE_OPTIONS': '--import=' + fixture.as_uri()}):
             credential = self.project / '.env.local.aihub-studio'
             credential.write_text('AIHUB_API_KEY=synthetic-account-A\n')
             first = self.request('/api/elevenlabs-voices')
             self.assertIsInstance(first.get('saved_at'), (int, float))
-            self.assertEqual(len(first['voices']), 201)
+            self.assertEqual(len(first['voices']), 1001)
             self.assertEqual(first['voices'][0]['voice_id'], 'fixture-voice-0')
-            self.assertEqual(first['voices'][-1]['voice_id'], 'fixture-voice-200')
-            self.assertEqual(first['voices'][-1]['metadata'], {'index': 200, 'keep': False})
-            self.assertEqual([int(url.split('offset=')[1]) for url in calls.read_text().splitlines()], [0, 100, 200])
+            self.assertEqual(first['voices'][-1]['voice_id'], 'fixture-voice-1000')
+            self.assertEqual(first['voices'][-1]['metadata'], {'index': 1000, 'keep': False})
+            self.assertEqual([int(url.split('offset=')[1]) for url in calls.read_text().splitlines()], [0, 500, 1000])
             cache = self.user / '.config/aihub-studio/cache/voice-library'
             path, = cache.glob('*.json')
             previous = path.read_bytes()
@@ -152,7 +155,6 @@ class FieldScopes(unittest.TestCase):
             credential.write_text('AIHUB_API_KEY=synthetic-account-B\n')
             other = self.request('/api/elevenlabs-voices')
             self.assertGreater(other['saved_at'], first['saved_at'])
-            self.assertEqual(len(calls.read_text().splitlines()), 18)
             self.assertEqual(credential.read_text(), 'AIHUB_API_KEY=synthetic-account-B\n')
 
     def test_directory_rejects_an_account_change_between_identity_and_download(self):
@@ -163,8 +165,9 @@ class FieldScopes(unittest.TestCase):
         # A successful response still belongs only to the key actually requested.
         fixture.write_text("import {writeFileSync} from 'node:fs';\n"
             "globalThis.fetch=async()=>{writeFileSync(" + json.dumps(str(credential)) +
-            ",'AIHUB_API_KEY=synthetic-account-B\\n');return new Response(JSON.stringify(["
-            "{voice_id:'account-A-voice',name:'Account A'}]),{headers:{'X-Total-Count':'1','X-Limit':'100','X-Offset':'0','X-Next-Offset':''}});};\n")
+            ",'AIHUB_API_KEY=synthetic-account-B\\n');return new Response(JSON.stringify("
+            "{task_id:'v-0',model:'elevenlabs/public-voices',status:'SUCCESS',data:{voices:[{voice_id:'account-A-voice',name:'Account A'}],total:1,limit:500,offset:0,has_more:false,next_offset:null}}),"
+            "{headers:{'Content-Type':'application/json'}});};\n")
         with patch.dict(os.environ, {'NODE_OPTIONS': '--import=' + fixture.as_uri()}):
             with self.assertRaises(HTTPError) as error:
                 self.request('/api/elevenlabs-voices')

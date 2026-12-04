@@ -8,12 +8,14 @@ library = import_module(__package__ + '.skills.aihub-audio.models.minimax-speech
 eleven_library = import_module(__package__ + '.skills.aihub-audio.models.elevenlabs.library')
 
 
-def assets(extension):
-    names = ['form.css', 'skills/aihub-audio/voice-library.css'] if extension == 'css' else ['skills/aihub-audio/voice-library.js']
-    if extension == 'js':
-        names.extend([SPEECH + 'voice-library.js', SPEECH + 'integration.js', ELEVEN + 'voice-library.js', ELEVEN + 'integration.js'])
+def assets(extension, ui_mode='configuration'):
+    if ui_mode == 'account':
+        names = ['form.css'] if extension == 'css' else ['account.js']
+    elif extension == 'css':
+        names = ['form.css', 'skills/aihub-audio/voice-library.css', ELEVEN + 'voice-library.css']
     else:
-        names.append(ELEVEN + 'voice-library.css')
+        names = ['skills/aihub-audio/voice-library.js', SPEECH + 'voice-library.js', SPEECH + 'integration.js',
+                 ELEVEN + 'voice-library.js', ELEVEN + 'integration.js']
     content = '\n'.join((ROOT / name).read_text(encoding='utf-8') for name in names)
     if extension == 'js':
         # The pinned app bootstraps with top-level await before these business

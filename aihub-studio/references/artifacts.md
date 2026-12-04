@@ -27,7 +27,7 @@
 Windows 使用随包 `scripts/aihub.ps1`；其他环境使用同参数的 `node scripts/aihub.mjs`：
 
 ```powershell
-& "<Plugin实体>/scripts/aihub.ps1" artifact-register --skill aihub-understanding --record "<原run.json或task.json>" --files-file "<成果路径数组.json>" --delivery completed --reason "分析报告及数据已保存并检查" --context-file "<执行上下文.json>"
+& "<Plugin实体>/scripts/aihub.ps1" artifact-register --skill aihub-image --record "<原run.json或task.json>" --files-file "<成果路径数组.json>" --delivery completed --reason "成品与摘要报告已保存并检查" --context-file "<执行上下文.json>"
 ```
 
 登记不需要 Key、不联网，重复登记同一路径保持同一成果身份。`--delivery` 可为 `completed`、`partial`、`failed`，同时说明完成或停止原因；只有文件登记时可省略交付参数。程序已报告完整交付时不必再制造一份完成凭据。原业务状态、内容检查和文件是否仍可用是不同信息。

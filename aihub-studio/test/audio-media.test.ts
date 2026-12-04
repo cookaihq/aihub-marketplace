@@ -74,7 +74,7 @@ test('falls back to WAV for channel counts FLAC cannot encode, preserving rate a
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('whole-file eligibility uses actual model, format, duration and upload channel independently', () => {
+test('whole-file eligibility uses actual model, format, duration and upload channel independently', async () => {
   const info = { path: '/recording.wav', bytes: 55*1024**2, duration: 600, sample_rate: 16000, channels: 1, format: 'wav', sha256: 'fixture' };
   const standard = audioContract('paraformer-v2');
   assert.equal(canSendWhole({ ...info, bytes: 50*1024**2 }, standard, false), true);
@@ -83,9 +83,9 @@ test('whole-file eligibility uses actual model, format, duration and upload chan
   assert.equal(canSendWhole({ ...info, duration: 43201 }, standard, true), false);
   assert.equal(canSendWhole({ ...info, format: 'aiff' }, standard, true), false);
   assert.equal(canSendWhole({ ...info, bytes: 10000 }, audioContract('paraformer-8k-v2'), false), false);
-  assert.throws(() => audioContract('scribe-v2'), /No verified/);
+  assert.throws(() => audioContract('scribe_v3/speech-to-text'), /No verified/);
   const cfg = { skill: 'aihub-audio', apiKey: 'fixture', baseUrl: 'https://fixture.invalid', sources: { AIHUB_API_KEY: 'fixture' }, modelSelection: { policy: 'auto' as const, models: ['paraformer-v2','paraformer-8k-v2'], sources: {} } };
-  const plan = selectionPlan(cfg, { operation: 'audio-transcribe', original_request: 'Transcribe in English', inputs: { audios: ['voice.wav'] }, requirements: { language_hints: ['en'] } });
+  const plan = await selectionPlan(cfg, { operation: 'audio-transcribe', original_request: 'Transcribe in English', inputs: { audios: ['voice.wav'] }, requirements: { language_hints: ['en'] } });
   assert.equal(plan.candidates[0]!.rejection, undefined); assert.match(plan.candidates[1]!.rejection!, /language_hints/);
 });
 

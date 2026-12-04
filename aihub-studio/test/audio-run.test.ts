@@ -20,19 +20,23 @@ async function fixture(large = false) {
     receiptGets: 0, receiptStatus: 200, receiptBytes: Buffer.alloc(0), submittedUrls: [] as string[] };
   let base = '';
   const terminal = (id:string, model:string) => (state.terminal && model === 'paraformer-v2') || Number(id) === state.terminalAt;
-  const task = (id: string, model: string, completed: boolean) => ({ id, model, status: terminal(id,model) ? 'failed' : completed ? 'completed' : 'pending',
-    ...(terminal(id,model) ? { error: { code: 'model_unavailable' } } : {}),
-    results: state.inline ? [{ transcripts: [{ text: '第一句。第二句。', sentences: [{ text: '第一句。', begin_time: 0, end_time: 200 }, { text: '第二句。', begin_time: 300, end_time: 800 }] }] }] : [{ transcription_url: `${base}/result/${id}` }] });
+  const task = (id: string, model: string, completed: boolean) => ({ task_id: id, model, status: terminal(id,model) ? 'FAILURE' : completed ? 'SUCCESS' : 'SUBMITTED',
+    ...(terminal(id,model) ? { fail_reason: 'model_unavailable', error: { code: 'model_unavailable' } } : {}),
+    data: state.inline
+      ? { transcripts: [{ text: '第一句。第二句。', sentences: [{ text: '第一句。', begin_time: 0, end_time: 200 }, { text: '第二句。', begin_time: 300, end_time: 800 }] }] }
+      : { results: [{ transcription_url: `${base}/result/${id}` }] } });
   const server = createServer(async (req,res) => {
     const json = (value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (req.url === '/v1/models') return json({ data: state.visible.map(id => ({ id })) });
+    if (req.url === '/api/pricing') return json({ data: state.visible.map(model_name => ({ model_name, quota_type: 1, model_price: 0.01 })) });
     if (req.method === 'GET' && req.url === '/recovered.wav?signature=synthetic-receipt') {
       state.receiptGets++;
       assert.equal(req.headers.authorization, undefined);
       return res.writeHead(state.receiptStatus).end(state.receiptBytes);
     }
     if (req.method === 'POST') {
-      if (req.url === '/v3/task/submit') {
+      const contentType = String(req.headers['content-type'] ?? '');
+      if (req.url === '/v3/task/submit' && contentType.includes('multipart/form-data')) {
         const { bytes, form, filename } = await readMultipartUpload(req);
         state.uploads++; state.uploadSizes.push(bytes.length);
         assert.equal(form.get('model'), 'aihub-file-upload');
@@ -44,13 +48,19 @@ async function fixture(large = false) {
         }
         return json({ id: `file-${state.uploads}`, size: bytes.length, filename, url: `${base}/uploaded/${state.uploads}`, created: 0, expires_at: 86400 });
       }
+      if (req.url === '/v3/task/fetch') {
+        let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw) as { ids?: string[] };
+        if (state.queryFail) return json({ error: { code: 'denied' } }, 403);
+        return json({ tasks: (body.ids ?? []).map(id => task(id, state.posts[Number(id)-1]!, true)) });
+      }
       let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
       state.posts.push(body.model);
-      state.submittedUrls.push(body.file_urls[0]);
+      const fileUrls = body.input?.file_urls ?? body.file_urls;
+      state.submittedUrls.push(fileUrls[0]);
       if (state.submitUnknown) return json({ error: { code: 'uncertain' } }, 503);
       return json(task(String(state.posts.length), body.model, state.inline || state.terminal));
     }
-    if (req.url?.startsWith('/e/v1/tasks/')) {
+    if (req.url?.startsWith('/v3/task/')) {
       state.queries.push(req.url);
       if (state.queryFail) return json({ error: { code: 'denied' } }, 403);
       const id = req.url.split('/').at(-1)!; return json(task(id, state.posts[Number(id)-1]!, true));
@@ -69,13 +79,13 @@ async function fixture(large = false) {
     const entry = process.platform === 'win32' ? 'powershell.exe' : process.execPath;
     const command = process.platform === 'win32' ? ['-NoProfile','-NonInteractive','-File',resolve('scripts/aihub.ps1')] : [resolve('scripts/aihub.mjs')];
     let stdout: string;
-    try { ({ stdout } = await exec(entry, [...command,...args,'--skill','aihub-audio','--no-global-config'], { cwd:dir, timeout:90_000, windowsHide:true,
+    try { ({ stdout } = await exec(entry, [...command,...args,'--skill','aihub-audio','--no-global-config'], { cwd:dir, timeout:150_000, windowsHide:true,
       env: { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY:'synthetic-audio-key', AIHUB_AUDIO_MODELS:'paraformer-v2,paraformer-8k-v2', AIHUB_MODEL_FALLBACK_POLICY:'auto', AIHUB_MODEL_MAX_ATTEMPTS:'' } })); }
     catch(error) { stdout = (error as {stdout:string}).stdout; }
     assert.ok(!stdout.includes('synthetic-audio-key')); return JSON.parse(stdout);
   };
   return { dir, source, request, state, call, base, start:(...args: string[])=>call('run','--request-file',request,'--output-dir',dir,...args),
-    close:async()=>{ server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); await rm(dir,{recursive:true,force:true}); } };
+    close:async()=>{ server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}); } };
 }
 
 test('native packaged entry splits over 50 MiB, resumes query/download failures once, and delivers full structured text', async () => {

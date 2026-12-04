@@ -4,10 +4,10 @@ from importlib import import_module
 def fields(field):
     fields = [
         field("AIHUB_API_KEY", "AIhub API Key", "服务连接", sensitive=True, required=True,
-              help="用于调用 AIhub 多媒体创作与理解服务。",
+              help="用于调用 AIhub 图片、视频、音频与音乐创作服务（账户管理访问令牌请在独立账户页配置）。",
               clear_help="移除本页标明文件中的显式值；可能回退到下一层配置。缺少密钥时下次任务需先补齐。"),
     ]
-    for skill in ("image", "video", "audio", "music", "understanding"):
+    for skill in ("image", "video", "audio", "music"):
         module = import_module(__package__ + '.skills.aihub-' + skill + '.configuration')
         fields.extend(module.fields(field))
     fields += [

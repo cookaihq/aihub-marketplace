@@ -139,10 +139,13 @@ class Integration(unittest.TestCase):
         for path, value in ((audio, 'audio-voice'), (image, 'image-voice')):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(key + '=' + value + '\nAIHUB_API_KEY=fixture\n')
-        for caller in ('aihub-image', 'aihub-audio', 'aihub-video', 'aihub-music', 'aihub-understanding', None):
+        for caller in ('aihub-image', 'aihub-audio', 'aihub-video', 'aihub-music', None):
             adapter.options['skill'] = caller
             fields = self.fields(adapter.snapshot())
-            self.assertEqual(len(fields), 17)
+            self.assertEqual(len(fields), 16)
+            self.assertNotIn('AIHUB_UNDERSTANDING_MODELS', fields)
+            self.assertNotIn('AIHUB_ACCESS_TOKEN', fields)
+            self.assertNotIn('AIHUB_FEISHU_WEBHOOK_URL', fields)
             self.assertEqual(fields[key]['effective']['value'], 'audio-voice')
             self.assertEqual(fields[key]['effective']['source'], self.target(audio))
             self.assertNotIn(self.target(image), fields[key]['targets'])

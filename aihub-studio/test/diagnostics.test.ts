@@ -47,7 +47,7 @@ test('terminal task errors are deduplicated; capability/policy errors retain loc
   const server = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const id = req.url!.split('/').at(-1)!;
-    res.end(JSON.stringify({ id, status: 'failed', error: { code: errorCode, message: 'Do not copy this raw response' } }));
+    res.end(JSON.stringify({ task_id: id, status: 'FAILURE', fail_reason: errorCode, error: { code: errorCode, message: 'Do not copy this raw response' } }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const cfg: LoadedConfig = { skill: 'aihub-video', apiKey: 'test-secret', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,

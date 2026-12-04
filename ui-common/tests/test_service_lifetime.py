@@ -25,7 +25,7 @@ class ServiceLifetime(unittest.TestCase):
             environment = {key: value for key, value in os.environ.items() if not key.startswith(('AIHUB_', 'TIKIN_'))}
             environment.update(HOME=str(user), USERPROFILE=str(user))
             environment.pop('UV_PROJECT_ENVIRONMENT', None)
-            for name in ('image', 'video', 'audio', 'music', 'understanding'):
+            for name in ('image', 'video', 'audio', 'music'):
                 skill = 'aihub-' + name
                 focus = 'AIHUB_API_KEY,AIHUB_' + name.upper() + '_MODELS'
                 command = [sys.executable, str(package / 'scripts/ui.py'), 'start', '--project', folder,
@@ -49,7 +49,7 @@ class ServiceLifetime(unittest.TestCase):
                         pass
                     with client.open(origin + '/api/state', timeout=10) as response:
                         state = json.load(response)
-                    self.assertEqual(len(state['config']['fields']), 17)
+                    self.assertEqual(len(state['config']['fields']), 16)
                     self.assertEqual({f['directory_scope'] for f in state['config']['fields'] if f.get('directory_scope')}, {'global', 'project'})
                     self.assertEqual(state['config']['presentation']['initial_target'], state['config']['default_targets']['project'])
                     self.assertFalse(any(layer['enabled'] for layer in state['config']['layers'] if layer['scope'] == 'global'))

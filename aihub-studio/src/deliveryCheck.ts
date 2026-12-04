@@ -46,7 +46,7 @@ async function inspectArtifact(file: SavedFile, index: number): Promise<CheckedA
     const info = await stat(file.path);
     if (!info.isFile() || info.size !== file.bytes || !info.size) throw new Error();
     artifact.sha256 = await fileHash(file.path);
-    if (/^(image|video|audio)\//.test(file.mime_type)) artifact.measurements = await measureLocalMedia(file.path);
+    if (/^(image|video|audio)\//.test(file.mime_type) && file.mime_type !== 'image/svg+xml') artifact.measurements = await measureLocalMedia(file.path);
   } catch {
     artifact.issue = 'Artifact is missing, changed, unreadable, or cannot be measured.';
   }
@@ -89,7 +89,7 @@ export function programChecks(run: RunRecord, artifacts: CheckedArtifact[]): Pro
         m?.width && m.height ? Math.abs(m.width / m.height - w! / h!) < 0.01 : undefined, a);
     }
     if (typeof r.output_format === 'string') {
-      const expected = r.output_format === 'jpg' ? 'jpeg' : r.output_format;
+      const expected = r.output_format === 'jpg' ? 'jpeg' : r.output_format === 'svg' ? 'svg+xml' : r.output_format;
       add('image-format', `image/${expected}`, a.mime_type, a.mime_type === `image/${expected}`, a);
     }
     if (r.generate_audio === true) add('audio-track', true, m?.has_audio, m?.has_audio, a);

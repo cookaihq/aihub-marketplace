@@ -80,8 +80,13 @@ async function persistFailure() {
     }
 }
 function stageFor(method, path) {
-    return path.startsWith('/e/v1/tasks/') ? 'query' : method === 'GET' && (path.includes('/models') || path.includes('/configs/') || path === '/api/pricing') ? 'registry'
-        : path.startsWith('/e/v1/files/') ? 'upload' : method === 'POST' ? 'submission' : 'other';
+    if (path.startsWith('/v3/task/') && path !== '/v3/task/submit')
+        return 'query';
+    if (method === 'GET' && (path.includes('/models') || path.startsWith('/pricing/') || path === '/api/pricing'))
+        return 'registry';
+    if (method === 'POST')
+        return 'submission';
+    return 'other';
 }
 export async function observeRequestError(error, method, path, evidence, stageOverride) {
     const c = context.getStore();
@@ -99,16 +104,17 @@ export async function observeRequestError(error, method, path, evidence, stageOv
     await persistFailure();
 }
 export async function observeTerminalTask(task, evidence) {
-    if (task.status !== 'failed')
+    if (task.status !== 'FAILURE')
         return;
     const c = context.getStore();
     if (!c)
         return;
-    const id = 'task-' + createHash('sha256').update(task.id).digest('hex');
+    const taskId = task.task_id || task.id;
+    const id = 'task-' + createHash('sha256').update(taskId).digest('hex');
     c.events.push({ id, at: evidence?.at ?? new Date().toISOString(), stage: 'remote_execution',
         http_status: evidence?.response.http_status ?? null, http_status_source: evidence?.response.http_status ? 'client_response' : 'not_observed',
-        code: task.error?.code ?? 'unknown_error', message: task.error?.message ?? null,
-        ambiguous: false, task_id: task.id, task_status: task.status,
+        code: task.error?.code ?? 'unknown_error', message: task.error?.message ?? task.fail_reason ?? null,
+        ambiguous: false, task_id: taskId, task_status: task.status,
         request_id: evidence?.response.headers['x-request-id'] ?? null,
         ...errorDetails(task.error ?? undefined),
         ...(evidence ? { exchange_id: evidence.id } : {}), upstream: upstreamEvidence(evidence?.response.body ?? task) });
@@ -116,7 +122,7 @@ export async function observeTerminalTask(task, evidence) {
 }
 export const ISSUE_URL = 'https://github.com/cookaihq/aihub-marketplace/issues/new';
 function errorDetails(error) {
-    return Object.fromEntries(['type', 'unsupported_parameters', 'suggested_remove_parameters']
+    return Object.fromEntries(['type', 'hint', 'unsupported_parameters', 'suggested_remove_parameters']
         .filter(key => error?.[key] !== undefined).map(key => [key, redactEvidence(error[key])]));
 }
 const PUBLIC_CODES = new Set(['model_unavailable', 'model_not_support_capability', 'content_policy_violation', 'timeout',

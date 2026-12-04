@@ -7,9 +7,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { TaskResponse } from './apiClient.js';
 import { createPrivateFile } from './privateFile.js';
 
-export type Media = 'image' | 'video' | 'audio' | 'document' | 'understanding';
+export type Media = 'image' | 'video' | 'audio';
+export type ExecutionProtocol = 'v3-async-task' | 'v3-sync-multipart' | 'gemini-native' | 'openai-image';
 export interface SavedFile { url: string; path: string; bytes: number; mime_type: string }
-export interface FailureInfo { http_status: number; code?: string; type?: string; request_id?: string; ambiguous: boolean }
+export interface FailureInfo { http_status: number; code?: string; type?: string; request_id?: string; ambiguous: boolean; details?: Record<string, unknown> }
 export type Submission =
   | { state: 'submitting' }
   | { state: 'submission_unknown'; error: string }
@@ -18,9 +19,11 @@ export type Submission =
 export interface Job {
   schema_version: 1; local_id: string; created_at: string; updated_at: string;
   skill: string; media: Media; model: string; service_url: string; credential_id: string;
+  protocol?: ExecutionProtocol;
   output_dir: string; submission: Submission; files: SavedFile[];
   failed: Array<{ url: string; error: string }>; text?: string; last_error?: string;
   failure?: FailureInfo;
+  entities?: Record<string, string[]>;
 }
 
 const INSTALL_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -75,15 +78,39 @@ export async function writePrivateText(path: string, value: string): Promise<voi
   }
 }
 
+const LEGACY_STATUSES = new Set(['pending', 'processing', 'completed', 'failed']);
+
 export async function readJob(path: string): Promise<Job> {
-  const job = JSON.parse(await readFile(path, 'utf8')) as Job;
-  if (job.schema_version !== 1 || !['image', 'video', 'audio', 'document', 'understanding'].includes(job.media) ||
+  const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
+  if (raw.media === 'understanding' || raw.skill === 'aihub-understanding') {
+    throw new Error('Legacy aihub-understanding records are retired in aihub-studio 8.0.0. Use your host native vision for image Q&A or create a new supported multimedia task; no request was resubmitted.');
+  }
+  if (raw.media === 'document') {
+    throw new Error('Legacy document records are retired in aihub-studio 8.0.0. For PDF conversion, see doc2x-v3 (https://api.aihubmax.com/pricing/doc2x-v3); no request was resubmitted.');
+  }
+  const sub = raw.submission as Record<string, unknown> | undefined;
+  const subTask = sub?.state === 'known' && sub.task && typeof sub.task === 'object' ? sub.task as Record<string, unknown> : undefined;
+  const isLegacyEv1Task = Boolean(
+    subTask && !raw.protocol && (
+      (typeof subTask.status === 'string' && LEGACY_STATUSES.has(subTask.status) && !subTask.task_id)
+      || (typeof subTask.object === 'string' && subTask.object.includes('/e/v1'))
+      || JSON.stringify(raw).includes('/e/v1/')
+    ),
+  );
+  if (isLegacyEv1Task) {
+    throw new Error('This task record belongs to the legacy /e/v1 gateway, which was retired in aihub-studio 8.0.0. Create a new task using the V3 workflow; no paid request was resubmitted.');
+  }
+  const job = raw as unknown as Job;
+  if (job.schema_version !== 1 || !['image', 'video', 'audio'].includes(job.media) ||
       typeof job.skill !== 'string' || typeof job.service_url !== 'string' || typeof job.credential_id !== 'string' ||
       !isAbsolute(job.output_dir || '') || !Array.isArray(job.files) || !Array.isArray(job.failed) || !job.submission ||
       !['submitting', 'submission_unknown', 'not_submitted', 'known'].includes(job.submission.state)) {
     throw new Error('Invalid or unsupported AIhub task record.');
   }
-  if (job.submission.state === 'known' && (!job.submission.task?.id || typeof job.submission.task.id !== 'string')) throw new Error('Task record has no remote task ID.');
+  if (job.submission.state === 'known') {
+    const taskId = job.submission.task?.task_id || job.submission.task?.id;
+    if (!taskId || typeof taskId !== 'string') throw new Error('Task record has no remote task ID.');
+  }
   assertOutsideInstallation(path);
   assertOutsideInstallation(job.output_dir);
   return job;

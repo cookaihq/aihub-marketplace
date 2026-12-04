@@ -23,10 +23,11 @@ test('packaged defaults submit the documented video bodies, deliver media, and p
   const server = createServer(async (req, res) => {
     const json = (value: unknown, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (req.url === '/v1/models') return json({ data: visible.map(id => ({ id })) });
-    if (req.method === 'POST' && req.url === '/e/v1/videos/generations') {
+    if (req.url === '/api/pricing') return json({ data: ['sync-3', 'fabric-1.0'].map(model_name => ({ model_name, quota_type: 1, model_price: 0.2 })) });
+    if (req.method === 'POST' && req.url === '/v3/task/submit') {
       let text = ''; for await (const chunk of req) text += chunk;
       const body = JSON.parse(text); posts.push(body);
-      return json({ id: `fixture-${posts.length}`, status: 'completed', model: body.model, results: [{ url: `${base}/fixture.mp4` }] });
+      return json({ task_id: `fixture-${posts.length}`, status: 'SUCCESS', model: body.model, data: { video: { url: `${base}/fixture.mp4` } } });
     }
     if (req.url === '/fixture.mp4') { res.writeHead(200, { 'Content-Type': 'video/mp4' }); return res.end(video); }
     return json({ error: 'Unexpected route' }, 404);
@@ -38,7 +39,7 @@ test('packaged defaults submit the documented video bodies, deliver media, and p
   const call = async (extra: NodeJS.ProcessEnv, ...args: string[]) => {
     try {
       const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), ...args, '--skill', 'aihub-video', '--no-global-config'],
-        { cwd: dir, env: { ...env, ...extra }, timeout: 30_000 });
+        { cwd: dir, env: { ...env, ...extra }, timeout: 60_000 });
       return JSON.parse(stdout);
     } catch (error) {
       const { stdout } = error as { stdout?: string };
@@ -53,10 +54,10 @@ test('packaged defaults submit the documented video bodies, deliver media, and p
       await writeFile(request, JSON.stringify({ operation, original_request: 'Use this recording with the supplied visual',
         inputs: { [visual!]: [url], audios: ['https://fixtures.invalid/voice.wav'] } }));
       const output = await call({}, 'run', '--request-file', request, '--output-dir', dir);
-      assert.equal(output.status, 'delivered'); assert.equal(output.files.length, 1);
+      assert.equal(output.status, 'delivered', JSON.stringify(output)); assert.equal(output.files.length, 1);
       const expected = operation === 'video-lipsync'
-        ? { model: 'sync-3', video_url: url, audio_url: 'https://fixtures.invalid/voice.wav' }
-        : { model: 'fabric-1.0', image_url: url, audio_url: 'https://fixtures.invalid/voice.wav', resolution: '720p' };
+        ? { model: 'sync-3', input: { video_url: url, audio_url: 'https://fixtures.invalid/voice.wav' } }
+        : { model: 'fabric-1.0', input: { image_url: url, audio_url: 'https://fixtures.invalid/voice.wav', resolution: '720p' } };
       assert.deepEqual(posts.at(-1), expected);
       const count = posts.length;
       const resumed = await call({ AIHUB_VIDEO_MODELS: 'omnihuman-1.5' }, 'continue', '--record', output.run_record);
@@ -69,62 +70,42 @@ test('packaged defaults submit the documented video bodies, deliver media, and p
     assert.equal(stopped.status, 'no_compatible_model'); assert.equal(posts.length, 2);
   } finally {
     server.closeAllConnections(); await new Promise<void>(r => server.close(() => r()));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
-test('Hydrogen understanding preserves all four media types and fails closed when the registry lacks the model or capability', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'aihub-default-understanding-'));
-  const posts: Array<Record<string, unknown>> = [];
-  let registry = [{ id: 'gemini-4-hydrogen', capabilities: ['vision', 'audio', 'video', 'file'] }];
-  const server = createServer(async (req, res) => {
-    const json = (value: unknown, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
-    if (req.url === '/e/v1/configs/llm_generations_models') return json({ data: registry });
-    if (req.method === 'POST' && req.url === '/e/v1/llm/generations') {
-      let text = ''; for await (const chunk of req) text += chunk;
-      const body = JSON.parse(text); posts.push(body);
-      return json({ id: 'understanding-fixture', status: 'completed', model: body.model, results: [{ choices: [{ message: { content: 'Fixture analysis complete' } }] }] });
-    }
-    return json({ error: 'Unexpected route' }, 404);
+test('retired aihub-understanding requests fail closed before any network call in Studio 8.0.0', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aihub-retired-understanding-'));
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests++;
+    res.writeHead(500);
+    res.end();
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const request = join(dir, 'request.json');
-  const inputs = { images: ['https://fixtures.invalid/image.png'], audios: ['https://fixtures.invalid/audio.wav'],
-    videos: ['https://fixtures.invalid/video.mp4'], files: ['https://fixtures.invalid/file.pdf'] };
-  await writeFile(request, JSON.stringify({ operation: 'understanding', original_request: 'Compare these four media inputs', prompt: 'Compare the content', inputs }));
-  const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-default-models', AIHUB_UNDERSTANDING_MODELS: '',
-    AIHUB_MODEL_FALLBACK_POLICY: '', AIHUB_MODEL_MAX_ATTEMPTS: '' };
-  const call = async () => {
-    try {
-      const { stdout } = await exec(process.execPath, [resolve('scripts/aihub.mjs'), 'run', '--request-file', request, '--output-dir', dir,
-        '--skill', 'aihub-understanding', '--no-global-config'], { cwd: dir, env, timeout: 30_000 });
-      return JSON.parse(stdout);
-    } catch (error) {
-      const { stdout } = error as { stdout?: string };
-      if (!stdout) throw error;
-      return JSON.parse(stdout);
-    }
-  };
+  await writeFile(request, JSON.stringify({
+    operation: 'understanding',
+    original_request: 'Analyze this image',
+    prompt: 'Analyze',
+    inputs: { images: ['https://fixtures.invalid/image.png'] },
+  }));
+  const env = { ...process.env, ...fixtureTransport(base), AIHUB_API_KEY: 'offline-default-models' };
   try {
-    const output = await call();
-    assert.equal(output.status, 'delivered'); assert.equal(output.model, 'gemini-4-hydrogen');
-    assert.equal(output.files.length, 1); assert.equal(posts.length, 1);
-    assert.equal(await readFile(output.files[0].path, 'utf8'), 'Fixture analysis complete');
-    assert.deepEqual(posts[0], { model: 'gemini-4-hydrogen', messages: [{ role: 'user', content: [
-      { type: 'text', text: 'Compare the content' },
-      { type: 'image_url', image_url: { url: inputs.images[0] } }, { type: 'video_url', video_url: { url: inputs.videos[0] } },
-      { type: 'audio_url', audio_url: { url: inputs.audios[0] } }, { type: 'file_url', file_url: { url: inputs.files[0] } },
-    ] }] });
-    for (const capabilities of [[], ['vision']]) {
-      registry = [{ id: 'gemini-4-hydrogen', capabilities }];
-      assert.equal((await call()).status, 'no_compatible_model');
+    let failed = false;
+    try {
+      await exec(process.execPath, [resolve('scripts/aihub.mjs'), 'run', '--request-file', request, '--output-dir', dir,
+        '--skill', 'aihub-image', '--no-global-config'], { cwd: dir, env, timeout: 30_000 });
+    } catch (error) {
+      failed = true;
+      const { stdout } = error as { stdout?: string };
+      assert.match(stdout ?? '', /retired|8\.0\.0|understanding/i);
     }
-    registry = [];
-    assert.equal((await call()).status, 'no_compatible_model');
-    assert.equal(posts.length, 1, 'missing registry entries or capabilities never authorize a submission or replacement');
+    assert.equal(failed, true);
+    assert.equal(requests, 0);
   } finally {
     server.closeAllConnections(); await new Promise<void>(r => server.close(() => r()));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

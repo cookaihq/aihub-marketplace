@@ -7,12 +7,12 @@ const event = (code: string, stage: FailureEvent['stage'] = 'submission', http: 
   id: 'synthetic-event', at: '2026-11-15T00:00:00Z', stage, http_status: http, http_status_source: 'client_response',
   code, message: 'private prompt /private/path <details>trace-secret</details>', ambiguous: false, upstream: [],
 });
-const feedback = (output: Record<string, unknown>, events: FailureEvent[] = []) => summarizeFeedback(output, events, 'aihub-understanding')!;
+const feedback = (output: Record<string, unknown>, events: FailureEvent[] = []) => summarizeFeedback(output, events, 'aihub-image')!;
 
 test('unknown service failures explain the incomplete operation without inventing a provider outage or dumping evidence', () => {
   const result = feedback({ status: 'failed', result: { status: 'remote_failed', error: { code: 'service_unavailable' } } },
     [event('service_unavailable', 'remote_execution', 200)]);
-  assert.match(result.user_notice, /素材理解任务.*执行失败/);
+  assert.match(result.user_notice, /图片任务.*执行失败/);
   assert.match(result.user_notice, /原因尚未确认/);
   assert.match(result.advice, /Agent.*原任务.*管理员/);
   assert.equal(result.context?.error?.code, 'service_unavailable');
@@ -79,7 +79,7 @@ test('partial results and failed downloads preserve usable work and recover only
 
 test('successful recovery overrides account and option failures from previous attempts', () => {
   const result = feedback({ status: 'delivered', files: [{ path: 'saved-result.txt' }] }, [event('invalid_api_key'), event('requested_options_unavailable')]);
-  assert.match(result.user_notice, /素材理解任务已完成/);
+  assert.match(result.user_notice, /图片任务已完成/);
   assert.doesNotMatch(result.user_notice, /失败|密钥|修改要求|次数|requested_options/);
   assert.match(result.advice, /交付已有结果/);
   const catalog = feedback({ status: 'ok', models: ['available-model'] }, [event('invalid_api_key', 'registry', 401)]);

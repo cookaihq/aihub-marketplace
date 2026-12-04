@@ -1,14 +1,14 @@
-# Suno 创作场景与参数
+## Suno V3 创作场景与 34 模型动作链
 
-默认模型为 `suno-v6`；`suno-v6-wild`、`suno-v6-mini` 可由用户明确指定或配置。当前合同来源：[AIhub Suno](https://docs.aihubmax.com/openapi/zh/suno-music-generation.json)。请求统一提交到 `/e/v1/audios/generations`，旧 `suno-v4` 目录不能替代新合同。
+8.0.0 起全面切换至 V3 统一端点（`POST /v3/task/submit`、`GET /v3/task/{id}`），默认创作入口模型为 **`suno/music`**（默认 `mv: "chirp-v6"`）。旧 `/e/v1` 型号 `suno-v6` / `suno-v6-wild` / `suno-v6-mini` 已隐藏退役；若用户显式传入这些旧 ID，CLI 会直接报错并提示迁移至 `suno/music`，不静默替换。
 
-| 场景 | operation | prompt 映射 | 固定意图 |
-| --- | --- | --- | --- |
-| 按描述生成歌曲 | `music-description` | `prompt`，最多 3000 字符 | description，人声 |
-| 已有歌词谱曲演唱 | `music-lyrics` | `lyrics`，最多 5000 字符 | custom，人声 |
-| 纯音乐／背景配乐 | `music-instrumental` | `style`，最多 1000 字符 | custom，纯音乐 |
+### 三类初始创作场景（`suno/music`）
 
-输入必须非空白。歌词保持用户原文，不代写后冒充原文；用户允许改写时才使用 `requirements.rewrite_lyrics=true`。`requirements` 不能与场景的 mode / is_instrumental 冲突，也不能重复提供 prompt / lyrics；纯音乐的 style 来自 prompt。不接受未映射的参考素材。
+| 场景 | `operation` | `prompt` 映射与模式 |
+| --- | --- | --- |
+| 按描述生成歌曲 | `music-description` | 自然语言主题与风格描述，Suno 自动作词演唱 |
+| 已有歌词谱曲演唱 | `music-lyrics` | 保留用户完整原词（不代写、不删减） |
+| 纯音乐／背景配乐 | `music-instrumental` | 风格、氛围、乐器与场景（纯音乐标志生效） |
 
 ```json
 {
@@ -18,16 +18,29 @@
   "requirements": {
     "style": "warm acoustic folk",
     "title": "沿着河流",
-    "rewrite_lyrics": false,
-    "duration": 60
+    "mv": "chirp-v6"
   }
 }
 ```
 
-`duration` 是可选的 10–360 整数秒目标，省略不补时长，实际曲长可能不同。`title` 最多 80 字符。`vocal_gender` 仅适用人声，接受 Male / Female / m / f，提交时归一化为 m / f；不保证绝对遵循。`style_weight` 和 `weirdness_constraint` 必须为 0–1 有限数，显式 0 保留，不主动注入。`style_variation` 可选 off / normal / high / extra / max；这些是偏好，不是音质保证。`negative_prompt` 为排除偏好文本。
+### Suno 全套 34 个 V3 动作模型与多步衔接
 
-`rewrite_lyrics` 仅 custom 人声可传；description 和纯音乐连 false 也不接收。`max_mode` 仅 custom 可传，description 连 false 也不接收；true 的任务价格为标准两倍，不自动开启。Suno Mini 的 description 不接受显式 duration / title / style / vocal_gender / style_weight，包括 null、0 和空值；须由用户调整请求，不能删去要求后提交。
+除初始生成 `suno/music` 外，平台提供完整 Suno V3 动作链模型，每个模型的精确字段与约束由路线 C 按需通过 `describe --model <id>` 实时拉取：
 
-`output_format` 可选 mp3 / m4a / wav，省略由服务使用 mp3。不对返回音频做静默格式转换。一次任务可返回一首或两首独立音轨，分别保存与交付；每项的 audio_url / url 是同一音轨的别名。曲名、歌词、用量和原始任务结果按实际返回保存；计费按实际成功音轨及账户分组倍率结算。链接保存期限由服务存储决定，完成后及时下载，不承诺固定有效期。
+- **续写、拼接与重塑**：`suno/extend`、`suno/concat`、`suno/cover`、`suno/upload-cover`、`suno/upload-extend`、`suno/replace-section`、`suno/remaster`、`suno/mashup`、`suno/adjust-speed`；
+- **人声、伴奏、分轨与角色音色**：`suno/add-vocals`、`suno/add-instrumental`、`suno/add-stem`、`suno/stems`、`suno/stems-all`、`suno/vox`、`suno/persona`、`suno/create-voice`、`suno/create-model`；
+- **歌词、标签、MIDI、MV 与辅助工具**：`suno/lyrics`、`suno/aligned-lyrics`、`suno/upsample-tags`、`suno/gen-midi`、`suno/download`、`suno/video`、`suno/video-extend`、`suno/fade`、`suno/waveform`、`suno/inspo`、`suno/sample`、`suno/sounds`、`suno/image-to-song`、`suno/video-to-song`。
 
-已有任务只查询、恢复和补下载，不为补齐第二首或下载失败重新生成。使用 `plan` 检查场景与参数，按原有任务／付费授权流程执行 `run`，不另加确认门。
+#### 多步动作链实体传递与双曲消歧
+
+- `suno/music` 完成交付后，CLI 会自动把全部 `data.musics[].music_id` 持久化到 `run.json` / `task.json` 的 `entities` 字段（完整保留原始 ID 与前缀）。
+- 发起后续动作（如 `suno/extend`、`suno/stems`、`suno/video`）时，在请求 JSON 中传 `from_record: "<前序 run.json 路径>"`：
+  - 若前序记录仅含 1 个实体，CLI 自动回填所需 `music_id`；
+  - **若前序一次返回 2 首歌曲且未传 `entity_index`（0 或 1）或显式 `music_id`，CLI 停下返回 `entity_selection_required` 及全部曲目候选列表，绝不盲选第一首**；
+  - 对 `requiresEntityOptional: true` 的模型（如 `suno/stems`），既可从前序 `music_id` 衔接，也可直接传外部 `audio_url`。
+
+### 同步直出、定价倍率与交付规则
+
+- **同步直出模型**：`suno/lyrics`、`suno/upsample-tags`、`suno/fade`、`suno/waveform` 等若在 `POST /v3/task/submit` 直接返回 `status: "SUCCESS"`，CLI 立即保存文本/JSON/音频产物并完成 `delivery_check`，无需额外轮询。
+- **`max_mode` 与双曲折算**：`max_mode: true` 会将单次价格乘以 `2`（默认不自动开启）；`suno/music` 一次产出 2 首时按实际成功首数部分折算（`partialSuccessProrated`），`plan` 会展示实时同口径估价与分组倍率区间。
+- 一次返回 1 首或 2 首独立音轨时分别保存交付，不为补齐第二首或下载失败重新生成；历史 `/e/v1` 记录不再恢复。

@@ -28,9 +28,21 @@ test('delivered run returns local deterministic delivery_check without calling e
       res.end(JSON.stringify({ data: [{ id: 'gpt-image-2.6-flare' }] }));
       return;
     }
-    if (req.method === 'POST' && url.pathname === '/e/v1/images/generations') {
+    if (req.method === 'POST' && url.pathname === '/v3/task/submit') {
+      const contentType = String(req.headers['content-type'] ?? '');
+      if (contentType.includes('multipart/form-data')) {
+        uploads++;
+        res.writeHead(404);
+        res.end();
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ id: 'task-img-1', model: 'gpt-image-2.6-flare', status: 'completed', results: [{ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/out.png` }] }));
+      res.end(JSON.stringify({
+        task_id: 'task-img-1',
+        model: 'gpt-image-2.6-flare',
+        status: 'SUCCESS',
+        data: { images: [{ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/out.png` }] },
+      }));
       return;
     }
     if (req.method === 'GET' && url.pathname === '/out.png') {
@@ -39,7 +51,7 @@ test('delivered run returns local deterministic delivery_check without calling e
       return;
     }
     if (url.pathname.includes('/llm/')) llmPosts++;
-    if (url.pathname.includes('/files/') || url.pathname === '/v3/task/submit') uploads++;
+    if (url.pathname.includes('/files/')) uploads++;
     res.writeHead(404);
     res.end();
   });

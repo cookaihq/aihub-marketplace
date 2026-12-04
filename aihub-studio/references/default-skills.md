@@ -25,7 +25,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" default-skills \
 
 1. 读取当前会话实际适用的全局与项目规则。辅助程序返回候选文件、选定的全局主文件、真实路径以及建议规则。它不解析自然语言、imports 或全部项目覆盖，最终结论由当前 Agent 阅读实际规则后作出。
 2. Codex 核对实际配置目录的首个非空 `AGENTS.override.md` / `AGENTS.md`，再沿项目加载链检查覆盖、配置的 fallback 文件和上下文预算。Claude Code 核对 `CLAUDE.md`、`rules/`、imports、项目/本地规则及托管策略。WorkBuddy 核对当前配置目录的 `CODEBUDDY.md`、`rules/` 和项目 `CODEBUDDY.md` / `AGENTS.md` / `.codebuddy/`，并核对版本与启用条件。Hermes 核对当前 Profile 的 `SOUL.md`，并核对项目上下文：`.hermes.md` / `HERMES.md` 优先，其次是 Git 根到 cwd 的 `AGENTS.override.md` / `AGENTS.md` / `agents.md` 链，再次是 cwd 的 `CLAUDE.md` 等。候选路径不是实际加载证明。
-3. 判断现有文字是否已经明确表达本 Plugin 的默认路由及执行要求，包含图片理解优先原生、明确指定或确实缺少能力才使用 AIHub，以及复合任务各子任务分别选择通道。只有选定 AIHub 的任务才要求实际按其流程执行。语义等效的手写规则也算，不要求相同标记或逐字一致；仅出现 Plugin 名、安装说明、示例或被禁用/覆盖的规则都不算已生效。已有旧版默认规则时按其实际文字说明已覆盖范围和新版差异，尤其说明无条件通过 AIHub 理解图片的旧规则尚未采用原生优先；不把它当作完全未设置，也不在本次业务任务中重复要求设为默认。用户明确要求升级规则时直接更新原规则或实际引用的场景正文，核对并同步其读取入口，消除相反的旧条款，完成后展示实际内容及差异；Plugin 升级本身不授权改写用户规则。
+3. 判断现有文字是否已经明确表达本 Plugin 的默认路由及执行要求，包含五个现用 Skill（`aihub-image`、`aihub-video`、`aihub-audio`、`aihub-music`、`aihub-setting`）、图片理解优先使用宿主原生视觉（`aihub-understanding` 已于 8.0.0 移除），以及复合任务各子任务分别选择通道。只有选定 AIhub 的任务才要求实际按其流程执行。语义等效的手写规则也算，不要求相同标记或逐字一致；仅出现 Plugin 名、安装说明、示例或被禁用/覆盖的规则都不算已生效。若 `check` 返回 `upgrade_recommended: true` 或发现已安装的旧规则仍引用已移除的 `aihub-understanding` / `aihub-document` / 无条件通过 AIhub 看图，说明旧规则已覆盖的范围与 8.0.0 差异（新增 `aihub-setting`、移除 `aihub-understanding`、补充 `doc2x-v3` 仅支持 PDF 的说明），不把它当作完全未设置；用户同意升级时直接更新原规则块或实际引用的场景正文，核对并同步读取入口，消除旧条款，完成后展示实际内容及差异；Plugin 升级本身不授权改写用户规则。
 4. 有等效规则且当前任务适用时不询问。只在项目生效时说明范围，不重复追加项目规则；如需跨项目默认，提供全局设置选择。有相反规则、部分覆盖、重复规则块或无法确认加载时解释具体文件与冲突，不自动覆盖。
 5. 确认没有适用默认规则、提醒开启且本会话尚未提示时，在原任务结果之后提供下面的固定菜单。说明本次 Plugin、当前 Agent、全局作用范围及实际发现的共享文件影响；选择“设为默认”即授权设置这些对象。同一会话同一 Plugin 最多提示一次，沿用用户已作出的跳过、关闭提醒或本轮不要询问的选择。
 

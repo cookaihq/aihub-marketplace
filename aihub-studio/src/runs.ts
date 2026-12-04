@@ -1,15 +1,16 @@
+/** Multi-candidate run orchestration under V3 + 4-protocol execution with confirmation gate & retirement guards. */
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AihubmaxClient, ApiError } from './apiClient.js';
 import { credentialId, sanitized, type LoadedConfig } from './config.js';
-import { selectionPlan, type Candidate, type SelectionPlan } from './selection.js';
+import { selectionPlan, type Candidate, type SelectionPlan, type SelectionPlanOptions } from './selection.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
-import { generate, resume, understand, nativeMusic, failureInfo, TaskPersistenceError } from './workflow.js';
+import { generate, resume, failureInfo, TaskPersistenceError } from './workflow.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
 import { recoverAudioUpload, runTranscription, type AudioUploadRecovery } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
-import { generationModelAvailable } from './models.js';
+import { diagnoseUnavailableModel, generationModelAvailable } from './models.js';
 
 interface Attempt {
   index: number; model: string; submitted: boolean;
@@ -32,53 +33,83 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 function hash(value: unknown): string { return createHash('sha256').update(canonical(value)).digest('hex'); }
-/** Read and validate local metadata; this alone never authorizes a remote action. */
+
+const V3_PROTOCOLS = new Set(['v3-async-task', 'v3-sync-multipart', 'gemini-native', 'openai-image']);
+
+/** Read and validate local metadata; detects retired /e/v1 and aihub-understanding records explicitly. */
 export async function readRunMetadata(record: string): Promise<RunRecord> {
   assertOutsideInstallation(record);
-  const run = JSON.parse(await readFile(record, 'utf8')) as RunRecord;
+  const raw = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>;
+  if (raw.skill === 'aihub-understanding') {
+    throw new Error('This run record belongs to retired aihub-understanding (removed in aihub-studio 8.0.0). No request was resubmitted.');
+  }
+  const rawPlan = raw.plan as { candidates?: Array<{ protocol?: string }> } | undefined;
+  if (Array.isArray(rawPlan?.candidates) && rawPlan.candidates.some(c => c.protocol && !V3_PROTOCOLS.has(c.protocol))) {
+    throw new Error('This run record uses the retired legacy /e/v1 protocol (removed in aihub-studio 8.0.0). Create a new V3 task; no paid request was resubmitted.');
+  }
+  const run = raw as unknown as RunRecord;
   if (run.kind !== 'aihub-run' || run.schema_version !== 1 || !run.plan || !Array.isArray(run.attempts) || !Array.isArray(run.approvals) ||
-    !Number.isInteger(run.cursor) || run.cursor < 0 || run.cursor > run.plan.candidates.length || run.plan_hash !== hash(run.plan)) throw new Error('Invalid or modified run plan. Create a new request instead of editing an active record.');
+    !Number.isInteger(run.cursor) || run.cursor < 0 || run.cursor > run.plan.candidates.length || run.plan_hash !== hash(run.plan)) {
+    throw new Error('Invalid or modified run plan. Create a new request instead of editing an active record.');
+  }
   return run;
 }
+
 export function assertRunScope(cfg: LoadedConfig, run: RunRecord): void {
   if (run.service_url !== cfg.baseUrl) throw new Error('This run belongs to another service. AIhub Studio uses a fixed service address; continue this run with its original service client.');
   if (run.skill !== cfg.skill) throw new Error('This run belongs to another Skill. Restore its original configuration.');
 }
+
 export async function readRun(cfg: LoadedConfig, record: string): Promise<RunRecord> {
   const run = await readRunMetadata(record);
   assertRunScope(cfg, run);
   if (run.credential_id !== credentialId(cfg.apiKey)) throw new Error('This run belongs to another Skill or credential. Restore its original configuration.');
   return run;
 }
+
 async function saveRun(cfg: LoadedConfig, record: string, run: RunRecord): Promise<void> {
   await writePrivateRecord(record, sanitized(run, [cfg.apiKey]));
 }
+
 function output(run: RunRecord, record: string): Record<string, unknown> {
   const last = run.attempts.at(-1)?.result;
-  return { schema_version: 1, status: run.status, run_record: record,
-    source: run.plan.source, fallback_policy: run.plan.policy,
+  const entities = last?.entities && typeof last.entities === 'object' ? last.entities : undefined;
+  const entitySelection = run.plan.candidates.find(c => c.entity_selection_required)?.entity_selection_required;
+  return {
+    schema_version: 1,
+    status: run.status,
+    run_record: record,
+    source: run.plan.source,
+    fallback_policy: run.plan.policy,
+    catalog_source: run.plan.catalog_source,
     attempted_models: run.attempts.filter(a => a.submitted).map(a => a.model),
-    attempts: run.attempts, excluded: run.plan.excluded,
-    ...(last ? { result: last, files: last.files ?? [], model: last.model ?? run.attempts.at(-1)?.model, ...(last.task_id ? { task_id: last.task_id } : {}) } : {}),
+    attempts: run.attempts,
+    excluded: run.plan.excluded,
+    ...(entitySelection ? { entity_selection_required: entitySelection } : {}),
+    ...(last ? {
+      result: last,
+      files: last.files ?? [],
+      model: last.model ?? run.attempts.at(-1)?.model,
+      ...(last.task_id ? { task_id: last.task_id } : {}),
+      ...(entities ? { entities } : {}),
+    } : {}),
     ...(run.confirmation ? { confirmation: run.confirmation } : {}),
-    ...(!['delivered', 'failed', 'no_compatible_model', 'attempt_limit', 'upload_rejected'].includes(run.status)
+    ...(!['delivered', 'failed', 'no_compatible_model', 'attempt_limit', 'upload_rejected', 'entity_selection_required'].includes(run.status)
       ? { next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record,
         ...(run.confirmation ? ['--confirm', run.confirmation.token] : []), '--wait-seconds', '30'] } } : {}),
   };
 }
 
 async function available(client: AihubmaxClient, candidate: Candidate): Promise<string | undefined> {
-  if (candidate.protocol === 'native-music') return undefined; // Native model IDs have a separate protocol.
-  if (candidate.protocol === 'understanding') {
-    const model = (await client.listLlmModels()).find(row => row.id === candidate.model);
-    if (!model) return 'Model is not visible in the current LLM capability registry.';
-    const content = candidate.params!.content as Array<{ type: string }>;
-    const capabilities = content.map(part => part.type.replace('_url', '').replace('image', 'vision'));
-    if (!model.capabilities || capabilities.some(type => !model.capabilities!.includes(type))) return 'The model does not declare all required media capabilities.';
-    return undefined;
-  }
-  return generationModelAvailable(await client.listLiveModels(), candidate.model, candidate.params ?? {})
-    ? undefined : 'The model and requested variant are not visible to the current account.';
+  if (candidate.protocol === 'gemini-native' && candidate.model === 'lyria-3-pro-preview') return undefined;
+  const live = await client.listLiveModels();
+  if (generationModelAvailable(live, candidate.model, candidate.params ?? {})) return undefined;
+  try {
+    const pricing = await client.getPricing();
+    const diag = diagnoseUnavailableModel(candidate.model, pricing.models.get(candidate.model), live);
+    if (diag) return `${diag.reason} ${diag.next_step}`;
+  } catch { /* Fall back to generic message if /api/pricing is unreachable. */ }
+  return 'The model is not visible to the current API key (/v1/models). Check key groups with aihub-setting.';
 }
 
 /** A terminal task failure is distinct from a failed request, query or download. */
@@ -86,9 +117,6 @@ function disposition(result: Record<string, unknown>): 'next' | 'stop' | 'recove
   if (result.status === 'delivered') return 'done';
   if (result.status === 'transcription_failed') return 'stop';
   if (result.status === 'remote_failed') {
-    // The task is terminal, but an explicit error may be account/input/policy-wide.
-    // Gateway public_task_error maps exhausted model channels/credentials to model_unavailable.
-    // Content policy, timeout and unclassified service errors must not be treated as model failures.
     const error = result.error as { code?: string } | undefined;
     return !error || ['model_not_support_capability', 'model_unavailable'].includes(error.code ?? '') ? 'next' : 'stop';
   }
@@ -99,15 +127,35 @@ function disposition(result: Record<string, unknown>): 'next' | 'stop' | 'recove
   return 'recover';
 }
 
-export async function startRun(cfg: LoadedConfig, request: Record<string, unknown>, outputDir: string, waitSeconds: number) {
-  const plan = sanitized(selectionPlan(cfg, request), [cfg.apiKey]);
+export async function startRun(
+  cfg: LoadedConfig,
+  request: Record<string, unknown>,
+  outputDir: string,
+  waitSeconds: number,
+  planOpts: SelectionPlanOptions = {},
+) {
+  const plan = sanitized(await selectionPlan(cfg, request, planOpts), [cfg.apiKey]);
   const id = randomUUID();
   const { record } = await createTask(outputDir, cfg.skill, 'aihub-run', 'run.json', [cfg.apiKey]);
   assertOutsideInstallation(record);
-  const run: RunRecord = { schema_version: 1, kind: 'aihub-run', id, created_at: new Date().toISOString(),
-    skill: cfg.skill, service_url: cfg.baseUrl, credential_id: credentialId(cfg.apiKey),
-    plan, plan_hash: hash(plan), cursor: 0, status: 'ready', attempts: [], approvals: [] };
+  const needsSelection = plan.candidates.length > 0 && plan.candidates.every(c => Boolean(c.entity_selection_required));
+  const run: RunRecord = {
+    schema_version: 1,
+    kind: 'aihub-run',
+    id,
+    created_at: new Date().toISOString(),
+    skill: cfg.skill,
+    service_url: cfg.baseUrl,
+    credential_id: credentialId(cfg.apiKey),
+    plan,
+    plan_hash: hash(plan),
+    cursor: 0,
+    status: needsSelection ? 'entity_selection_required' : 'ready',
+    attempts: [],
+    approvals: [],
+  };
   await saveRun(cfg, record, run);
+  if (needsSelection) return output(run, record);
   return continueRun(cfg, record, waitSeconds);
 }
 
@@ -120,7 +168,6 @@ export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, r
     const candidate = run.plan.candidates[run.cursor];
     const inputs = run.plan.request.inputs?.audios;
     const transcriptionRecord = join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json');
-    // Earlier releases stopped the outer attempt after a definite upload rejection.
     const previousRejection = run.status === 'failed' && attempt?.state === 'finished' && attempt.result?.status === 'upload_rejected';
     const activeUpload = attempt?.state === 'active' && !['failed', 'delivered', 'attempt_limit', 'no_compatible_model'].includes(run.status);
     if (cfg.skill !== 'aihub-audio' || run.confirmation || !candidate?.transcription || !candidate.params ||
@@ -131,15 +178,15 @@ export async function recoverRunUpload(cfg: LoadedConfig, recordInput: string, r
     const fragment = await recoverAudioUpload(cfg, transcriptionRecord, run.id, {
       model: candidate.model, params: candidate.params, inputs, service_url: run.service_url, credential_id: run.credential_id,
     }, recovery, previousRejection);
-    // Save the child first. Repeating recovery after an interruption between the two
-    // writes verifies the same receipt or retry and completes reopening the parent.
     if (previousRejection) {
       attempt.state = 'active';
       run.status = 'upload_recovery_ready';
       await saveRun(cfg, record, run);
     }
-    return { schema_version: 1, status: 'upload_recovery_ready', run_record: record, transcription_record: transcriptionRecord,
-      fragment_index: fragment, next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record, '--wait-seconds', '30'] } };
+    return {
+      schema_version: 1, status: 'upload_recovery_ready', run_record: record, transcription_record: transcriptionRecord,
+      fragment_index: fragment, next_action: { command: 'continue', args: ['--skill', run.skill, '--record', record, '--wait-seconds', '30'] },
+    };
   });
 }
 
@@ -153,7 +200,9 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
     const expectedToken = (index: number) => hash({ plan: run.plan_hash, index, candidate: run.plan.candidates[index] });
     if (run.confirmation && (run.confirmation.index !== run.cursor || run.confirmation.token !== expectedToken(run.cursor) ||
       run.confirmation.model !== run.plan.candidates[run.cursor]?.model ||
-      hash(run.confirmation.params) !== hash(run.plan.candidates[run.cursor]?.params))) throw new Error('The saved confirmation no longer matches this candidate and request.');
+      hash(run.confirmation.params) !== hash(run.plan.candidates[run.cursor]?.params))) {
+      throw new Error('The saved confirmation no longer matches this candidate and request.');
+    }
     if (confirmation) {
       if (!run.confirmation || confirmation !== run.confirmation.token) throw new Error('Confirmation does not match the pending model and parameters.');
       run.approvals.push(confirmation);
@@ -161,31 +210,39 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
       run.status = 'ready';
       await saveRun(cfg, record, run);
     } else if (run.confirmation) return output(run, record);
-    if (['delivered', 'failed', 'no_compatible_model', 'attempt_limit'].includes(run.status)) return output(run, record);
+    if (['delivered', 'failed', 'no_compatible_model', 'attempt_limit', 'entity_selection_required'].includes(run.status)) return output(run, record);
 
     const client = new AihubmaxClient(cfg);
-    // One invocation has one shared wait budget; moving to another model does not reset it.
     const deadline = Date.now() + waitSeconds * 1000;
     const remainingWait = () => Math.max(0, Math.min(600, Math.floor((deadline - Date.now()) / 1000)));
     const finish = async (status: string) => { run.status = status; await saveRun(cfg, record, run); return output(run, record); };
+
     while (run.cursor < run.plan.candidates.length) {
       const candidate = run.plan.candidates[run.cursor]!;
       let attempt = run.attempts.find(row => row.index === run.cursor);
-      const transcribe = () => runTranscription(cfg, { model: candidate.model, params: candidate.params!,
-        inputs: run.plan.request.inputs!.audios!, outputDir: join(dirname(record), `attempt-${run.cursor+1}`), waitSeconds: remainingWait(),
+      const transcribe = () => runTranscription(cfg, {
+        model: candidate.model,
+        params: candidate.params!,
+        inputs: run.plan.request.inputs!.audios!,
+        outputDir: join(dirname(record), `attempt-${run.cursor + 1}`),
+        waitSeconds: remainingWait(),
         onRecord: async path => { attempt!.audio_record = path; attempt!.state = 'active'; await saveRun(cfg, record, run); },
-        onSubmit: async () => { attempt!.submitted = true; await saveRun(cfg, record, run); } });
+        onSubmit: async () => { attempt!.submitted = true; await saveRun(cfg, record, run); },
+      });
       if (attempt?.state === 'active') {
         if (attempt.audio_record) {
-          if (!candidate.transcription || attempt.audio_record !== join(dirname(record), `attempt-${run.cursor+1}`, 'transcription.json')) throw new Error('Transcription record does not belong to this candidate.');
+          if (!candidate.transcription || attempt.audio_record !== join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json')) {
+            throw new Error('Transcription record does not belong to this candidate.');
+          }
           attempt.result = await transcribe();
         } else if (attempt.task_record) {
           const childPath = relative(dirname(record), attempt.task_record);
-          if (!isAbsolute(attempt.task_record) || !childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath)) throw new Error('Attempt record must remain inside this run.');
+          if (!isAbsolute(attempt.task_record) || !childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath)) {
+            throw new Error('Attempt record must remain inside this run.');
+          }
           attempt.result = await resume(cfg, attempt.task_record, remainingWait());
         } else if (!attempt.result) {
-          // A native request may have completed remotely before the process stopped.
-          attempt.result = { status: 'submission_unknown', model: candidate.model, error: 'Native submission outcome is unknown; no automatic repeat or fallback.' };
+          attempt.result = { status: 'submission_unknown', model: candidate.model, error: 'Synchronous submission outcome is unknown; no automatic repeat or fallback.' };
         }
         const action = disposition(attempt.result!);
         await saveRun(cfg, record, run);
@@ -210,7 +267,7 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
         try { rejection = await available(client, candidate); }
         catch (error) {
           attempt.result = { status: 'preflight_failed', model: candidate.model, error: (error as Error).message, failure: failureInfo(error, cfg) };
-          return finish('preflight_failed'); // Registry failure does not prove any individual model unavailable.
+          return finish('preflight_failed');
         }
       }
       if (rejection) {
@@ -223,33 +280,40 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
 
       const token = expectedToken(run.cursor);
       if (run.cursor > 0 && run.plan.policy === 'confirm' && !run.approvals.includes(token)) {
-        run.confirmation = { token, index: run.cursor, model: candidate.model, params: candidate.params!,
-          reason: 'The previous candidate could not complete this request. Confirm this exact replacement model and parameters before submitting.' };
+        run.confirmation = {
+          token, index: run.cursor, model: candidate.model, params: candidate.params!,
+          reason: 'The previous candidate could not complete this request. Confirm this exact replacement model and parameters before submitting.',
+        };
         return finish('confirmation_required');
       }
       const onRecord = async (taskRecord: string) => {
         attempt!.task_record = taskRecord;
         attempt!.state = 'active';
         attempt!.submitted = true;
-        await saveRun(cfg, record, run); // Must succeed before any generation POST.
+        await saveRun(cfg, record, run);
+      };
+      const onSubmit = async () => {
+        attempt!.state = 'active';
+        attempt!.submitted = true;
+        await saveRun(cfg, record, run);
       };
       const outputDir = join(dirname(record), `attempt-${run.cursor + 1}`);
       try {
         const params = candidate.params!;
         if (candidate.transcription) {
           attempt.result = await transcribe();
-        } else if (candidate.protocol === 'generation') {
-          attempt.result = await generate(cfg, { media: candidate.media, model: candidate.model, params, outputDir, waitSeconds: remainingWait(), onRecord, parametersResolved: true });
-        } else if (candidate.protocol === 'understanding') {
-          attempt.result = await understand(cfg, { model: candidate.model, prompt: params.prompt as string,
-            content: params.content as Array<Record<string, unknown>>, outputDir, waitSeconds: remainingWait(),
-            systemPrompt: params.system_prompt as string | undefined, maxTokens: params.max_tokens as number | undefined,
-            temperature: params.temperature as number | undefined, onRecord });
         } else {
-          attempt.result = await nativeMusic(cfg, { model: candidate.model, body: params, outputDir, onSubmit: async () => {
-            attempt!.state = 'active'; attempt!.submitted = true;
-            await saveRun(cfg, record, run);
-          } });
+          attempt.result = await generate(cfg, {
+            media: candidate.media,
+            model: candidate.model,
+            protocol: candidate.protocol,
+            params,
+            outputDir,
+            waitSeconds: remainingWait(),
+            onRecord,
+            onSubmit,
+            parametersResolved: true,
+          });
         }
       } catch (error) {
         if (error instanceof TaskPersistenceError) {
@@ -257,8 +321,10 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
           await saveRun(cfg, record, run);
           return finish('persistence_failed');
         }
-        attempt.result = { status: attempt.submitted ? (error instanceof ApiError && !error.ambiguous ? 'not_submitted' : 'submission_unknown') : 'preflight_failed',
-          model: candidate.model, error: (error as Error).message, failure: failureInfo(error, cfg) };
+        attempt.result = {
+          status: attempt.submitted ? (error instanceof ApiError && !error.ambiguous ? 'not_submitted' : 'submission_unknown') : 'preflight_failed',
+          model: candidate.model, error: (error as Error).message, failure: failureInfo(error, cfg),
+        };
         await saveRun(cfg, record, run);
         return finish(String(attempt.result.status));
       }

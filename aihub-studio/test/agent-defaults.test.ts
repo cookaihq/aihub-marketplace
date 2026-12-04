@@ -89,13 +89,18 @@ test('public CLI has a working offline entry and every Skill names its shared wo
   const result = spawnSync(process.execPath, [resolve('scripts/aihub.mjs'), 'default-skills', '--skill', 'aihub-image', '--agent', 'workbuddy'], { cwd: root, env, encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(JSON.parse(result.stdout).status, 'review_required');
-  for (const skill of ['image', 'video', 'audio', 'music', 'understanding']) {
+  for (const skill of ['image', 'video', 'audio', 'music']) {
     const doc = readFileSync(resolve(`skills/aihub-${skill}/SKILL.md`), 'utf8');
     assert.match(doc, /默认 Skill 检查与提醒/);
     const version = /^metadata:\r?\n  version: "([^"]+)"\r?$/m.exec(doc)?.[1];
     assert.match(version ?? '', /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/);
     assert.ok(doc.includes(`description: v${version}｜`));
   }
+  const settingDoc = readFileSync(resolve('skills/aihub-setting/SKILL.md'), 'utf8');
+  const settingVersion = /^metadata:\r?\n  version: "([^"]+)"\r?$/m.exec(settingDoc)?.[1];
+  assert.match(settingVersion ?? '', /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+  assert.ok(settingDoc.includes(`description: v${settingVersion}｜`));
+  assert.equal(existsSync(resolve('skills/aihub-understanding/SKILL.md')), false);
 }));
 test('saving through a dangling settings symlink preserves the link and creates its target', () => fixture(root => {
   const directory = join(root, '.config/aihub-studio');

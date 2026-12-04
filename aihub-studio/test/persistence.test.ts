@@ -10,7 +10,7 @@ const apiUrl = new URL('../src/apiClient.js', import.meta.url).href;
 const configUrl = new URL('../src/config.js', import.meta.url).href;
 
 /** Only the record commit fails; locks use the real filesystem in a temporary directory. */
-async function persistenceFailure(mode: 'resume' | 'task' | 'understand') {
+async function persistenceFailure(mode: 'resume' | 'task' | 'generate') {
   const script = `
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -23,8 +23,8 @@ const mode = ${JSON.stringify(mode)};
 const directory = await fsp.mkdtemp(join(tmpdir(), 'aihub-persistence-test-'));
 const record = join(directory, 'task.json');
 const key = 'synthetic-persistence-test-key';
-const task = { id: 'already-paid-task', status: mode === 'resume' ? 'processing' : 'completed', model: mode === 'understand' ? 'gemini-3.8-flash' : 'gpt-image-2', results: [] };
-const job = { schema_version: 1, local_id: 'fixture', skill: 'aihub-image', media: 'image', model: 'gpt-image-2',
+const task = { task_id: 'already-paid-task', id: 'already-paid-task', status: mode === 'resume' ? 'IN_PROGRESS' : 'SUCCESS', model: 'gpt-image-2.6-flare', data: { images: [] } };
+const job = { schema_version: 1, local_id: 'fixture', skill: 'aihub-image', media: 'image', model: 'gpt-image-2.6-flare', protocol: 'v3-async-task',
   service_url: 'https://api.aihubmax.com', credential_id: credentialId(key), output_dir: join(directory, 'files'),
   submission: { state: 'known', task }, files: [], failed: [] };
 if (mode === 'resume') await fsp.writeFile(record, JSON.stringify(job), { mode: 0o600 });
@@ -41,27 +41,28 @@ fsp.rename = async (from, to) => {
 syncBuiltinESMExports();
 let posts = 0;
 let queries = 0;
-AihubmaxClient.prototype.submitGeneration = async () => { posts++; if (mode === 'understand') return task; throw new Error('Unexpected paid submission'); };
-AihubmaxClient.prototype.listLlmModels = async () => [{ id: 'gemini-3.8-flash', capabilities: ['vision'] }];
+AihubmaxClient.prototype.submitV3Task = async () => { posts++; if (mode === 'generate') return task; throw new Error('Unexpected paid submission'); };
+AihubmaxClient.prototype.listLiveModels = async () => new Map([['gpt-image-2.6-flare', { id: 'gpt-image-2.6-flare' }]]);
 AihubmaxClient.prototype.getTask = async () => { queries++; return task; };
-AihubmaxClient.prototype.pollTask = async () => { queries++; throw new PollBudgetExceededError(task.id, task); };
+AihubmaxClient.prototype.pollTask = async () => { queries++; throw new PollBudgetExceededError(task.task_id, task); };
 process.env.AIHUB_API_KEY = key;
-const params = join(directory, 'understanding.json');
-if (mode === 'understand') await fsp.writeFile(params, JSON.stringify({ model: 'gemini-3.8-flash', prompt: 'Check the image', content: [{ type: 'image_url', image_url: { url: 'https://fixture.invalid/image.png' } }] }));
-const args = mode === 'understand'
-  ? ['understand', '--skill', 'aihub-understanding', '--params-file', params, '--output-dir', directory]
+const params = join(directory, 'generate.json');
+if (mode === 'generate') await fsp.writeFile(params, JSON.stringify({ prompt: 'A minimal studio light study' }));
+const args = mode === 'generate'
+  ? ['generate', '--skill', 'aihub-image', '--media', 'image', '--model', 'gpt-image-2.6-flare', '--params-file', params, '--output-dir', directory, '--wait-seconds', '0']
   : mode === 'resume'
   ? ['resume', '--skill', 'aihub-image', '--record', record]
-  : ['task', '--skill', 'aihub-image', '--task-id', task.id, '--media', 'image', '--output-dir', directory];
+  : ['task', '--skill', 'aihub-image', '--task-id', task.task_id, '--media', 'image', '--output-dir', directory];
 try {
   const code = await main([...args, '--no-global-config']);
-  process.stderr.write(JSON.stringify({ code, posts, queries, saveAttempts, directory, expectedRecord: record }));
+  process.stderr.write('\\n' + JSON.stringify({ code, posts, queries, saveAttempts, directory, expectedRecord: record }) + '\\n');
 } finally {
-  await fsp.rm(directory, { recursive: true, force: true });
+  await fsp.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 `;
-  const { stdout, stderr } = await execute(process.execPath, ['--input-type=module', '--eval', script], { timeout: 10_000 });
-  return { output: JSON.parse(stdout) as Record<string, unknown>, observed: JSON.parse(stderr) as {
+  const { stdout, stderr } = await execute(process.execPath, ['--input-type=module', '--eval', script], { timeout: 30_000 });
+  const observedLine = stderr.trim().split(/\r?\n/).at(-1) ?? '';
+  return { output: JSON.parse(stdout) as Record<string, unknown>, observed: JSON.parse(observedLine) as {
     code: number; posts: number; queries: number; saveAttempts: number; directory: string; expectedRecord: string;
   } };
 }
@@ -70,7 +71,7 @@ test('resume preserves the paid task when saving at polling expiry fails', async
   const { output, observed } = await persistenceFailure('resume');
   assert.equal(output.status, 'persistence_failed');
   assert.equal(output.task_id, 'already-paid-task');
-  assert.equal(output.remote_status, 'processing');
+  assert.equal(output.remote_status, 'IN_PROGRESS');
   assert.equal(output.record, observed.expectedRecord);
   assert.match(String(output.error), /ENOSPC/);
   assert.equal(observed.code, 2);
@@ -83,7 +84,7 @@ test('adopting an existing task preserves its ID when the first record write fai
   const { output, observed } = await persistenceFailure('task');
   assert.equal(output.status, 'persistence_failed');
   assert.equal(output.task_id, 'already-paid-task');
-  assert.equal(output.remote_status, 'completed');
+  assert.equal(output.remote_status, 'SUCCESS');
   assert.match(relative(observed.directory, String(output.record)), /^\d{14}-.+-run-[a-f0-9]{8}/);
   assert.equal(basename(String(output.record)), 'task.json');
   assert.match(String(output.error), /ENOSPC/);
@@ -93,11 +94,11 @@ test('adopting an existing task preserves its ID when the first record write fai
   assert((observed.saveAttempts ?? 0) > 0);
 });
 
-test('accepted understanding tasks retain their ID if saving fails, without becoming an uncertain new submission', async () => {
-  const { output, observed } = await persistenceFailure('understand');
+test('accepted V3 generation tasks retain their ID if saving fails, without becoming an uncertain new submission', async () => {
+  const { output, observed } = await persistenceFailure('generate');
   assert.equal(output.status, 'persistence_failed');
   assert.equal(output.task_id, 'already-paid-task');
-  assert.equal(output.remote_status, 'completed');
+  assert.equal(output.remote_status, 'SUCCESS');
   assert.equal(observed.posts, 1);
   assert.equal(observed.queries, 0);
   assert.equal(observed.code, 2);

@@ -20,23 +20,92 @@ export interface LoadedConfig extends Config {
   elevenlabs?: { defaultVoiceId?: string; favoriteVoiceIds: string[]; sources: Record<string, string> };
   feedback?: { threshold: number; supportUrl?: string; sources: Record<string, string> };
 }
+export interface LoadedAccountConfig {
+  skill: string;
+  baseUrl: string;
+  accessToken: string;
+  feishuWebhookUrl?: string;
+  sources: {
+    AIHUB_ACCESS_TOKEN: string;
+    AIHUB_FEISHU_WEBHOOK_URL?: string;
+  };
+  directories: ConfigDirectories;
+  globalEnabled: boolean;
+}
+
 const BEHAVIOR_DEFAULTS: Record<string, string> = {
   AIHUB_ERROR_REPORT_THRESHOLD: '3',
 };
 const BEHAVIOR_KEYS = [...Object.keys(BEHAVIOR_DEFAULTS), 'AIHUB_SUPPORT_URL'];
 const KEYS = ['AIHUB_API_KEY'] as const;
+export const ACCOUNT_KEYS = ['AIHUB_ACCESS_TOKEN', 'AIHUB_FEISHU_WEBHOOK_URL'] as const;
+export const BUNDLED_SKILLS = ['aihub-image', 'aihub-video', 'aihub-audio', 'aihub-music', 'aihub-setting'] as const;
 export const MODEL_KEYS: Record<string, string> = Object.fromEntries(
-  ['image', 'video', 'audio', 'music', 'understanding'].map(kind => [`aihub-${kind}`, `AIHUB_${kind.toUpperCase()}_MODELS`]),
+  ['image', 'video', 'audio', 'music'].map(kind => [`aihub-${kind}`, `AIHUB_${kind.toUpperCase()}_MODELS`]),
 );
 const SELECTION_KEYS = ['AIHUB_MODEL_FALLBACK_POLICY', 'AIHUB_MODEL_MAX_ATTEMPTS'];
 export const ELEVEN_PREFERENCE_KEYS = [ELEVEN_DEFAULT_VOICE_KEY, ELEVEN_FAVORITES_KEY];
 export const DIRECTORY_KEYS = ['AIHUB_GLOBAL_CONFIG_DIR', 'AIHUB_PROJECT_CONFIG_DIR'] as const;
-const DECLARED_KEYS = new Set<string>([...KEYS, ...DIRECTORY_KEYS, ...Object.values(MODEL_KEYS), ...SELECTION_KEYS, ...BEHAVIOR_KEYS, MINIMAX_DEFAULT_VOICE_KEY, ...ELEVEN_PREFERENCE_KEYS]);
+// Retired keys (AIHUB_UNDERSTANDING_MODELS, AIHUB_RESULT_CHECK_*, AIHUB_BASE_URL) are
+// intentionally omitted from DECLARED_KEYS so parseEnv silently ignores them in legacy .env files.
+const DECLARED_KEYS = new Set<string>([
+  ...KEYS,
+  ...ACCOUNT_KEYS,
+  ...DIRECTORY_KEYS,
+  ...Object.values(MODEL_KEYS),
+  ...SELECTION_KEYS,
+  ...BEHAVIOR_KEYS,
+  MINIMAX_DEFAULT_VOICE_KEY,
+  ...ELEVEN_PREFERENCE_KEYS,
+]);
+const DELETABLE_CREDENTIAL_KEYS = new Set<string>(['AIHUB_API_KEY', 'AIHUB_ACCESS_TOKEN', 'AIHUB_FEISHU_WEBHOOK_URL']);
 // Stable Plugin manifest name; independent of the installation directory or host Agent.
-const PLUGIN_NAME = 'aihub-studio';
+export const PLUGIN_NAME = 'aihub-studio';
 // Fixed service identity shared by all Skills; configuration cannot redirect it.
 export const AIHUB_SERVICE_URL = 'https://api.aihubmax.com';
 export const CREDENTIAL_SETUP_HINT = 'Follow references/credential-setup.md: launch this Plugin\'s bundled configuration center and give the user its clickable link. Preserve caller, cwd, global option, save scope and business submission state; after saving, recheck with the original loader before resuming the authorized task. Local inspection never authorizes a business retry.';
+export const ACCOUNT_SETUP_HINT = 'Launch the standalone account page (`scripts/ui.py start --page account --skill aihub-setting`) or inject AIHUB_ACCESS_TOKEN temporarily in process environment. Create a PAT in AIhub Console → 个人设置 → 访问令牌 with minimum required scopes: `profile:read` for balance checks, plus `api_key:read`, `api_key:write`, `api_key:reveal` for API key management. After saving, recheck via `config-check --skill aihub-setting`.';
+
+export function maskSecret(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '****';
+  return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
+}
+
+export function maskWebhookUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    const maskedPath = url.pathname.replace(/(\/hook\/)([^/]+)$/i, '$1****');
+    url.pathname = maskedPath === url.pathname
+      ? url.pathname.replace(/\/[^/]+$/, '/****')
+      : maskedPath;
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return maskSecret(trimmed);
+  }
+}
+
+export function validateFeishuWebhookUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return false;
+    const host = url.hostname.toLowerCase();
+    const allowedHost = host === 'open.feishu.cn' || host.endsWith('.feishu.cn')
+      || host === 'open.larksuite.com' || host.endsWith('.larksuite.com')
+      || host === 'open.larkoffice.com' || host.endsWith('.larkoffice.com');
+    if (!allowedHost) return false;
+    return /^\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]{8,}$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
 
 export function parseEnv(text: string): Record<string, string> {
   const values: Record<string, string> = {};
@@ -72,7 +141,7 @@ export interface ConfigInspection {
   directories: ConfigDirectories;
   layers: Array<{ path: string; revision: string | null; error?: string }>;
   environment: Record<string, string | null>;
-  fields: Record<string, { source: string; present: boolean; problem?: string }>;
+  fields: Record<string, { source: string; present: boolean; problem?: string; masked?: string }>;
   problems: Array<{ key?: string; source: string; reason: string }>;
   next_step?: string;
 }
@@ -84,7 +153,9 @@ export function resolveConfiguration(options: ConfigOptions) {
   const { skill, useGlobalConfig = true, env = process.env } = options;
   const cwd = resolve(options.cwd ?? process.cwd());
   const homeDirectory = resolve(options.homeDirectory ?? homedir());
-  if (skill !== null && !Object.hasOwn(MODEL_KEYS, skill)) throw new Error('A valid caller Skill from the bundled Skills or explicit null is required.');
+  if (skill !== null && !(BUNDLED_SKILLS as readonly string[]).includes(skill)) {
+    throw new Error('A valid caller Skill from the bundled Skills or explicit null is required.');
+  }
   const identity = (path: string) => {
     let target = resolve(path);
     try { target = realpathSync(target); } catch { /* Missing files still have a lexical identity. */ }
@@ -141,7 +212,7 @@ export function resolveConfiguration(options: ConfigOptions) {
   }
   const deletion = options.deletion;
   if (deletion && (!paths.some(path => identity(path) === identity(deletion.path)) || !deletion.fields.length ||
-      deletion.fields.some(key => key !== 'AIHUB_API_KEY') || new Set(deletion.fields).size !== deletion.fields.length)) {
+      deletion.fields.some(key => !DELETABLE_CREDENTIAL_KEYS.has(key)) || new Set(deletion.fields).size !== deletion.fields.length)) {
     throw new Error('Deletion preview requires a known configuration path and declared credential fields.');
   }
   for (const path of paths) {
@@ -153,22 +224,34 @@ export function resolveConfiguration(options: ConfigOptions) {
   for (const { values: _values, ...file } of cache.values()) files.push(file);
   const values: Record<string, string> = {};
   const sources = {} as LoadedConfig['sources'];
+  const accountSources: Record<string, string> = {};
   const selectionSources: Record<string, string> = {};
   const modelKey = skill ? MODEL_KEYS[skill] : undefined;
   const speechKeys = skill === 'aihub-audio' ? [MINIMAX_DEFAULT_VOICE_KEY, ...ELEVEN_PREFERENCE_KEYS] : [];
-  for (const key of [...KEYS, ...(modelKey ? [modelKey] : []), ...SELECTION_KEYS, ...BEHAVIOR_KEYS, ...speechKeys]) {
+  for (const key of [...KEYS, ...ACCOUNT_KEYS, ...(modelKey ? [modelKey] : []), ...SELECTION_KEYS, ...BEHAVIOR_KEYS, ...speechKeys]) {
     for (const layer of layers) {
       if (layer.values[key]?.trim()) {
         values[key] = layer.values[key]!;
         if (key === 'AIHUB_API_KEY') sources[key] = layer.name;
+        else if ((ACCOUNT_KEYS as readonly string[]).includes(key)) accountSources[key] = layer.name;
         else selectionSources[key] = layer.name;
         break;
       }
     }
   }
   const fields: ConfigInspection['fields'] = Object.fromEntries(KEYS.map(key => [key, {
-    source: sources[key] ?? 'missing', present: Boolean(values[key]),
+    source: sources[key] ?? 'missing',
+    present: Boolean(values[key]),
+    ...(values[key] ? { masked: maskSecret(values[key]!) } : {}),
   }]));
+  for (const key of ACCOUNT_KEYS) {
+    const val = values[key];
+    fields[key] = {
+      source: accountSources[key] ?? 'missing',
+      present: Boolean(val),
+      ...(val ? { masked: key === 'AIHUB_FEISHU_WEBHOOK_URL' ? maskWebhookUrl(val) : maskSecret(val) } : {}),
+    };
+  }
   for (const key of [...BEHAVIOR_KEYS, ...speechKeys]) {
     if (!values[key] && BEHAVIOR_DEFAULTS[key]) { values[key] = BEHAVIOR_DEFAULTS[key]!; selectionSources[key] = 'built-in default'; }
     fields[key] = { source: selectionSources[key] ?? 'missing', present: Boolean(values[key]) };
@@ -195,16 +278,30 @@ export function resolveConfiguration(options: ConfigOptions) {
       if (!['http:', 'https:'].includes(support.protocol) || support.username || support.password || support.search || support.hash) throw new Error();
     } catch { invalid('AIHUB_SUPPORT_URL', 'expected_http_url_without_credentials_query_or_fragment'); }
   }
-  if (!values.AIHUB_API_KEY) {
-    fields.AIHUB_API_KEY!.problem = 'missing';
-    problems.push({ key: 'AIHUB_API_KEY', source: 'missing', reason: 'missing' });
+  if (values.AIHUB_FEISHU_WEBHOOK_URL && !validateFeishuWebhookUrl(values.AIHUB_FEISHU_WEBHOOK_URL)) {
+    invalid('AIHUB_FEISHU_WEBHOOK_URL', 'expected_feishu_webhook_https_url');
   }
+  const isAccountSkill = skill === 'aihub-setting';
+  if (isAccountSkill) {
+    if (!values.AIHUB_ACCESS_TOKEN) {
+      fields.AIHUB_ACCESS_TOKEN!.problem = 'missing';
+      problems.push({ key: 'AIHUB_ACCESS_TOKEN', source: 'missing', reason: 'missing' });
+    }
+  } else {
+    if (!values.AIHUB_API_KEY) {
+      fields.AIHUB_API_KEY!.problem = 'missing';
+      problems.push({ key: 'AIHUB_API_KEY', source: 'missing', reason: 'missing' });
+    }
+  }
+  const nextStep = isAccountSkill
+    ? (!values.AIHUB_ACCESS_TOKEN ? ACCOUNT_SETUP_HINT : undefined)
+    : (!values.AIHUB_API_KEY ? CREDENTIAL_SETUP_HINT : undefined);
   const inspection: ConfigInspection = {
     schema: 'secret-book.config-inspection/v1', status: problems.length ? 'configuration_required' : 'ok',
     consumer: { kind: 'plugin', name: PLUGIN_NAME }, skill, cwd, global_enabled: useGlobalConfig, directories,
     layers: files, fields, problems,
-    ...(!values.AIHUB_API_KEY ? { next_step: CREDENTIAL_SETUP_HINT } : {}),
-    environment: Object.fromEntries([...KEYS, ...BEHAVIOR_KEYS, ...speechKeys].map(key => [key, env[key]?.trim() ? credentialId(env[key]!) : null])),
+    ...(nextStep ? { next_step: nextStep } : {}),
+    environment: Object.fromEntries([...KEYS, ...ACCOUNT_KEYS, ...BEHAVIOR_KEYS, ...speechKeys].map(key => [key, env[key]?.trim() ? credentialId(env[key]!) : null])),
   };
   // Private UI consumers need each file's explicit values as well as the winner.
   // Keep inspectConfig's public, value-free contract unchanged; never expose the
@@ -213,7 +310,7 @@ export function resolveConfiguration(options: ConfigOptions) {
     { path: 'environment', values: Object.fromEntries([...DECLARED_KEYS].filter(key => env[key] !== undefined).map(key => [key, env[key]])) },
     ...files.filter(file => paths.includes(file.path)).map(file => ({ ...file, values: layers.find(layer => layer.name === file.path)?.values ?? {} })),
   ];
-  return { values, sources, selectionSources, modelKey, inspection, layerValues, directories };
+  return { values, sources, accountSources, selectionSources, modelKey, inspection, layerValues, directories };
 }
 
 /** Read the same layers as loadConfig, including failures. Never returns credential values. */
@@ -222,10 +319,11 @@ export function inspectConfig(options: ConfigOptions, credentialsOnly = false): 
   if (!credentialsOnly) return inspection;
   // The shared inspection contract requires the declared keys to match the report.
   // Preserve every layer revision so confirmation still detects concurrent edits.
-  const problems = inspection.problems.filter(problem => !problem.key || problem.key === 'AIHUB_API_KEY');
+  const primaryKey = options.skill === 'aihub-setting' ? 'AIHUB_ACCESS_TOKEN' : 'AIHUB_API_KEY';
+  const problems = inspection.problems.filter(problem => !problem.key || problem.key === primaryKey);
   return { ...inspection, status: problems.length ? 'configuration_required' : 'ok', problems,
-    fields: { AIHUB_API_KEY: inspection.fields.AIHUB_API_KEY! },
-    environment: { AIHUB_API_KEY: inspection.environment.AIHUB_API_KEY ?? null } };
+    fields: { [primaryKey]: inspection.fields[primaryKey]! },
+    environment: { [primaryKey]: inspection.environment[primaryKey] ?? null } };
 }
 
 export function loadConfig(options: ConfigOptions): LoadedConfig {
@@ -234,7 +332,9 @@ export function loadConfig(options: ConfigOptions): LoadedConfig {
   const unreadable = inspection.problems.find(problem => problem.reason === 'unreadable');
   if (unreadable) throw new ConfigurationError(`Cannot read configuration file: ${unreadable.source}`, inspection);
   if (!values.AIHUB_API_KEY) throw new ConfigurationError(`Missing AIHUB_API_KEY. ${CREDENTIAL_SETUP_HINT} Global configuration is ${inspection.global_enabled ? 'enabled automatically' : 'disabled by --no-global-config'}. Run config-check to inspect the calling project's files and ~/.config/${PLUGIN_NAME}/.`, inspection);
-  if (inspection.problems.length) throw new ConfigurationError(inspection.problems.map(p => `${p.key}: ${p.reason}`).join('; '), inspection);
+  // Media creation commands ignore account-only webhook validation problems so business workflows stay decoupled.
+  const creationProblems = inspection.problems.filter(p => p.key !== 'AIHUB_ACCESS_TOKEN' && p.key !== 'AIHUB_FEISHU_WEBHOOK_URL');
+  if (creationProblems.length) throw new ConfigurationError(creationProblems.map(p => `${p.key}: ${p.reason}`).join('; '), inspection);
   const policy = (values.AIHUB_MODEL_FALLBACK_POLICY?.trim() || 'auto') as FallbackPolicy;
   if (!['auto', 'confirm', 'off', 'preflight_only'].includes(policy)) throw new Error('AIHUB_MODEL_FALLBACK_POLICY must be auto, confirm, off or preflight_only.');
   let models: string[] | undefined;
@@ -271,15 +371,50 @@ export function loadConfig(options: ConfigOptions): LoadedConfig {
     modelSelection: { ...(models ? { models } : {}), policy, ...(maxAttempts ? { maxAttempts } : {}), sources: selectionSources } };
 }
 
+/** Load PAT and optional Feishu webhook for account management commands without touching AIHUB_API_KEY. */
+export function loadAccountConfig(options: ConfigOptions & { requireToken?: boolean }): LoadedAccountConfig {
+  const requireToken = options.requireToken ?? true;
+  const skill = options.skill ?? 'aihub-setting';
+  const resolved = resolveConfiguration({ ...options, skill });
+  const { values, accountSources, inspection, directories } = resolved;
+  const unreadable = inspection.problems.find(problem => problem.reason === 'unreadable');
+  if (unreadable) throw new ConfigurationError(`Cannot read configuration file: ${unreadable.source}`, inspection);
+  if (requireToken && !values.AIHUB_ACCESS_TOKEN) {
+    throw new ConfigurationError(
+      `Missing AIHUB_ACCESS_TOKEN. ${ACCOUNT_SETUP_HINT} Global configuration is ${inspection.global_enabled ? 'enabled automatically' : 'disabled by --no-global-config'}.`,
+      inspection,
+    );
+  }
+  const accountProblems = inspection.problems.filter(p =>
+    p.key === 'AIHUB_ACCESS_TOKEN' || p.key === 'AIHUB_FEISHU_WEBHOOK_URL' || p.reason === 'expected_absolute_config_directory');
+  if (requireToken && accountProblems.length) {
+    throw new ConfigurationError(accountProblems.map(p => `${p.key}: ${p.reason}`).join('; '), inspection);
+  }
+  return {
+    skill,
+    baseUrl: AIHUB_SERVICE_URL,
+    accessToken: values.AIHUB_ACCESS_TOKEN ?? '',
+    ...(values.AIHUB_FEISHU_WEBHOOK_URL ? { feishuWebhookUrl: values.AIHUB_FEISHU_WEBHOOK_URL.trim() } : {}),
+    sources: {
+      AIHUB_ACCESS_TOKEN: accountSources.AIHUB_ACCESS_TOKEN ?? 'missing',
+      ...(accountSources.AIHUB_FEISHU_WEBHOOK_URL ? { AIHUB_FEISHU_WEBHOOK_URL: accountSources.AIHUB_FEISHU_WEBHOOK_URL } : {}),
+    },
+    directories,
+    globalEnabled: inspection.global_enabled,
+  };
+}
+
 export function credentialId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
 }
 
-/** Use before logging or persisting remote data. Never put API keys in argv. */
+/** Use before logging or persisting remote data. Never put API keys or PATs in argv. */
 export function redact(text: string, secrets: string[] = []): string {
   let clean = text;
   for (const secret of secrets) if (secret) clean = clean.split(secret).join('[redacted]');
-  return clean.replace(/(https?:\/\/[^\s/:]+:)[^@\s]+@/g, '$1***@')
+  return clean
+    .replace(/(https?:\/\/[^\s/:]+:)[^@\s]+@/g, '$1***@')
+    .replace(/(https:\/\/[^\s/]+\/open-apis\/bot\/v2\/hook\/)[A-Za-z0-9_-]+/gi, '$1****')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]');
 }
 
@@ -288,7 +423,7 @@ export function sanitized<T>(value: T, secrets: string[]): T {
     if (typeof item === 'string') return redact(item, secrets);
     if (Array.isArray(item)) return item.map(visit);
     if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).map(([key, entry]) =>
-      [key, /^(api[_-]?key|authorization|password|secret|access_token)$/i.test(key) ? '[redacted]' : visit(entry)],
+      [key, /^(api[_-]?key|authorization|password|secret|access[_-]?token|full[_-]?key|feishu[_-]?webhook[_-]?url|webhook[_-]?url)$/i.test(key) ? '[redacted]' : visit(entry)],
     ));
     return item;
   };

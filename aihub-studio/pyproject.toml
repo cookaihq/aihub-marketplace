@@ -1,6 +1,6 @@
 [project]
 name = "aihub-studio-ui"
-version = "7.0.0"
+version = "8.0.0"
 requires-python = ">=3.13"
 dependencies = ["markdown-it-py==4.0.0"]
 

@@ -10,9 +10,9 @@ test('new tasks have distinct named folders; continuing keeps creator and dedupl
   try {
     const context = join(directory, 'context.json');
     await writeFile(context, JSON.stringify({ host: 'Codex', conversation_id: 'created-session', agent_id: 'writer' }));
-    const first = await withArtifactContext(context, '抖音评论分析', () => createTask(directory, 'aihub-understanding', 'aihub-job', 'task.json'));
-    const second = await withArtifactContext(context, '抖音评论分析', () => createTask(directory, 'aihub-understanding', 'aihub-job', 'task.json'));
-    assert.match(basename(first.root), /^\d{14}-抖音评论分析-run-[a-f0-9]{8}$/);
+    const first = await withArtifactContext(context, '海报概念生成', () => createTask(directory, 'aihub-image', 'aihub-job', 'task.json'));
+    const second = await withArtifactContext(context, '海报概念生成', () => createTask(directory, 'aihub-image', 'aihub-job', 'task.json'));
+    assert.match(basename(first.root), /^\d{14}-海报概念生成-run-[a-f0-9]{8}$/);
     assert.notEqual(first.root, second.root);
     const metadata = join(first.root, 'task-info.json');
     const before = await readTaskInfo(metadata);

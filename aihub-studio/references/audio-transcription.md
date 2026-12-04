@@ -2,7 +2,7 @@
 
 `audio-transcribe` 的 `inputs.audios` 接受本地路径和 HTTP(S) URL；路径相对执行 CLI 时的工作文件夹解析，run 保存绝对路径。将原文件直接交给 `plan/run`，由程序在确定实际候选后处理，不由 Agent 固定时长切片。TTS 和其他任务的输入契约不变。
 
-指定 `scribe-v2` / `scribe-v3` 时先读并遵守 [ElevenLabs 合同](elevenlabs.md#scribe-转写)，使用一个完整输入；以下分段、转换和合并流程仅适用于 Paraformer。
+指定 `scribe_v3/speech-to-text` 时先读并遵守 [ElevenLabs V3 合同](elevenlabs.md#scribe-转写scribe_v3speech-to-text)，使用一个完整输入；以下分段、转换和合并流程仅适用于 Paraformer。
 
 ```json
 {
@@ -38,7 +38,7 @@
 
 `run_record` 是统一恢复入口。`audio-sources/sources.json` 和源快照保存在 run 目录下；`attempt-N/transcription.json` 保存当前模型契约、源与分片哈希、边界、上传结果及各片段 `task.json`。原始结构化结果保留在对应片段任务目录。
 
-每段上传前落盘意图；通过 `aihub-file-upload` 临时上传不占用旧 TempStore 配额。每段生成前落盘任务记录。查询或下载失败时通过原任务 ID 恢复，已完成片段继续用于合并。
+每段上传前落盘意图；通过 `aihub-file-upload` 临时上传不占用旧 TempStore 配额。每段转写统一通过 V3 `POST /v3/task/submit` 提交，并在多分片并发等待期间使用 `POST /v3/task/fetch`（每批 1–50 条）批量刷新活跃分片状态，减少网络往返。查询或下载失败时通过原任务 ID 恢复，已完成片段继续用于合并。
 
 `--wait-seconds` 控制本轮轮询等待，准备超过本轮预算时先保存已准备的分片。流式上传单次最多等待 120 秒。调用方的进程时限需要覆盖实际准备、上传、转写提交和轮询，进程被提前终止可能留下上传或提交不明。可以直接运行 Studio 的 `continue --record ...` 并让进程自然退出。
 

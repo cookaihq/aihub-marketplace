@@ -55,7 +55,7 @@ class Configuration:
         self.package, self.project, self.options = Path(package), Path(project), options
         self.plugin = options['plugin']
         self.environment = environment
-        self.definitions = definitions(self.plugin)
+        self.definitions = definitions(self.plugin, options.get('ui_mode', 'configuration'))
         self.secret = secrets.token_bytes(32)
         extra_lock = (import_module('plugins.aihub-studio.persistence').settings_lock
                       if self.plugin == 'aihub-studio' else None)
@@ -232,7 +232,7 @@ class Configuration:
                             row.update(status='error', message=effective['message'])
             else:
                 load = data.get('models', {}).get(key, shared)
-                source = load['sources'].get(key, load.get('selectionSources', {}).get(key, 'missing'))
+                source = load['sources'].get(key, load.get('accountSources', {}).get(key, load.get('selectionSources', {}).get(key, 'missing')))
                 value = self._typed(field, load['values'].get(key, field.get('default', '')))
                 explicit = source not in ('missing', 'built-in default')
                 effective = dict(source=self._layer_id(source) if explicit else ('default' if 'default' in field else None),
@@ -297,6 +297,20 @@ class Configuration:
         self.transaction.recover()
         return self._state()[0]
 
+    def allowed_editor_paths(self):
+        """Return canonical writable .env paths declared by the current configuration snapshot."""
+        snapshot = self._state()[0]
+        allowed = {}
+        for layer in snapshot['layers']:
+            if layer.get('readonly') or layer.get('scope') == 'process':
+                continue
+            path = Path(layer['path'])
+            if path.name == 'settings.json':
+                continue
+            key = os.path.normcase(os.path.abspath(str(path)))
+            allowed[key] = str(path)
+        return allowed
+
     def _validate(self, field, value):
         kind = field['type']
         valid = {'text': isinstance(value, str), 'select': value in field.get('choices', []),
@@ -322,6 +336,18 @@ class Configuration:
                 _ = url.port
             except ValueError:
                 raise UIError('validation', '支持页面地址须为不含凭证、查询参数和片段的 HTTP(S) 地址。', 422) from None
+        if field['id'] == 'AIHUB_FEISHU_WEBHOOK_URL' and value:
+            try:
+                url = urlsplit(value.strip())
+                host = (url.hostname or '').lower()
+                allowed_host = (host == 'open.feishu.cn' or host.endswith('.feishu.cn')
+                                or host == 'open.larksuite.com' or host.endswith('.larksuite.com')
+                                or host == 'open.larkoffice.com' or host.endswith('.larkoffice.com'))
+                if (url.scheme != 'https' or not allowed_host or url.username or url.password or url.query or url.fragment
+                        or not re.fullmatch(r'/open-apis/bot/v2/hook/[A-Za-z0-9_-]{8,}', url.path)):
+                    raise ValueError()
+            except ValueError:
+                raise UIError('validation', '飞书自定义机器人 Webhook 须为官方飞书/Lark HTTPS 地址（https://open.feishu.cn/open-apis/bot/v2/hook/...）。', 422) from None
         if field.get('required') and (not value or isinstance(value, str) and not value.strip()):
             raise UIError('validation', '请填写 ' + field['label'] + '，或使用“清除”。', 422)
 

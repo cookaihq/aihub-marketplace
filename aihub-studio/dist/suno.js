@@ -1,93 +1,96 @@
-/** Suno v6 public contract: https://docs.aihubmax.com/openapi/zh/suno-music-generation.json */
-export const SUNO_MODELS = new Set(['suno-v6', 'suno-v6-wild', 'suno-v6-mini']);
-export const SUNO_DEFAULT_MODEL = 'suno-v6';
-const FIELDS = new Set(['model', 'mode', 'prompt', 'lyrics', 'style', 'title', 'duration', 'vocal_gender',
-    'style_weight', 'weirdness_constraint', 'style_variation', 'negative_prompt', 'rewrite_lyrics',
-    'max_mode', 'is_instrumental', 'output_format']);
-const has = (params, key) => Object.hasOwn(params, key);
-function text(params, key, limit, required = false) {
-    const value = params[key];
-    if (value === undefined || value === null) {
-        if (required)
-            throw new Error(`${key} is required and must be nonempty.`);
+/** Suno V3 action-chain helpers (all 34 suno/* models, replacing legacy suno-v6* hardcoding). */
+export const SUNO_DEFAULT_MODEL = 'suno/music';
+export const SUNO_DEFAULT_MV = 'chirp-v6';
+export const SUNO_MAX_MODE_MVS = new Set(['chirp-v6', 'chirp-v6-wild', 'chirp-v6-mini']);
+const LEGACY_SUNO_MV = {
+    'suno-v6': 'chirp-v6',
+    'suno-v6-mini': 'chirp-v6-mini',
+    'suno-v6-wild': 'chirp-v6-wild',
+};
+export function isSunoModel(model) {
+    return model.startsWith('suno/');
+}
+export function sunoMigration(model) {
+    const mv = LEGACY_SUNO_MV[model];
+    if (!mv)
         return;
+    return `旧版模型 ${model} 已在模型广场隐藏并随 /e/v1 退役，请改用 V3 模型 suno/music 并设置 input.mv="${mv}"（不会自动替换或重发旧请求）。`;
+}
+/** Validate V3 Suno constraints that complement dynamic apiSpec checks. */
+export function validateSunoV3(model, params) {
+    const migration = sunoMigration(model);
+    if (migration)
+        throw new Error(migration);
+    if (!isSunoModel(model))
+        throw new Error(`Unsupported Suno model: ${model}`);
+    if (params.max_mode === true) {
+        const mv = typeof params.mv === 'string' ? params.mv : SUNO_DEFAULT_MV;
+        if (!SUNO_MAX_MODE_MVS.has(mv)) {
+            throw new Error('开启 max_mode 时 mv 仅支持 chirp-v6、chirp-v6-wild 或 chirp-v6-mini。');
+        }
     }
-    if (typeof value !== 'string' || Array.from(value).length > limit || (required && !value.trim())) {
-        throw new Error(`${key} must be ${required ? 'nonempty ' : ''}text of at most ${limit} characters.`);
+    if (model === 'suno/music') {
+        if (params.instrumental === true) {
+            if ((typeof params.prompt !== 'string' || !params.prompt.trim()) && (typeof params.tags !== 'string' || !params.tags.trim())) {
+                throw new Error('suno/music 纯音乐模式需至少提供 prompt 或 tags 风格描述。');
+            }
+        }
+        else if (typeof params.prompt !== 'string' || !params.prompt.trim()) {
+            throw new Error('suno/music 需要非空 prompt（灵感描述或歌词内容）。');
+        }
     }
 }
-/** Validate presence as well as values: even false/0/null can be forbidden in a mode. */
-export function validateSuno(model, params) {
-    if (!SUNO_MODELS.has(model))
-        throw new Error('Unsupported Suno model; select an exact documented v6 ID.');
-    for (const key of Object.keys(params))
-        if (!FIELDS.has(key))
-            throw new Error(`Unsupported Suno parameter: ${key}`);
-    if (has(params, 'model') && params.model !== model)
-        throw new Error('params.model conflicts with the selected model.');
-    const mode = has(params, 'mode') ? params.mode : 'description';
-    if (mode !== 'description' && mode !== 'custom')
-        throw new Error('mode must be description or custom.');
-    for (const key of ['is_instrumental', 'rewrite_lyrics', 'max_mode']) {
-        if (has(params, key) && typeof params[key] !== 'boolean')
-            throw new Error(`${key} must be boolean.`);
+/** Normalize V3 Suno music parameters without injecting unrequested overrides. */
+export function sunoParameters(model, params) {
+    const next = { ...params };
+    if (model === 'suno/music' && next.mv === undefined) {
+        next.mv = SUNO_DEFAULT_MV;
     }
-    const instrumental = params.is_instrumental === true;
-    const forbid = (keys, reason) => {
-        for (const key of keys)
-            if (has(params, key))
-                throw new Error(`${key} is not accepted ${reason}; explicit values cannot be discarded.`);
-    };
-    if (mode === 'description') {
-        forbid(['lyrics', 'rewrite_lyrics', 'max_mode'], 'in description mode');
-        if (model === 'suno-v6-mini')
-            forbid(['duration', 'title', 'style', 'vocal_gender', 'style_weight'], 'in Suno Mini description mode');
-        text(params, 'prompt', 3000, true);
+    if (next.vocal_gender === 'Male')
+        next.vocal_gender = 'm';
+    if (next.vocal_gender === 'Female')
+        next.vocal_gender = 'f';
+    validateSunoV3(model, next);
+    return next;
+}
+/** Map high-level music scenes onto V3 `suno/music` `input` fields. */
+export function sunoSceneParameters(scene, prompt, requirements) {
+    const out = { ...requirements };
+    if (out.mv === undefined)
+        out.mv = SUNO_DEFAULT_MV;
+    if (scene === 'music-instrumental') {
+        if (Object.hasOwn(out, 'instrumental') && out.instrumental !== true) {
+            throw new Error('instrumental=false conflicts with music-instrumental.');
+        }
+        out.instrumental = true;
+        if (prompt && !out.tags && !out.prompt) {
+            out.tags = prompt;
+            out.prompt = prompt;
+        }
+        else if (prompt && !out.prompt) {
+            out.prompt = prompt;
+        }
     }
     else {
-        forbid(['prompt'], 'in custom mode');
-        if (instrumental)
-            text(params, 'style', 1000, true);
-        else
-            text(params, 'lyrics', 5000, true);
-    }
-    if (instrumental)
-        forbid(['lyrics', 'rewrite_lyrics', 'vocal_gender'], 'for instrumental music');
-    text(params, 'style', 1000);
-    text(params, 'title', 80);
-    if (has(params, 'duration') && (!Number.isInteger(params.duration) || Number(params.duration) < 10 || Number(params.duration) > 360)) {
-        throw new Error('duration must be an integer target of 10–360 seconds; actual duration may differ.');
-    }
-    for (const key of ['style_weight', 'weirdness_constraint']) {
-        if (has(params, key) && (typeof params[key] !== 'number' || !Number.isFinite(params[key]) || Number(params[key]) < 0 || Number(params[key]) > 1)) {
-            throw new Error(`${key} must be a finite number from 0 to 1.`);
+        if (Object.hasOwn(out, 'instrumental') && out.instrumental === true) {
+            throw new Error(`instrumental=true conflicts with ${scene}; use music-instrumental.`);
+        }
+        out.instrumental = false;
+        if (prompt) {
+            out.prompt = prompt;
         }
     }
-    for (const [key, values] of Object.entries({ vocal_gender: ['Male', 'Female', 'm', 'f'],
-        style_variation: ['off', 'normal', 'high', 'extra', 'max'], output_format: ['mp3', 'm4a', 'wav'] })) {
-        if (has(params, key) && !values.includes(params[key]))
-            throw new Error(`Invalid ${key}; use describe for accepted values.`);
+    // Map legacy `style` alias cleanly to V3 `tags` when user passes requirements.style
+    if (typeof out.style === 'string' && out.tags === undefined) {
+        out.tags = out.style;
+        delete out.style;
     }
-    if (has(params, 'negative_prompt') && typeof params.negative_prompt !== 'string')
-        throw new Error('negative_prompt must be text.');
-}
-/** Only documented normalization; no control or target-duration defaults are injected. */
-export function sunoParameters(model, params) {
-    validateSuno(model, params);
-    return { ...params, ...(has(params, 'vocal_gender') ? { vocal_gender: params.vocal_gender === 'Male' ? 'm' : params.vocal_gender === 'Female' ? 'f' : params.vocal_gender } : {}) };
-}
-export function sunoSceneParameters(scene, prompt, requirements) {
-    const fixed = scene === 'music-description' ? { mode: 'description', is_instrumental: false }
-        : { mode: 'custom', is_instrumental: scene === 'music-instrumental' };
-    for (const key of ['model', 'prompt', 'lyrics', 'style']) {
-        if (has(requirements, key) && (key !== 'style' || scene === 'music-instrumental')) {
-            throw new Error(`requirements.${key} conflicts with the scene input; preserve that input in prompt.`);
-        }
+    // Map legacy `lyrics` alias to `prompt` in custom/lyrics scene
+    if (typeof out.lyrics === 'string' && !out.prompt) {
+        out.prompt = out.lyrics;
     }
-    for (const [key, value] of Object.entries(fixed)) {
-        if (has(requirements, key) && requirements[key] !== value)
-            throw new Error(`${key} conflicts with ${scene}; choose the matching scene.`);
-    }
-    const field = scene === 'music-description' ? 'prompt' : scene === 'music-lyrics' ? 'lyrics' : 'style';
-    return { ...requirements, ...fixed, [field]: prompt };
+    delete out.lyrics;
+    delete out.mode;
+    delete out.is_instrumental;
+    return sunoParameters(SUNO_DEFAULT_MODEL, out);
 }

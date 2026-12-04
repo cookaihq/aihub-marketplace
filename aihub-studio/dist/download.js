@@ -135,6 +135,14 @@ function mediaInfo(formats, media, declaredMime) {
     }
     throw new DownloadFailure("文件格式不在当前支持的媒体校验范围内。");
 }
+async function validateSvg(path) {
+    const { readFile } = await import('node:fs/promises');
+    const text = (await readFile(path, 'utf8')).trimStart();
+    if ((text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'))) && text.includes('</svg>')) {
+        return { mime: 'image/svg+xml', extension: '.svg' };
+    }
+    return undefined;
+}
 async function validateMedia(path, media, declaredMime, deadline) {
     const handle = await open(path, "r");
     const header = Buffer.alloc(16);
@@ -147,6 +155,11 @@ async function validateMedia(path, media, declaredMime, deadline) {
     if (media === "document")
         return documentInfo(header);
     const signature = imageSignature(header);
+    if (media === "image" && !signature) {
+        const svg = await validateSvg(path).catch(() => undefined);
+        if (svg)
+            return svg;
+    }
     let probe;
     try {
         const remaining = deadline - Date.now();
