@@ -1,8 +1,8 @@
 ---
 name: aihub-image
 metadata:
-  version: "5.0.0"
-description: v5.0.0｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
+  version: "5.1.0"
+description: v5.1.0｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -37,6 +37,8 @@ Windows 原生命令统一使用 [共用 CLI](../../references/cli.md) 中的 `s
 | 同步高清文生/多图编辑（Gemini 系列） | `gemini-nano-banana-2.1`（V3 优先） | 亦支持 `gemini-3.1-flash-image-preview` / `gemini-3-pro-image-preview`（`gemini-native` 同步直出，自动过滤 `part.thought === true` 思考文本与思考图） |
 | 主体一致性、多视角与长图创作 | `kling-4.0/*`（4 模型） | 按主体建档与图像生成动作链衔接，完整保留服务端返回的 `ep_*`/`ol_*` 实体 ID |
 | 风格化创作、局部重绘、放大与变化动作链 | `midjourney/*`（13 图像动作） | 初始 `imagine` 产出的 `job_id` 持久化至 `entities`，通过 `from_record` 衔接 `upscale`/`variation`/`reroll`/`pan`/`zoom` 等后续动作 |
+| 字节高性价比生图与透明图层拆分 | `seedream-5.5`、`seedream-5.5/layerize` | `seedream-5.5` 单张 1.5K/2K/4K PNG 在 `seedream-cheap` 按次特惠 `$0.028/次`（`1k`/`jpeg`/`transparent`/多图批量自动回退 `bytedance` 标准按分辨率 + 输入图附加费）；`layerize` 走 `operation=image-utility` 自动提取 `layers[]` 多层输出 |
+| 高性价比生图与风格编辑备选 | `flux-3.1` / `3.1-fast` / `flux-3-image` / `klein`、`mai-image-2.7` / `-flash`、`grok-imagine-image-2.0` | `flux-3-image-klein` `768sq` 起仅 `$0.008/次`；`grok-imagine-image-2.0` 区分 `low`/`medium` 画质档与输入图附加费；`mai-image-2.7*` 按 Token 结算 |
 
 - **协议与实时选型**：所有非原生模型统一走 V3（`POST /v3/task/submit`、`GET /v3/task/{id}`）；同一模型同时支持 `v3-async-task` 与 `gemini-native`（如 `gemini-nano-banana-2.1`）时默认走 `v3-async-task`。
 - **同口径估价与分组诊断**：`plan` 与 `models` 基于三源交集（`/pricing/data/index.json` ∧ `/api/pricing` ∧ `/v1/models`）与实时 `group_ratio` 计算 `estimated_cost_usd`（含积分型模型的按次/按图/附加项估算及 `Auto` 优惠组/标准组区间）。若模型在平台启用但当前 Key 不可见，诊断缺失分组并指引使用 `aihub-setting` 迁移或新建 `Auto` Key。

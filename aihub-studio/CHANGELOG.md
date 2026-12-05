@@ -1,3 +1,14 @@
+## 8.1.0 — 2026-12-05
+
+- **对齐 `v2026-12-04.7` 线上目录与 24 个新模型**：
+  - 随包 `catalog/fallback-index.json` 升级至 `v2026-12-04.7`（共 `132` 条：覆盖 `v2026-12-04.7` 全部 `131` 个非对话模型并保留 `lyria-3-pro-preview`）；排除 WebSocket 实时对话模型 `gpt-realtime-2.1` / `gpt-realtime-2.1-mini`。
+  - `selection.ts`：新增 `image-utility` 操作适配 `seedream-5.5/layerize`（透传 `input.image_url`，`workflow.ts` 兼容提取 `data.layers[]`）与 `midjourney/describe`（映射 `input.image`）；开放数字人 `omnihuman-2.0`（支持可选 `prompt`，不注入 `resolution`）、音乐 V3 `lyria-3.5`（支持 `image_url`，不支持原文歌词直谱/强制纯音乐开关）、`kling-4.0/*video*` / `kling-4.0-flash/*video*`（自动嵌套 `settings.*` 与组装 `contents[]`）、`wan3.0-video*`；`entities.ts` 补充持久化 `draft_cache` 与 `interaction_id`。
+  - `pricing.ts`：升级 `parseUsageRate` 解析 `seedream-5.5` / `grok-imagine-image-2.0` / `seedream-5.5/layerize` 复合计费表达式；升级 `resolveTierOverrideKey` 兼容 `draft` / `extend_<res>` / `<res>_medium`；支持 `per_credit` 视频按秒计费、括号条件附加费（如 `hdr (1080p)`）与 `per_call` 多张/输入图叠加；支持多插件变体（`seedream-5.5` 在 `seedream-cheap` 按 `$0.028/次`，`1k`/`jpeg`/`transparent`/多图回退 `bytedance`）。
+  - `models.ts` / `runs.ts` / `workflow.ts`：适配 New API `GET /v1/models` 因 `HasModelBillingConfig` 省略仅声明 `billing_plugin_variants` 的 85 个 V3 模型（含 `seedream-5.5`、`grok-imagine-image-2.0`、`flux-3.1`、`mai-image-2.7`、`flux-3-video`、`omnihuman-2.0` 等 12 个纯插件计费分组），通过单分组哨兵模型推断当前 Key 分组可见性并放行 `Auto` / 对应厂商分组执行校验（`isOmittedFromV1ModelsByPluginBilling` / `inferKeyGroupVisibility` / `canAttemptModelExecution`）。
+  - `models.ts` / `settingCommands.ts`：同时识别即将退役分组（`default`/`Official`/`Enterprise`）与已下线旧分组（`image`/`seedance`/`seedance-cheap`/`seedance-face`）并提示迁移至 `Auto`。
+- **内置 Skill 版本**：Image `5.1.0`、Video `5.1.0`、Audio `8.0.1`、Music `7.1.0`、Setting `1.0.1`。
+- **验收状态**：Windows 11 x64 原生离线与线上验收均已通过——`npm run build` / `npm run typecheck`、首轮全部 36 个 Node 测试文件（237/237 通过）及修复 `/v1/models` 插件计费省略后复跑的 `models`、`v3-route-c-pricing-workflow`、`v810-models-and-pricing`、`error-report`、`runs`（9/9）、`packaging`（2/2）全部通过（两批结果分开记录），61/61 项 Python UI 测试及 `test_sync_ui.py`、`skill-schema`（`standard` + `workspace`）5 Skill 零失败；隔离 `CODEX_HOME` 下 Windows 原生 Codex `0.172.0` 通过 `aihub-studio@aihub-marketplace 8.1.0` 安装、5 Skill 发现及 CLI 校验；线上 `https://api.aihubmax.com`（`v2026-12-04.7`）零费用只读校验及经独立账户页（`--page account`）保存 `AIHUB_ACCESS_TOKEN` 后的 PAT 闭环实测通过（`balance-check`、`key-list`、临时 `Auto` 子 Key 创建 → `Auto` 下 `21` 图像 / `42` 视频 / `18` 音频模型发现与 `seedream-5.5` `$0.028`/`$0.03`、`flux-3-video` draft `$0.21`、`kling-4.0/text-to-video` HDR `$1.413` 实时计价、`voices` `15,450` 音色、`aihub-file-upload`、`kling-4.0/preset-elements` 免费交付 → `key-reveal` → `key-delete` 清理完毕，零付费生成调用）；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 待验**（待 `8.1.0` 发布后在配对 Mac 实机验收并发布 `8.1.1`）。
+
 ## 8.0.0 — 2026-12-04
 
 - **破坏性变更（彻底移除 `/e/v1` 与 `aihub-understanding`）**：

@@ -2,7 +2,7 @@
 
 这个市场提供 AIhub 多媒体创作与账户设置、tikin 社交媒体数据与分析的完整 Plugin。按需要选择安装对象。
 
-当前源码版本见下方版本表。Studio 8.0.0 全面迁移至 AIhub V3 统一异步契约与路线 C 动态元数据/同口径估价/多步动作链引擎，移除 `aihub-understanding`，新增 `aihub-setting`（支持通过独立账户管理页与最小权限 PAT 管理 API Key、迁移退役分组、找回密钥及配置主账号余额飞书提醒）。GPT Image 2.6 全面开放编辑与 SVG/GIF 输出；视频、音频、音乐全面接入 Seedance / MiniMax H3 / ElevenLabs 11 个 V3 模型 / Suno 全套 34 动作链与 Gemini 原生协议。业务创作配置中心（`--page configuration`）与独立账户管理页（`--page account`）运行时隔离，均提供保存失败三级兜底。完整包现含五个 Skill。发布与实际验证状态见各 Plugin 使用说明。
+当前源码版本见下方版本表。Studio 8.1.0 对齐 `v2026-12-04.7` 平台目录与厂商分组重构（覆盖 Seedream 5.5 + `layerize`、FLUX 3/3.1、Kling 4.0 视频、Wan 3.0、Gemini Omni 1.2、MAI-Image 2.7、Grok Imagine 2.0、OmniHuman 2.0、Lyria 3.5 及已下线分组识别）。Studio 8.0.0 全面迁移至 AIhub V3 统一异步契约与路线 C 动态元数据/同口径估价/多步动作链引擎，移除 `aihub-understanding`，新增 `aihub-setting`（支持通过独立账户管理页与最小权限 PAT 管理 API Key、迁移退役分组、找回密钥及配置主账号余额飞书提醒）。业务创作配置中心（`--page configuration`）与独立账户管理页（`--page account`）运行时隔离，均提供保存失败三级兜底。完整包现含五个 Skill。发布与实际验证状态见各 Plugin 使用说明。
 
 | Plugin | 能做什么 | 包含的 Skill |
 | --- | --- | --- |
@@ -103,6 +103,6 @@ Studio 3.0.1 与 Tikin 4.0.1 修复首次配置保存并显示实际字段名，
 <!-- release-table:begin -->
 | 目标 | 版本 | Release |
 |---|---|---|
-| aihub-studio | 8.0.0 | [aihub-studio/v8.0.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.0.0) |
+| aihub-studio | 8.1.0 | [aihub-studio/v8.1.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.1.0) |
 | tikin-social | 4.5.1 | [tikin-social/v4.5.1](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.5.1) |
 <!-- release-table:end -->

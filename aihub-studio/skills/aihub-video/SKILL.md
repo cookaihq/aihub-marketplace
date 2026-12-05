@@ -1,8 +1,8 @@
 ---
 name: aihub-video
 metadata:
-  version: "5.0.0"
-description: v5.0.0｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
+  version: "5.1.0"
+description: v5.1.0｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -36,10 +36,11 @@ Windows 原生命令统一使用 [共用 CLI](../../references/cli.md) 中的 `s
 | --- | --- | --- |
 | 常规文生 / 首帧图生 / 多模态参考视频 | 默认 `seedance-2.5`（按秒）；长时长自动对比 `seedance-2.5-c`（按次） | 需原生人物过脸选 `seedance-2.5-f` / `seedance-2.5-f-c`；另可选 `seedance-2.5-flash`、`seedance-2.0*`。`plan` 会按当前时长与分辨率自动比较按秒与 `-c` 按次拐点价格 |
 | MiniMax H3 影视级与多参考视频 | `minimax-h3`、`minimax-h3-max`、`minimax-h3-regeneration`、`minimax-h3-z`、`minimax-h3-1080p`、`minimax-h3-c`、`minimax-h3-768-c` | `plan` 同样自动对比 `minimax-h3` 按秒与 `minimax-h3-c` 按次价格；部分后续编辑支持 `from_record` 衔接 |
+| 可灵 4.0、万相 3.0 与 Gemini Omni 视频 | `kling-4.0/*video*`（含 `flash`）、`wan3.0-video` / `-prime`、`gemini-omni-1.2-flash` / `upscale`、`flux-3-video` / `-edit` / `flux-3-max-video` | Kling 4.0 支持多镜头、参考视频/主体与可选 `hdr` 附加费；`wan3.0` 含参考视频秒数累加；`flux-3-video` 支持 `draft: true`（`$0.06/s`）与 `draft_cache` 实体衔接；`gemini-omni` 持久化 `interaction_id` |
 | 1080p 高清视频 | `magi-2` | 按实时 `describe` 规格核对分辨率与时长参数 |
 | Midjourney 图转视频与续写 | `midjourney/video` → `midjourney/video-extend` | 支持从前序图片或视频任务的 `run.json` 通过 `from_record` 衔接 `job_id` |
 | C1 视频唇形同步 | 默认 `sync-3`；另可选 `lipsync-2`、`lipsync-2-pro` | 输入 1 个视频 + 1 个音频；`sync-3` 仅支持可选 `sync_mode`，不接受 `temperature`/`active_speaker`/提示词 |
-| C2 人像图片加音频驱动数字人 | 默认 `fabric-1.0`；另可选 `fabric-1.0-fast` | 输入 1 张人像 + 1 个音频（≤ 30 秒，提交前核对时长）；默认 `720p`，亦支持 `480p`，不接受提示词 |
+| C2 人像图片加音频驱动数字人 | 默认 `fabric-1.0`；另可选 `fabric-1.0-fast`、`omnihuman-2.0` | 输入 1 张人像 + 1 个音频；`fabric-1.0` 支持 `720p`/`480p`（≤ 30s）且不接受提示词；`omnihuman-2.0` 仅传 `image_url`/`audio_url` 及可选 `prompt`（不传 `resolution`） |
 
 #### 参考视频计费差异（须在规划阶段向用户说明）
 

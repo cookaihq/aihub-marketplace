@@ -87,6 +87,8 @@ export function extractProducedEntities(workflow, data) {
         ['persona_id', 'data.persona_id'],
         ['model_id', 'data.model_id'],
         ['source_task_id', 'data.source_task_id'],
+        ['draft_cache', 'data.draft_cache'],
+        ['interaction_id', 'data.interaction_id'],
     ];
     for (const [type, field] of heuristics) {
         if (!byType[type]?.length) {

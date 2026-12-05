@@ -10,7 +10,7 @@ import { generate, resume, failureInfo, TaskPersistenceError } from './workflow.
 import { bindDiagnosticRecord } from './diagnostics.js';
 import { recoverAudioUpload, runTranscription, type AudioUploadRecovery } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
-import { diagnoseUnavailableModel, generationModelAvailable } from './models.js';
+import { canAttemptModelExecution, diagnoseUnavailableModel, generationModelAvailable } from './models.js';
 
 interface Attempt {
   index: number; model: string; submitted: boolean;
@@ -106,6 +106,7 @@ async function available(client: AihubmaxClient, candidate: Candidate): Promise<
   if (generationModelAvailable(live, candidate.model, candidate.params ?? {})) return undefined;
   try {
     const pricing = await client.getPricing();
+    if (canAttemptModelExecution(live, pricing, candidate.model, candidate.params ?? {})) return undefined;
     const diag = diagnoseUnavailableModel(candidate.model, pricing.models.get(candidate.model), live);
     if (diag) return `${diag.reason} ${diag.next_step}`;
   } catch { /* Fall back to generic message if /api/pricing is unreachable. */ }

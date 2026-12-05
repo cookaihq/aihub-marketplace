@@ -1,8 +1,8 @@
 ---
 name: aihub-setting
 metadata:
-  version: "1.0.0"
-description: v1.0.0｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
+  version: "1.0.1"
+description: v1.0.1｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, AIhub API access.
 ---
 
@@ -41,7 +41,7 @@ uv run --frozen --project "<实际 Plugin 目录>" python "<实际 Plugin 目录
 
 执行前先读取 [账户、API Key 与飞书提醒操作手册](../../references/account-and-keys.md)。**所有写入操作（`key-create`、`key-update`、`key-status`、`key-delete`）与明文找回（`key-reveal`）必须执行两段式确认门**：先无 `--confirm` 预览，向用户完整展示摘要与风险提示，待用户明确确认后才传 `--confirm <confirm_token>` 执行。**严禁自动跳过确认，严禁在 stdout、日志或聊天回复中输出完整明文 API Key 或 PAT。**
 
-- **查看与诊断（`key-list` / `key-inspect`）**：列出账号下已有 Key 的分组、跨组重试、额度与状态。发现仍绑定即将退役分组（`default`、`Official`、`Enterprise`）或未开启 `cross_group_retry` 的旧 Key 时，主动提醒并引导通过 `key-update` 就地迁移至 `Auto`。
+- **查看与诊断（`key-list` / `key-inspect`）**：列出账号下已有 Key 的分组、跨组重试、额度与状态。发现仍绑定已下线旧分组（`image`、`seedance`、`seedance-cheap`、`seedance-face`，已拆分为 `bytedance`/`openai`/`google` 等独立厂商分组，继续绑定会触发 `403`）、即将退役分组（`default`、`Official`、`Enterprise`）或未开启 `cross_group_retry` 的旧 Key 时，主动提醒并引导通过 `key-update` 就地迁移至 `Auto`。
 - **创建 Key（`key-create`）**：支持 `personal`、`team-aihub`、`team-agent`、`custom` 及批量 `items[]`：
   - **`personal`（个人自用，默认）**：默认建议名 `<用途>_aihub`（缺省 `studio_aihub`），`group: "auto"`、`auto_groups: []`（完整继承后台低价优先全分组，不受单 Key `max_count` 截断）、`cross_group_retry: true`，默认沿用主账号余额（除非用户指定额度）。取回明文后按用户确认的目标（默认 `~/.config/aihub-studio/.env` 或项目 `.env.local.aihub-studio`）安全写入并回读，保留文件内其他配置。
   - **`team-aihub`（同主账号下为团队成员创建 AIhub Key）**：默认建议名 `<人名>_aihub`，`group: "auto"`、`auto_groups: []`、`cross_group_retry: true`、默认 `allow_user_quota_query: false`。不强制设限额，但预览摘要中明确建议设置额度上限，并固定说明**双额度机制**：令牌额度上限决定该 Key 最多可用额度，但实际每次请求均从主账号钱包余额实时扣除；主账号余额不足时即使 Key 仍有剩余额度也无法使用。
