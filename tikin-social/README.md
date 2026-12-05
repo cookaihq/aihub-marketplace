@@ -1,5 +1,9 @@
 # tikin Social
 
+## 4.5.1 共用配置与产物 UI 安全加固
+
+同步 `tikin-setup`（`4.5.1`）随包共用 `skill_ui` `3.0.1` 与 `ui-common` 补丁：收紧产物目录索引与符号链接/敏感文件边界，修复非安全 HTTP 来源保存锁死、`settings.json` 键误显“清空内容”按钮与 `public_origin` 校验，优化 `_runtime_bootstrap.py` 优先复用现有有效 `.venv`，并同步配置指引按钮文案；其余 16 个未受影响的 `tikin-*` Skill 保持原版本。Windows 原生回归与隔离 Codex 验收随本批同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试，**macOS 待验**。
+
 ## 4.5.0 动态能力与参数目录及调用前参数校验
 
 端点发现与共享请求工具现已接入 Tikin 两层动态能力与参数目录（轻量索引 `https://tikin.net/catalog/index.json` + 按平台懒加载 `platforms/<platform>.json`）以及实时计费接口 `https://console.tikin.net/api/pricing`，以 `ETag` / `If-None-Match`（`304` 零字节命中）维护用户本地缓存，离线或无外网环境自动静默降级至本地缓存或随包内置的两层 `catalog/`（移除旧版 5.2 MB 冻结 `openapi.json` 及历史差异清单）。

@@ -1,3 +1,19 @@
+## 8.0.1 — 2026-12-05
+
+- **产物目录与共用配置 UI 安全加固（同步 `skill_ui` `3.0.1`）**：
+  - `ui-common/catalog.py` 收紧索引边界：拒绝空或相对 `project_root`，拒绝所有符号链接与越界操作记录输出，强制任务目录外 `registered_outputs` 携带合法 `bytes` 与 64 位 `sha256`，屏蔽 `.env` 与全部辅助/隐藏敏感目录，并在 `resource()` 复核运行期符号链接替换。
+  - 共用 `skill_ui` `3.0.1` 修复非安全 HTTP 来源缺少 `crypto.randomUUID` 时的保存锁死（`getRandomValues` RFC 4122 v4 回退）、`allow_empty` 字段白名单（`settings.json` 键不再误显“清空内容”按钮）及 `public_origin` 端口/用户信息校验。
+  - `ui-common` 修复 `web.py` 拒绝前消费请求体与并发锁、`launcher.py` 统一 UTF-8 与 `UIError` JSON 输出、`persistence.py` 锁内初始化、ElevenLabs 音色库弹窗取消回滚与空指针保护，以及 Node 子进程 `--preserve-symlinks`。
+- **核心运行、恢复与校验修复**：
+  - Windows 路径大小写与符号链接规范化（`src/pathIdentity.ts`），覆盖 `runs.ts`、`workflow.ts`、`taskInfo.ts` 并扩展 `registerOutputs` 辅助文件黑名单。
+  - 修复 `adoptTask` 在目录尚未写入时重试报 `ENOENT` 以及 `audioRun` 在 `query_failed` 前置失败时保留 `persistence_failed` + `task_id`（防重复计费）和空 `model` 误报 `merge_failed`。
+  - 修复 `deliveryCheck.ts` 跳过非媒体 sidecar、Seedance `-1` 与 Suno 软时长、放宽时长容差并按图片/视频/音频分别校验 `output_format`。
+  - 修复未绑定命令（`models`、`voices`、`upload`、`plan`）成功时在 `cwd` 创建 `data/aihub-studio/diagnostic-*` 的诊断目录污染，以及 `cli.ts` `existingFeedback()` 异常隔离、`--key=value` 解析、原型链命令防护与帮助文本同步。
+  - `_runtime_bootstrap.py` 优先检查当前及已有 `.venv` 后再探测 `uv` 并完整比对 `.python-version`；`scripts/aihub.mjs` 统一输出 JSON 至 `stdout` 并分离导入与运行异常；`scripts/ui-config.mjs` 与 `agentDefaults.ts` 解耦配置与提醒读取并加固锁与 `~`/相对路径展开。
+  - `download.ts` 移除残留 `"document"` 死代码，新增 `"asf"`/`"opus"`、Paraformer 专用 `allowVideoContainer`、`redirect: 'error'`、50 MiB 流式 JSON 上限、`createPrivateFile`、无硬链文件系统回退与完整 `Retry-After`；删除未引用死代码 `src/modelId.ts`；加固 `fileUpload.ts`、`state.ts`、`privateFile.ts`、`capturedProcess.ts`、`transcript.ts`、`models.ts`、同步协议失败结构化返回与确定性 `canonical()`。
+- **文档清理**：精简 `README.md` 顶部 250 行历史墙并移除已退役理解能力误述，统一 GitHub 主源 → CNB 回退顺序，更新 ElevenLabs 音色库锚点、按钮文案与 Hermes 安装提示。
+- **内置 Skill 版本**：Image `5.0.1`、Video `5.0.1`、Audio `8.0.1`、Music `7.0.1`、Setting `1.0.1`。
+
 ## 8.0.0 — 2026-12-04
 
 - **破坏性变更（彻底移除 `/e/v1` 与 `aihub-understanding`）**：

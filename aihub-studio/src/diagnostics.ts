@@ -17,7 +17,7 @@ export interface FailureEvent {
 }
 interface Capture {
   events: FailureEvent[]; exchanges: HttpEvidence[]; cfg?: LoadedConfig; record?: string;
-  root?: boolean; taskContext?: unknown; warning?: string; loaded?: boolean;
+  bound?: boolean; root?: boolean; taskContext?: unknown; warning?: string; loaded?: boolean;
 }
 const context = new AsyncLocalStorage<Capture>();
 export function collectRequestErrors<T>(run: (events: FailureEvent[]) => Promise<T>): Promise<T> {
@@ -30,7 +30,7 @@ export function configureDiagnostics(cfg: LoadedConfig): void { const c = contex
 export async function bindDiagnosticRecord(cfg: LoadedConfig, record: string, taskContext?: unknown, root = false): Promise<void> {
   const c = context.getStore();
   if (!c || (c.root && !root)) return;
-  c.cfg = cfg; c.record = resolve(record); c.root = root;
+  c.cfg = cfg; c.record = resolve(record); c.bound = true; c.root = root;
   if (taskContext !== undefined) c.taskContext = redactEvidence(taskContext, [cfg.apiKey]);
   if (!c.loaded) {
     c.loaded = true;
@@ -50,8 +50,8 @@ function directory(c: Capture | undefined, output: Record<string, unknown>): str
   return dir;
 }
 async function saveContext(c: Capture): Promise<void> {
-  if (!c.cfg) return;
-  await writePrivateRecord(join(directory(c, {}), 'request-context.json'), {
+  if (!c.cfg || !c.bound || !c.record) return;
+  await writePrivateRecord(join(dirname(c.record), 'request-context.json'), {
     schema_version: 1, kind: 'aihub-request-context', task_context: c.taskContext ?? null, exchanges: c.exchanges,
   });
 }

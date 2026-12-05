@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, rename, unlink, rmdir, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TaskResponse } from './apiClient.js';
 import { createPrivateFile } from './privateFile.js';
+import { existingOrParentRealpathSync } from './pathIdentity.js';
 
 export type Media = 'image' | 'video' | 'audio';
 export type ExecutionProtocol = 'v3-async-task' | 'v3-sync-multipart' | 'gemini-native' | 'openai-image';
@@ -30,21 +31,18 @@ const INSTALL_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const windowsFileBusy = (error: unknown): boolean => process.platform === 'win32' &&
   ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code || '');
 export function assertOutsideInstallation(path: string): void {
-  const install = statSync(INSTALL_ROOT);
-  // Inspect filesystem identities: path strings alone miss symlinks and case-insensitive aliases.
-  let ancestor = resolve(path);
+  const install = statSync(INSTALL_ROOT, { bigint: true });
+  // Inspect filesystem identities: path strings alone miss symlinks, dangling links, and case-insensitive aliases.
+  let ancestor = existingOrParentRealpathSync(path);
   for (;;) {
-    try { ancestor = realpathSync(ancestor); break; }
-    catch (error) {
+    try {
+      const info = statSync(ancestor, { bigint: true });
+      if (info.dev === install.dev && info.ino === install.ino) {
+        throw new Error('Task records and outputs must be outside the Plugin installation. Pass --output-dir to a task directory.');
+      }
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      const parent = dirname(ancestor);
-      if (parent === ancestor) throw error;
-      ancestor = parent;
     }
-  }
-  for (;;) {
-    const info = statSync(ancestor);
-    if (info.dev === install.dev && info.ino === install.ino) throw new Error('Task records and outputs must be outside the Plugin installation. Pass --output-dir to a task directory.');
     const parent = dirname(ancestor);
     if (parent === ancestor) break;
     ancestor = parent;
@@ -70,7 +68,19 @@ export async function writePrivateText(path: string, value: string): Promise<voi
     await handle.writeFile(value);
     await handle.sync();
     await handle.close();
-    await rename(temp, path);
+    handle = undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temp, path);
+        break;
+      } catch (error) {
+        if (attempt < 5 && windowsFileBusy(error)) {
+          await delay(20 * (attempt + 1));
+          continue;
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     await handle?.close().catch(() => {});
     await unlink(temp).catch(() => {});
@@ -121,13 +131,15 @@ export async function withJobLock<T>(path: string, run: () => Promise<T>): Promi
   const lockPath = `${path}.lock`;
   const token = `owner-${process.pid}-${randomUUID()}`;
   const candidate = `${lockPath}-${randomUUID()}`;
-  await mkdir(candidate);
-  const owner = await open(join(candidate, token), 'wx', 0o600);
-  await owner.writeFile(JSON.stringify({ pid: process.pid }));
-  await owner.close();
+  let owner: Awaited<ReturnType<typeof open>> | undefined;
   let locked = false;
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    await mkdir(candidate);
+    owner = await open(join(candidate, token), 'wx', 0o600);
+    await owner.writeFile(JSON.stringify({ pid: process.pid }));
+    await owner.close();
+    owner = undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         // Publish a populated directory atomically. rename cannot replace another populated lock.
         await rename(candidate, lockPath);
@@ -135,11 +147,18 @@ export async function withJobLock<T>(path: string, run: () => Promise<T>): Promi
         break;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (process.platform === 'win32' && code === 'EPERM') {
-          // Windows reports an existing destination directory as EPERM. Only
-          // treat that concrete case as contention; preserve other ACL errors.
-          try { if (!(await lstat(lockPath)).isDirectory()) throw error; }
-          catch (probe) { if ((probe as NodeJS.ErrnoException).code === 'ENOENT') continue; throw probe; }
+        if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(code || '')) {
+          // Windows reports an existing destination directory as EPERM/EACCES/EBUSY.
+          // Only treat concrete contention or transient busy states as retryable; preserve other ACL errors.
+          try {
+            if (!(await lstat(lockPath)).isDirectory()) {
+              if (code === 'EACCES' || code === 'EBUSY') { await delay(15 * (attempt + 1)); continue; }
+              throw error;
+            }
+          } catch (probe) {
+            if ((probe as NodeJS.ErrnoException).code === 'ENOENT') { await delay(15 * (attempt + 1)); continue; }
+            throw probe;
+          }
         } else if (!['EEXIST', 'ENOTEMPTY'].includes(code || '')) throw error;
         let tokens: string[];
         try { tokens = await readdir(lockPath); }
@@ -177,7 +196,8 @@ export async function withJobLock<T>(path: string, run: () => Promise<T>): Promi
     if (!locked) throw new Error('Could not acquire task record lock. Retry resume.');
     return await run();
   } finally {
-    await rm(candidate, { recursive: true, force: true });
+    await owner?.close().catch(() => {});
+    await rm(candidate, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }).catch(() => {});
     if (locked) {
       await unlink(join(lockPath, token)).catch(() => {});
       await rmdir(lockPath).catch(() => {});

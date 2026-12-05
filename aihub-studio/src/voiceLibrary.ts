@@ -154,7 +154,7 @@ export async function loadVoiceLibrary(
     throw new Error('MiniMax 音色目录已随 /e/v1 退役；请在实时可用性中改用 ElevenLabs V3 语音合成（eleven_v4/text-to-speech）及 ElevenLabs 公共音色库。已有历史收藏设置会原样保留，不会报错删除。');
   }
   const resolved = resolveConfiguration({ ...options, skill: 'aihub-audio' });
-  if (resolved.inspection.problems.some(p => p.reason === 'unreadable')) throw new Error('configuration');
+  if (resolved.inspection.problems.some(p => p.reason === 'unreadable' || p.reason === 'expected_absolute_config_directory')) throw new Error('configuration');
   const apiKey = resolved.values.AIHUB_API_KEY;
   if (!apiKey) throw new Error('missing_key');
   if (expectedIdentity && voiceLibraryIdentity(apiKey, provider) !== expectedIdentity) throw new Error('configuration_changed');

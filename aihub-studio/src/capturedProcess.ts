@@ -127,7 +127,7 @@ export async function runCaptured(file: string, args: readonly string[], options
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onUserAbort);
     const cleanup = await Promise.allSettled(handles.map(handle => handle.close()));
-    if (directory) cleanup.push(...await Promise.allSettled([rm(directory, { recursive: true, force: true })]));
+    if (directory) cleanup.push(...await Promise.allSettled([rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })]));
     const cleanupFailure = cleanup.find(result => result.status === 'rejected');
     // A cleanup failure must not replace the actual launch/exit/timeout error.
     if (!failed && cleanupFailure?.status === 'rejected') throw cleanupFailure.reason;

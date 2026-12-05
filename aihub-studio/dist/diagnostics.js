@@ -20,6 +20,7 @@ export async function bindDiagnosticRecord(cfg, record, taskContext, root = fals
         return;
     c.cfg = cfg;
     c.record = resolve(record);
+    c.bound = true;
     c.root = root;
     if (taskContext !== undefined)
         c.taskContext = redactEvidence(taskContext, [cfg.apiKey]);
@@ -48,9 +49,9 @@ function directory(c, output) {
     return dir;
 }
 async function saveContext(c) {
-    if (!c.cfg)
+    if (!c.cfg || !c.bound || !c.record)
         return;
-    await writePrivateRecord(join(directory(c, {}), 'request-context.json'), {
+    await writePrivateRecord(join(dirname(c.record), 'request-context.json'), {
         schema_version: 1, kind: 'aihub-request-context', task_context: c.taskContext ?? null, exchanges: c.exchanges,
     });
 }

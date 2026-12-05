@@ -59,9 +59,10 @@ const BOOLEAN_FLAGS = new Set([
 const SETTING_COMMANDS = new Set([
     'key-list', 'key-inspect', 'key-create', 'key-reveal', 'key-update', 'key-status', 'key-delete', 'balance-check',
 ]);
-const HELP = `AIhub Studio 8.0.0 CLI (V3 Unified Protocol + Route C Dynamic Metadata + aihub-setting)
+const HELP = `AIhub Studio 8.0.1 CLI (V3 Unified Protocol + Route C Dynamic Metadata + aihub-setting)
 Usage: node <plugin>/scripts/aihub.mjs COMMAND --skill NAME [options]
 Skills: ${SKILLS.join(', ')}
+Global options: [--use-global-config | --no-global-config] [--task-name NAME] [--context-file JSON]
 Commands:
   default-skills --agent codex|claude-code|workbuddy|hermes [--action check|dismiss|enable] [--config-dir DIR]
   config-check (--skill NAME | --plugin-only) [--credentials-only] [--delete-from FILE --delete-fields AIHUB_API_KEY]
@@ -74,8 +75,9 @@ Commands:
   describe --model ID [--refresh-catalog] [--include-doc]
   voices --skill aihub-audio (ElevenLabs V3 catalog via elevenlabs/public-voices)
   voice-create --skill aihub-audio --record DESIGN_TASK_JSON [--selection-file JSON] [--wait-seconds 0..600]
-  generate --media TYPE --model ID --params-file JSON --output-dir DIR [--wait-seconds 0..600]
-  native-music --model lyria-3-pro-preview --params-file JSON --output-dir DIR
+  artifact-register --skill NAME --record TASK_JSON [--files-file JSON] [--delivery completed|partial|failed --reason TEXT]
+  generate --media TYPE --model ID --params-file JSON --output-dir DIR [--wait-seconds 0..600] [--notify-hook URL]
+  native-music | music --model lyria-3-pro-preview --params-file JSON --output-dir DIR
   resume --record task.json [--wait-seconds 0..600]
   task --task-id ID --media TYPE --output-dir DIR [--wait-seconds 0..600]
   upload --input-file JSON (V3 aihub-file-upload multipart, <= 50 MiB)
@@ -103,23 +105,35 @@ function parse(argv) {
     if (command === 'understand') {
         throw new Error('understand 命令与 aihub-understanding 已在 aihub-studio 8.0.0 正式移除。图片问答请优先使用宿主原生视觉能力。');
     }
-    if (!(command in FLAGS))
+    if (!Object.hasOwn(FLAGS, command))
         throw new Error('Unknown command. Use --help.');
+    const allowed = new Set([...FLAGS[command], 'skill', 'use-global-config', 'no-global-config', 'task-name', 'context-file']);
     const flags = {};
     for (let i = 1; i < argv.length; i++) {
         const token = argv[i];
         if (!token.startsWith('--'))
             throw new Error('Expected a named option. Use --help.');
-        const key = token.slice(2);
-        if (![...FLAGS[command], 'skill', 'use-global-config', 'no-global-config', 'task-name', 'context-file'].includes(key) || key in flags) {
+        const eq = token.indexOf('=');
+        const key = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+        if (!allowed.has(key) || Object.hasOwn(flags, key)) {
             throw new Error(`Unknown or duplicate option: --${key}`);
         }
-        if (BOOLEAN_FLAGS.has(key))
+        if (BOOLEAN_FLAGS.has(key)) {
+            if (eq >= 0)
+                throw new Error(`Option --${key} does not take a value.`);
             flags[key] = true;
+        }
+        else if (eq >= 0) {
+            const value = token.slice(eq + 1);
+            if (!value)
+                throw new Error(`Missing value for --${key}`);
+            flags[key] = value;
+        }
         else {
             const value = argv[++i];
-            if (!value || value.startsWith('--'))
+            if (!value || (value.startsWith('--') && allowed.has(value.slice(2).split('=')[0]))) {
                 throw new Error(`Missing value for --${key}`);
+            }
             flags[key] = value;
         }
     }
@@ -194,6 +208,7 @@ async function mainWithDiagnostics(argv, events) {
     let accountCfg;
     let output;
     let parsed;
+    let caught = false;
     const secrets = () => [cfg?.apiKey ?? '', accountCfg?.accessToken ?? '', accountCfg?.feishuWebhookUrl ?? ''].filter(Boolean);
     try {
         parsed = parse(argv);
@@ -422,7 +437,9 @@ async function mainWithDiagnostics(argv, events) {
             output = sanitized(output, secrets());
     }
     catch (error) {
-        const recovering = ['resume', 'task', 'continue', 'upload-recover'].includes(parsed?.command ?? '');
+        caught = true;
+        const recovering = ['resume', 'task', 'continue', 'upload-recover'].includes(parsed?.command ?? '')
+            || (parsed?.command === 'voice-create' && !parsed?.flags['selection-file']);
         const ambiguousWrite = !recovering && error instanceof ApiError && error.ambiguous;
         output = error instanceof TaskPersistenceError ? error.output()
             : {
@@ -473,9 +490,12 @@ async function mainWithDiagnostics(argv, events) {
         }
         catch {
             output.feedback_warning = '无法保存错误报告；保留原任务结果与已知任务 ID。';
-            const existing = await existingFeedback(output, cfg.skill);
-            if (existing)
-                output.feedback = existing;
+            try {
+                const existing = await existingFeedback(output, cfg.skill);
+                if (existing)
+                    output.feedback = existing;
+            }
+            catch { /* Preserve task output even when fallback feedback inspection fails. */ }
         }
         output = sanitized(output, secrets());
     }
@@ -487,8 +507,8 @@ async function mainWithDiagnostics(argv, events) {
             next_step: `Check the key's account access to the reported service. ${CREDENTIAL_SETUP_HINT} Repair the effective source file. Do not replay a business request automatically.`,
         };
     }
-    const activityRecord = output.run_record ?? output.record;
-    if (cfg && typeof activityRecord === 'string')
+    const activityRecord = output.run_record ?? output.creation_record ?? output.record ?? output.design_record;
+    if (cfg && typeof activityRecord === 'string' && (!caught || output.status === 'persistence_failed'))
         await touchTask(activityRecord);
     if (artifactWarnings().length)
         output.metadata_warnings = [...new Set(artifactWarnings())];

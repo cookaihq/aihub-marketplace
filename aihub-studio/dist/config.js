@@ -85,7 +85,7 @@ export function parseEnv(text) {
         if (!match || !DECLARED_KEYS.has(match[1]))
             continue;
         let value = match[2];
-        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+        if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))))
             value = value.slice(1, -1);
         values[match[1]] = value;
     }
@@ -117,15 +117,28 @@ export function resolveConfiguration(options) {
     const files = [];
     const problems = [];
     const cache = new Map();
+    const lookupOverride = (path, key) => {
+        if (!options.fileOverrides)
+            return undefined;
+        if (Object.hasOwn(options.fileOverrides, path))
+            return options.fileOverrides[path];
+        for (const [overridePath, overrideValue] of Object.entries(options.fileOverrides)) {
+            if (identity(overridePath) === key)
+                return overrideValue;
+        }
+        return undefined;
+    };
     const readConfig = (path) => {
-        if (cache.has(path))
-            return cache.get(path);
+        const key = identity(path);
+        const cached = cache.get(key);
+        if (cached)
+            return { ...cached, path };
         let file;
         try {
-            const replacement = options.fileOverrides?.[path];
+            const replacement = lookupOverride(path, key);
             if (replacement === null) {
                 file = { path, revision: null, values: {} };
-                cache.set(path, file);
+                cache.set(key, file);
                 return file;
             }
             const bytes = replacement === undefined ? readFileSync(path) : Buffer.from(replacement, 'utf8');
@@ -137,7 +150,7 @@ export function resolveConfiguration(options) {
             if (!missing)
                 problems.push({ source: path, reason: 'unreadable' });
         }
-        cache.set(path, file);
+        cache.set(key, file);
         return file;
     };
     const defaultGlobal = join(homeDirectory, '.config', PLUGIN_NAME);
@@ -147,12 +160,15 @@ export function resolveConfiguration(options) {
     for (const key of DIRECTORY_KEYS) {
         if (key === 'AIHUB_GLOBAL_CONFIG_DIR' && !useGlobalConfig)
             continue;
-        const file = readConfig(anchors[key]);
-        const raw = env[key]?.trim() ? env[key] : file.values[key] ?? '';
+        const envRaw = env[key]?.trim() ? env[key] : '';
+        const file = envRaw && options.fileOverrides === undefined
+            ? { path: anchors[key], revision: null, values: {} }
+            : readConfig(anchors[key]);
+        const raw = envRaw || file.values[key] || '';
         directories.layers[0].values[key] = env[key];
         directories.layers.push({ ...file, values: { ...(file.values[key] !== undefined ? { [key]: file.values[key] } : {}) } });
         if (raw.trim()) {
-            const source = env[key]?.trim() ? 'environment' : anchors[key];
+            const source = envRaw ? 'environment' : anchors[key];
             directories.sources[key] = source;
             directories.values[key] = raw;
             if (!isAbsolute(raw.trim()) || (process.platform === 'win32' && parse(raw.trim()).root.length < 2) || /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(raw)) {
@@ -265,6 +281,24 @@ export function resolveConfiguration(options) {
     if (values.AIHUB_FEISHU_WEBHOOK_URL && !validateFeishuWebhookUrl(values.AIHUB_FEISHU_WEBHOOK_URL)) {
         invalid('AIHUB_FEISHU_WEBHOOK_URL', 'expected_feishu_webhook_https_url');
     }
+    if (values.AIHUB_MODEL_FALLBACK_POLICY) {
+        const policyVal = values.AIHUB_MODEL_FALLBACK_POLICY.trim();
+        if (!['auto', 'confirm', 'off', 'preflight_only'].includes(policyVal)) {
+            problems.push({ key: 'AIHUB_MODEL_FALLBACK_POLICY', source: selectionSources.AIHUB_MODEL_FALLBACK_POLICY ?? 'missing', reason: 'expected_fallback_policy' });
+        }
+    }
+    if (modelKey && values[modelKey]) {
+        const parsedModels = values[modelKey].split(',').map(model => model.trim());
+        if (parsedModels.some(model => !model || /\s/.test(model)) || new Set(parsedModels).size !== parsedModels.length) {
+            problems.push({ key: modelKey, source: selectionSources[modelKey] ?? 'missing', reason: 'expected_distinct_nonempty_model_ids' });
+        }
+    }
+    if (values.AIHUB_MODEL_MAX_ATTEMPTS) {
+        const rawAttempts = values.AIHUB_MODEL_MAX_ATTEMPTS.trim();
+        if (!/^\d+$/.test(rawAttempts) || !Number.isSafeInteger(Number(rawAttempts)) || Number(rawAttempts) < 1) {
+            problems.push({ key: 'AIHUB_MODEL_MAX_ATTEMPTS', source: selectionSources.AIHUB_MODEL_MAX_ATTEMPTS ?? 'missing', reason: 'expected_positive_integer' });
+        }
+    }
     const isAccountSkill = skill === 'aihub-setting';
     if (isAccountSkill) {
         if (!values.AIHUB_ACCESS_TOKEN) {
@@ -293,7 +327,15 @@ export function resolveConfiguration(options) {
     // complete process environment through this local pipe.
     const layerValues = [
         { path: 'environment', values: Object.fromEntries([...DECLARED_KEYS].filter(key => env[key] !== undefined).map(key => [key, env[key]])) },
-        ...files.filter(file => paths.includes(file.path)).map(file => ({ ...file, values: layers.find(layer => layer.name === file.path)?.values ?? {} })),
+        ...paths.map(path => {
+            const file = readConfig(path);
+            return {
+                path,
+                revision: file.revision,
+                ...(file.error ? { error: file.error } : {}),
+                values: layers.find(layer => layer.name === path)?.values ?? {},
+            };
+        }),
     ];
     return { values, sources, accountSources, selectionSources, modelKey, inspection, layerValues, directories };
 }
@@ -305,7 +347,7 @@ export function inspectConfig(options, credentialsOnly = false) {
     // The shared inspection contract requires the declared keys to match the report.
     // Preserve every layer revision so confirmation still detects concurrent edits.
     const primaryKey = options.skill === 'aihub-setting' ? 'AIHUB_ACCESS_TOKEN' : 'AIHUB_API_KEY';
-    const problems = inspection.problems.filter(problem => !problem.key || problem.key === primaryKey);
+    const problems = inspection.problems.filter(problem => !problem.key || problem.key === primaryKey || problem.reason === 'expected_absolute_config_directory');
     return { ...inspection, status: problems.length ? 'configuration_required' : 'ok', problems,
         fields: { [primaryKey]: inspection.fields[primaryKey] },
         environment: { [primaryKey]: inspection.environment[primaryKey] ?? null } };
@@ -320,26 +362,28 @@ export function loadConfig(options) {
     if (!values.AIHUB_API_KEY)
         throw new ConfigurationError(`Missing AIHUB_API_KEY. ${CREDENTIAL_SETUP_HINT} Global configuration is ${inspection.global_enabled ? 'enabled automatically' : 'disabled by --no-global-config'}. Run config-check to inspect the calling project's files and ~/.config/${PLUGIN_NAME}/.`, inspection);
     // Media creation commands ignore account-only webhook validation problems so business workflows stay decoupled.
-    const creationProblems = inspection.problems.filter(p => p.key !== 'AIHUB_ACCESS_TOKEN' && p.key !== 'AIHUB_FEISHU_WEBHOOK_URL');
-    if (creationProblems.length)
-        throw new ConfigurationError(creationProblems.map(p => `${p.key}: ${p.reason}`).join('; '), inspection);
     const policy = (values.AIHUB_MODEL_FALLBACK_POLICY?.trim() || 'auto');
-    if (!['auto', 'confirm', 'off', 'preflight_only'].includes(policy))
-        throw new Error('AIHUB_MODEL_FALLBACK_POLICY must be auto, confirm, off or preflight_only.');
+    if (!['auto', 'confirm', 'off', 'preflight_only'].includes(policy)) {
+        throw new ConfigurationError('AIHUB_MODEL_FALLBACK_POLICY must be auto, confirm, off or preflight_only.', inspection);
+    }
     let models;
     if (modelKey && values[modelKey]) {
         models = values[modelKey].split(',').map(model => model.trim());
         if (models.some(model => !model || /\s/.test(model)) || new Set(models).size !== models.length) {
-            throw new Error(`${modelKey} must be a comma-separated list of distinct, nonempty exact model IDs.`);
+            throw new ConfigurationError(`${modelKey} must be a comma-separated list of distinct, nonempty exact model IDs.`, inspection);
         }
     }
     let maxAttempts;
     if (values.AIHUB_MODEL_MAX_ATTEMPTS) {
         const raw = values.AIHUB_MODEL_MAX_ATTEMPTS.trim();
         maxAttempts = Number(raw);
-        if (!/^\d+$/.test(raw) || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1)
-            throw new Error('AIHUB_MODEL_MAX_ATTEMPTS must be a positive integer, including the first model.');
+        if (!/^\d+$/.test(raw) || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
+            throw new ConfigurationError('AIHUB_MODEL_MAX_ATTEMPTS must be a positive integer, including the first model.', inspection);
+        }
     }
+    const creationProblems = inspection.problems.filter(p => p.key !== 'AIHUB_ACCESS_TOKEN' && p.key !== 'AIHUB_FEISHU_WEBHOOK_URL');
+    if (creationProblems.length)
+        throw new ConfigurationError(creationProblems.map(p => `${p.key}: ${p.reason}`).join('; '), inspection);
     selectionSources.AIHUB_MODEL_FALLBACK_POLICY ??= 'built-in default';
     selectionSources.AIHUB_MODEL_MAX_ATTEMPTS ??= 'number of applicable candidates';
     if (modelKey)
@@ -399,11 +443,11 @@ export function credentialId(key) {
 /** Use before logging or persisting remote data. Never put API keys or PATs in argv. */
 export function redact(text, secrets = []) {
     let clean = text;
-    for (const secret of secrets)
-        if (secret)
-            clean = clean.split(secret).join('[redacted]');
+    const ordered = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length);
+    for (const secret of ordered)
+        clean = clean.split(secret).join('[redacted]');
     return clean
-        .replace(/(https?:\/\/[^\s/:]+:)[^@\s]+@/g, '$1***@')
+        .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^@\s]+@/gi, '$1***@')
         .replace(/(https:\/\/[^\s/]+\/open-apis\/bot\/v2\/hook\/)[A-Za-z0-9_-]+/gi, '$1****')
         .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]');
 }

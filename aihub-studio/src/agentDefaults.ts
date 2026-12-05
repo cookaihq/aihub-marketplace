@@ -51,11 +51,65 @@ export function readSettings(path: string, contents?: string): Settings {
   return settings;
 }
 
+const syncPause = (ms: number): void => {
+  const sab = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(sab), 0, 0, ms);
+};
+
 function savePreference(path: string, agent: string, configDir: string, enabled: boolean): void {
   const target = canonical(path);
   mkdirSync(dirname(target), { recursive: true });
   const lock = `${target}.default-skills.lock`;
-  const fd = openSync(lock, 'wx', 0o600);
+  let lockOwned = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(lock, 'wx', 0o600);
+      writeFileSync(fd, JSON.stringify({ pid: process.pid }), 'utf8');
+      closeSync(fd);
+      fd = undefined;
+      lockOwned = true;
+      break;
+    } catch (error) {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* Ignore close failure during lock acquisition cleanup. */ }
+      }
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') throw error;
+      let stale = false;
+      try {
+        const raw = readFileSync(lock, 'utf8').trim();
+        if (!raw) {
+          // Another writer may have just created the lock and not written its PID yet.
+          syncPause(20 * (attempt + 1));
+          continue;
+        }
+        const pid = (JSON.parse(raw) as { pid?: unknown }).pid;
+        if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0); }
+          catch (probe) { if ((probe as NodeJS.ErrnoException).code === 'ESRCH') stale = true; else throw probe; }
+        } else {
+          stale = true;
+        }
+      } catch (readError) {
+        const readCode = (readError as NodeJS.ErrnoException).code;
+        if (readCode === 'ENOENT') continue;
+        if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(readCode || '')) {
+          syncPause(20 * (attempt + 1));
+          continue;
+        }
+        stale = true;
+      }
+      if (stale) {
+        try { unlinkSync(lock); } catch (unlinkErr) {
+          if ((unlinkErr as NodeJS.ErrnoException).code !== 'ENOENT') syncPause(20 * (attempt + 1));
+        }
+        continue;
+      }
+      syncPause(30 * (attempt + 1));
+    }
+  }
+  if (!lockOwned) throw new Error('settings.json is currently locked by another process; retry shortly.');
   const temporary = join(dirname(target), `.default-skills-${randomUUID()}.tmp`);
   try {
     const original = existsSync(target) ? readFileSync(target, 'utf8') : undefined;
@@ -68,10 +122,24 @@ function savePreference(path: string, agent: string, configDir: string, enabled:
     writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
     const current = existsSync(target) ? readFileSync(target, 'utf8') : undefined;
     if (current !== original) throw new Error('settings.json changed concurrently; inspect it before retrying.');
-    renameSync(temporary, target);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(temporary, target);
+        break;
+      } catch (renameErr) {
+        const renameCode = (renameErr as NodeJS.ErrnoException).code || '';
+        if (process.platform === 'win32' && attempt < 5 && ['EPERM', 'EACCES', 'EBUSY'].includes(renameCode)) {
+          syncPause(20 * (attempt + 1));
+          continue;
+        }
+        throw renameErr;
+      }
+    }
   } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
-    closeSync(fd); unlinkSync(lock);
+    try { if (existsSync(temporary)) unlinkSync(temporary); } catch { /* Best-effort temp cleanup. */ }
+    if (lockOwned) {
+      try { unlinkSync(lock); } catch { /* Best-effort lock cleanup. */ }
+    }
   }
 }
 
@@ -84,20 +152,27 @@ export function agentDefaults(options: DefaultsOptions): Record<string, unknown>
     return { status: 'skipped', reason: 'global_config_disabled', plugin: PLUGIN, agent };
   }
   const userDirectory = resolve(options.homeDirectory ?? homedir());
-  if (agent === 'workbuddy' && !options.configDir && env.WORKBUDDY_CONFIG_DIR && env.CODEBUDDY_CONFIG_DIR && canonical(resolve(env.WORKBUDDY_CONFIG_DIR)) !== canonical(resolve(env.CODEBUDDY_CONFIG_DIR))) {
+  const baseDirectory = resolve(options.cwd ?? process.cwd());
+  const expandDir = (raw: string): string => canonical(resolve(baseDirectory, raw.replace(/^~(?=[/\\]|$)/, userDirectory)));
+  const wbDir = env.WORKBUDDY_CONFIG_DIR?.trim();
+  const cbDir = env.CODEBUDDY_CONFIG_DIR?.trim();
+  if (agent === 'workbuddy' && !options.configDir?.trim() && wbDir && cbDir && expandDir(wbDir) !== expandDir(cbDir)) {
     throw new Error('WorkBuddy configuration directories disagree; pass the active directory with --config-dir.');
   }
   const defaultDirs: Record<string, string> = { codex: '.codex', 'claude-code': '.claude', workbuddy: '.workbuddy', hermes: '.hermes' };
   const hermesDefault = process.platform === 'win32'
     ? join(env.LOCALAPPDATA?.trim() || join(userDirectory, 'AppData', 'Local'), `hermes${env.HERMES_DATA_DIR_SUFFIX ?? ''}`)
     : join(userDirectory, `.hermes${env.HERMES_DATA_DIR_SUFFIX ?? ''}`);
-  const configured = agent === 'codex' ? env.CODEX_HOME : agent === 'claude-code' ? env.CLAUDE_CONFIG_DIR : agent === 'hermes' ? env.HERMES_HOME?.trim() : env.WORKBUDDY_CONFIG_DIR || env.CODEBUDDY_CONFIG_DIR;
-  let directory = options.configDir || configured || (agent === 'hermes' ? hermesDefault : join(userDirectory, defaultDirs[agent]!));
+  const configured = agent === 'codex' ? env.CODEX_HOME?.trim()
+    : agent === 'claude-code' ? env.CLAUDE_CONFIG_DIR?.trim()
+    : agent === 'hermes' ? env.HERMES_HOME?.trim()
+    : wbDir || cbDir;
+  let directory = options.configDir?.trim() || configured || (agent === 'hermes' ? hermesDefault : join(userDirectory, defaultDirs[agent]!));
   if (agent === 'hermes') {
     directory = directory.replace(/\$([A-Za-z0-9_]+)|\$\{([^}]+)\}/g, (original, plain, braced) => env[plain || braced] ?? original);
     if (process.platform === 'win32') directory = directory.replace(/%([^%]+)%/g, (original, name) => env[name] ?? original);
   }
-  const configDir = canonical(resolve(directory.replace(/^~(?=[/\\]|$)/, userDirectory)));
+  const configDir = expandDir(directory);
   let settingsFile = options.settingsPath;
   if (!settingsFile) {
     const configuration = resolveConfiguration({skill: null, cwd: options.cwd, homeDirectory: userDirectory, env});
@@ -107,7 +182,12 @@ export function agentDefaults(options: DefaultsOptions): Record<string, unknown>
     settingsFile = join(configuration.directories.global, 'settings.json');
   }
   if (!['check', 'preference'].includes(action)) savePreference(settingsFile, agent, configDir, action === 'enable');
-  const preferences = readSettings(settingsFile).default_skill_reminders;
+  let preferences: Settings['default_skill_reminders'];
+  if (action === 'preference') {
+    try { preferences = readSettings(settingsFile).default_skill_reminders; } catch { preferences = undefined; }
+  } else {
+    preferences = readSettings(settingsFile).default_skill_reminders;
+  }
   const enabled = preferences?.agents.find(item => item.agent === agent && item.config_dir === configDir)?.enabled ?? true;
   const base = { plugin: PLUGIN, agent, config_dir: configDir, settings_file: settingsFile, reminder_enabled: enabled };
   if (action === 'preference') return base;

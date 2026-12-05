@@ -1,254 +1,20 @@
-## AIhub Studio Plugin 8.0.0
+## AIhub Studio Plugin 8.0.1
 
-全面迁移至 AIhub **V3 统一异步契约**与**路线 C 动态元数据/同口径估价/多步动作链引擎**，正式移除 `aihub-understanding`，新增内置账户管理 Skill **`aihub-setting`（`1.0.0`）** 及与业务创作配置中心分离的**独立账户管理页面（`--page account`）**，并在两页与 CLI 全面接入保存失败三级兜底。
+本补丁修复 `aihub-studio` `8.0.0` 审计发现的边界与安全隐患，并同步升级共用配置/产物 UI 核心至 `3.0.1`：
 
-- **不兼容变更与迁移**：
-  - 彻底移除 `/e/v1` 端点及历史 6.x `/e/v1` 任务兼容分支（继续旧 `/e/v1` 或 `understanding` 记录时会给出明确退役提示并指引新建任务，绝不静默重发付费请求）。
-  - 正式移除 `aihub-understanding` Skill、`understand` 命令及 `AIHUB_UNDERSTANDING_MODELS` 配置项（旧 `.env` 中残留的 `AIHUB_UNDERSTANDING_MODELS` 与 `AIHUB_RESULT_CHECK_*` 静默忽略，不报错也不修改原文件）。普通看图与图片问答继续优先使用当前宿主原生视觉能力。
-  - 全面开放 **GPT Image 2.6** 多图/遮罩编辑与 SVG/GIF 输出；视频、音频、音乐统一采用扁平 V3 型号（`seedance-2.5`、`minimax-h3*`、`eleven_v4/text-to-speech`、`eleven_v4/text-to-dialogue`、`scribe_v3/speech-to-text`、`suno/music` 等），传入旧型号时精确提示迁移。
-- **内置 Skill 版本**：Image `5.0.0`、Video `5.0.0`、Audio `8.0.0`、Music `7.0.0`、Setting `1.0.0`（新增）；Understanding 移除。
+- **产物目录与配置 UI 安全修复**：收紧产物索引边界（拒绝空/相对 `project_root`、操作记录越界与符号链接输出、任务目录外未校验 `bytes`+`sha256` 的登记文件及 `.env`/辅助记录）；修复非安全 HTTP 来源缺少 `crypto.randomUUID` 时的保存锁死、`settings.json` 字段误显“清空内容”按钮、`public_origin` 端口/用户信息校验、ElevenLabs 音色库弹窗取消回滚与并发锁/异常 JSON 输出。
+- **核心运行与恢复修复**：修复 Windows 路径大小写/符号链接规范化、`adoptTask` 与 `audioRun` 重试恢复防重复计费与空 `model` 误报、本地 `delivery_check` 对音视频/音乐/Seedance `-1` 与非媒体 sidecar 的校验、`models`/`plan` 等未绑定命令不再在 `cwd` 遗留 `diagnostic-*` 目录、`_runtime_bootstrap.py` 优先复用现有有效 `.venv`、`download` 禁止隐式重定向与大 JSON 体积上限、同步协议结构化失败回退，以及 `aihub.mjs` 与 `ui-config.mjs` 的错误隔离与输出一致性。
+- **内置 Skill 版本**：Image `5.0.1`、Video `5.0.1`、Audio `8.0.1`、Music `7.0.1`、Setting `1.0.1`（`aihub-understanding` 已于 `8.0.0` 正式移除）。
 - **平台文档转换说明（`doc2x-v3`）**：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://api.aihubmax.com/pricing/doc2x-v3>）；本插件聚焦多媒体创作与账户设置，未内置文档转换 Skill，Word 转 Markdown 请使用本地工具（如 `pandoc`、`markitdown` 等）。
-- **验收状态**：Windows 本地离线全量验证已通过：`npm run build` / `npm run typecheck`、全部 35 个 Node 测试文件（232/232 项分组无争抢复跑 100% 通过，覆盖 V3 协议、路线 C 估价与动作链、`aihub-setting` 全生命周期、长音频分片与回执恢复）、61/61 项 Python UI 测试及 `test_sync_ui.py`、五 Skill `skill-schema`（`standard` + `workspace`）零错误；隔离 `CODEX_HOME` 下 Windows 原生 Codex 0.172.0 已通过 `aihub-studio@aihub-marketplace 8.0.0` 安装、五 Skill 发现（`aihub-understanding` 缺失确认）与离线 `config-check` / `describe` / `plan` / `default-skills` 实测；独立浏览器（`ego-browser`）已验证 `--page configuration` 与 `--page account` 桌面端及 `390×844` 移动端（0 溢出）、PAT/飞书折叠指引、`#account-panel-slot` 及触发失败后的 L1/L2/L3 兜底区。按 2026-12-02 规则不使用 WorkBuddy 测试；**线上实网联调（待 `new-api-plugin` `cookaihq/aihub-studio-v7-prep` 与 `projects_ops` 合并部署后执行）及 macOS 待验**；未调用真实线上付费服务。
+- **版本记录与验收状态**：完整历史变更见 [更新记录](CHANGELOG.md)。Windows 本地回归、隔离 Codex 实测与独立浏览器验收随发布同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 与线上实网联调待验**，本批未调用真实线上付费服务。
 
-以下为历史 7.0.0 的功能与验收记录。
-
-## AIhub Studio Plugin 7.0.0
-
-移除外部 AI 模型结果内容检查流程（不再默认或自动调用 `gemini-4-hydrogen` 等外部模型复核产物），仅保留纯本地确定性交付校验（`delivery_check`：文件可读性、SHA-256、输出数量、像素尺寸/宽高比、格式、时长、音轨等），零额外模型费用与上传开销。
-
-- **不兼容变更与迁移**：移除 `review`、`review-submit`、`review-recover` 命令，移除 `AIHUB_RESULT_CHECK_ENABLED`、`AIHUB_RESULT_CHECK_PROVIDER`、`AIHUB_RESULT_CHECK_MODELS` 配置项及配置中心对应分组，移除任务请求中的 `review_requirements` / `requirement_revisions` 字段。旧 `.env` 文件中残留的 `AIHUB_RESULT_CHECK_*` 行会被自动忽略，不会报错，也不会自动修改用户文件；如需 AI 核对某个成品内容，可直接使用宿主能力或按需单独调用 `aihub-understanding`。
-- **内置 Skill 版本**：Image 4.0.0、Video 4.0.0、Audio 7.0.0、Music 6.0.0、Understanding 4.0.0。
-- **验收状态**：Windows 原生 Codex 0.172.0 工作区沙箱已通过五个 Skill 发现与离线 `doctor`（旧 `.env` 残留 `AIHUB_RESULT_CHECK_*` 静默忽略、输出不含 `result_check`）、退役命令 `review`/`review-submit`/`review-recover` 与请求字段 `review_requirements` 拒绝，以及离线图片/音频生成闭环（`delivery_check: matched`、0 次 `/llm/` 请求、0 个 `review.json`）。按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 待验**；未调用真实线上付费服务。
-
-以下为 6.6.6 的功能与验收记录。
-
-## 6.6.6 本地上传切换为 aihub-file-upload
-
-全插件本地文件上传（CLI `upload --path`、Paraformer 音频分片及 AIhub 外部结果检查）已切换为免费配套的 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`）。单文件客户端上限提升至 50 MiB（52,428,800 字节），不再受旧 300 MB TempStore 配额约束，同步返回公开直链与默认 24 小时过期时间（`expires_at`）。已创建的 6.5/6.6 历史转写 run 可通过 `upload-recover` + `continue` 保留已完成片段，改用新接口续传剩余分片。五个内置 Skill 同步更新：Audio 6.5.5、Image / Video 3.4.7、Music 5.3.7、Understanding 3.3.7。
-
-Windows 原生 Codex 0.172.0 工作区沙箱已通过整包安装、五个 Skill 发现与 `doctor`、本地上传、旧 6.6.5 拒绝分片续传及 50 MiB 以上 FLAC 分片转写离线闭环。按 2026-12-02 规则不使用 WorkBuddy 测试，macOS 待验。
-
-## 6.6.5 上传拒绝恢复与 FLAC 分片
-
-Paraformer 现在可接续因分片上传被拒而停止的旧任务。可以对 Agent 说：“用原转写记录和这个上传回执接着处理，保留已完成的片段。”如果没有可用回执，可以在解决拒绝原因后，请 Agent 重传原来被拒的那一片。[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)
-
-新任务需要转换或分段时优先用 FLAC 压缩音频，复用原波形切分规则。已生成分片的任务继续使用原文件。音频 Skill 随整包更新到 6.5.4。
-
-Windows 原生 Codex 0.172.0 已通过整包安装、五个 Skill 发现与 `doctor`、合成旧任务的接续，以及新 FLAC 分片转写的离线闭环。WorkBuddy 本批按用户选择跳过，macOS 待验。
-
-## 6.6.4 Windows 子进程捕获
-
-Windows 子进程捕获将临时文件写入工作目录中已有的 `.tmp/`。未找到实际的 `.tmp/` 目录时，会在工作目录直接创建本次调用独有的临时目录。结束后只清理本次调用创建的目录，项目根目录不会再出现由捕获创建的 `tmp/`。
-
-Windows 原生 Codex 0.172.0 的工作区沙箱已通过五个 Skill 的离线 `doctor`、合成音频处理及 11 项捕获回归。WorkBuddy 按用户确认本次跳过，macOS 待验。
-
-通用本地素材、Paraformer 分片和 AIhub 结果检查使用 multipart 文件流。每次上传最多等待 120 秒，单个文件仍使用 20 MiB 客户端上限。
-
-可对 Agent 说“用原任务记录和已取得的上传回执恢复这个录音的转写，继续处理剩余片段。”Agent 会回读文件并比对 SHA-256，核验回执后接续同一个 run。上传回执仍需可访问，恢复细则见[分片上传恢复](references/audio-transcription.md#用回执恢复分片上传)。
-
-6.6.3 在 Windows 原生 Codex 0.172.0 上通过整包安装、五个 Skill 发现与 `doctor`、合成文件上传和旧转写回执恢复。该批的 WorkBuddy 实测按用户决定跳过，macOS 待验。
-
-## 6.6.2 配置保存
-
-配置和音色选择器统一保留草稿。独立有效项可部分成功；无关模型或偏好错误不阻塞保存。全局保存使用用户本地协调目录，不依赖项目可写。所有配置编辑均在底部点击「保存修改」后写入。失败项会保留草稿；结果待确认时先核对原操作，不直接重复保存。
-
-可以对 Agent 说：“打开配置页面，我要修改设置；保存后请回读实际文件，告诉我哪些项成功、哪些项还需处理。”
-
-本批使用 Windows 原生环境验收配置保存；macOS 待验，WorkBuddy 按本批用户决定免实测。历史版本的业务验收范围继续按下文分别记录，本次不包含付费业务调用。
-
-6.6.1 明确说明 AIhub Studio 的结果内容检查用于核对成品是否满足要求，并分别报告文件检查、实际内容观察、外部模型复核和未覆盖部分。提示会解释如何仅本次或在明确范围内长期关闭，以及关闭后文件格式和可解析性检查仍继续；外部模型检查会额外消耗额度。
-
-报错会说明失败步骤、实际模型或尚未选出／提交、具体服务错误、已有结果与恢复办法。模型访问问题先核对本次生效的 API Key 来源和同一 Key 的查询／调用证据；通用 403、清单可见或缺项均不能单独证明模型授权。明确的额度、能力或内容错误优先按服务错误码解释。保留原任务和成品，不为补检查而重新生成。
-
-本包内置 Image / Video 3.4.4、Audio 6.5.1、Music 5.3.4、Understanding 3.3.4。模型默认值和现有付费、切换、恢复规则沿用。
-
-Windows 原生 Codex 0.170.0 默认沙箱已完成开发源五 Skill 的 14 个离线反馈场景和公开配置来源检查；最终分类／传输／公开恢复 42 项、关键检查复测五项及五 Skill 官方规范检查通过。未重新安装 Plugin、验证隐式触发或调用真实付费业务；macOS 待验，WorkBuddy 本次按用户确认跳过，Claude Code 与 Hermes 未实测。
-
-以下为 6.6.0 的功能与验收记录。
-
-6.6.0 新增已交付转写的检查凭证恢复。可以告诉 Agent：“我已选择新的 AIhub 检查凭证，请保留原转写和历史，授权读取同一个 run，并明确重检；不要重新转写。”Agent 会先离线核验原身份、源文件和产物，记录恢复授权，再用新凭证创建检查；进行中、提交不明或文件变化会阻断。公开步骤见[转写恢复](references/audio-transcription.md#已交付转写更换检查凭证)，上层工具仍须接受所装 Plugin 版本。
-
-同时修复理解与结果检查的系统指令映射：严格 JSON 指令通过 Gateway 支持的 system 消息发送，携带已测媒体时长，核对已有输出并保留差异。普通文本或覆盖不足仍不能通过，检查不会改写原转写。内置 Image / Video 3.4.3、Audio 6.5.0、Music 5.3.3、Understanding 3.3.3。
-
-Windows 原生 Codex 已通过公开入口的独立 20 秒真实重检，返回逐项 JSON 与 `mismatched`，旧检查保留，原 ASR 提交次数和文件哈希未变；原完整业务任务未启动或修改。Codex 0.169.0 的 workspaceWrite／unelevated 受限身份下，两项隔离恢复场景通过，覆盖旧 6.5.3 检查记录、新检查身份、文件变化和未知提交保护；其他受影响回归 68 项及最终相关回归 14 项通过，构建、类型与五 Skill 规范检查通过。发布后的正式安装与发现另行核验；WorkBuddy、Claude Code、Hermes 本批未运行，macOS 待验。
-
-以下为 6.5.3 的功能与验收记录。
-
-6.5.3 修复 Windows 私有任务文件位于深目录时 PowerShell 在执行保护脚本前超时：保留宿主的 TEMP／TMP，不再把它们指向目标文件的父目录。目标路径、私有文件白名单与创建时保护保持原契约；捕获目录创建和显式子进程 cwd 使用 Windows 长路径表示，仍在实际项目目录内。
-
-本包内置 Image / Video 3.4.2、Audio 6.4.3、Music 5.3.2、Understanding 3.3.2，包含五个 Skill 共用的深路径私有状态与媒体捕获修复。可以直接告诉 Agent：“在我的原目录检查 AIhub 环境，用本地合成音频验证深路径读写、分段和恢复，先不上传或转写。”本次保持原超时预算，目录沿用 OS／父目录默认权限。
-
-Windows 原生 Codex 0.169.0 的 workspaceWrite／unelevated 环境已通过九项捕获契约、五个公开 doctor、390–399 字符中文／空格私有路径的合成音频准备、独立 ACL／目录继承检查及新进程原子状态恢复。Video 的既有离线合成 run 通过公开 resume 恢复交付，上传／生成计数仍为 1/1，实际审阅门保留。完整 34 个 Node 测试文件分组覆盖，原 npm test 达到既有 900 秒总预算，剩余 14 文件以原并发和用例时限补齐，129/129 通过；构建、类型和五 Skill 规范检查通过。WorkBuddy 本批按用户确认跳过；Claude Code、Hermes 和 macOS 本批未实测，未提交真实 ASR 或付费业务。
-
-以下为 6.5.2 的功能与验收记录。
-
-6.5.2 修复 Windows 原生 Codex 受限身份下 ffmpeg／ffprobe 捕获输出时的 EPERM，覆盖环境检查、音频准备、媒体测量和结果校验。临时捕获使用独立的私有文件，保留参数、UTF-8／二进制输出、退出诊断、超时、停止和输出预算；Windows 私有任务文件在创建时设置权限，目录继承操作系统／父目录权限。可以直接告诉 Agent：“检查 AIhub 音频环境，用本地合成音频验证探测和分段，先不上传或转写。”
-
-本包内置 Image / Video 3.4.1、Audio 6.4.2、Music 5.3.1、Understanding 3.3.1；五个 Skill 均包含共用私有状态与媒体结果校验修复。Windows 原生 Codex 0.169.0 的 workspaceWrite／unelevated 环境已通过八项捕获契约测试。WorkBuddy 本批按用户确认跳过，Claude Code 与 macOS 未实测；未提交云端 ASR 或调用付费业务。Windows 捕获按流限制保留输出，定期检查文件大小并停止超限子进程，磁盘占用可在检查间隔内短暂超过预算。
-
-Windows 已完成完整候选 Plugin 的隔离安装、五个公开 doctor、合成音频准备／校验及独立文件权限检查。全部 34 个 Node 测试文件分组覆盖：原 npm test 达到既有 900 秒总预算，剩余文件及最终受影响项以原并发和单用例时限补齐，补齐组 140/140 通过；构建、类型和五 Skill 规范检查通过。
-
-以下为 6.5.1 的功能与验收记录。
-
-6.5.1 修复 ElevenLabs 音色库首次下载和“重新下载”的完整目录获取：逐页顺序读取，保留每条音色的全部字段，全部成功后才替换本机缓存；中途失败继续使用原目录。目录通常低频更新，搜索和各项筛选在本机完成，需要最新目录时再主动下载。可直接告诉 Agent：“打开 ElevenLabs 音色库，筛选中文女声和旁白；需要时重新下载完整目录，先不生成语音。”
-
-Audio Skill 为 6.4.1，其他 Skill 版本沿用。Windows 分页、缓存及受影响回归已完成，独立浏览器验证首次下载、本地筛选、主动更新、失败保留、空目录及390px布局；正式接口使用已有业务 Key 顺序取得15,450条、155页。Codex0.169.0默认沙箱通过项目级源码Skill的原生发现、显式调用及配置页链接交付；测试子进程使用同哈希uv副本，未修复原WinGet路径权限。本批未重新安装完整 Plugin，媒体生成与 macOS 待验；WorkBuddy 按用户确认本批跳过。
-
-以下为 6.5.0 的功能与验收记录。
-
-6.5.0 支持自定义完整全局／当前项目配置目录。打开配置中心，在顶部项目路径旁展开“配置文件位置”，修改目录与业务设置后一起保存；未修改的设置不会复制，恢复默认也不会删除自定义根内的文件。目录设置留在默认位置，业务配置及 settings.json 从选定目录读取，工作目录与产物位置保持原样。
-
-本包内置 Image / Video 3.4.0、Audio 6.4.0、Music 5.3.0、Understanding 3.3.0，共用 UI 核心为 2.1.0。Windows 配置专项 21 项、两产品共用 UI 回归 54 项通过；全部 32 个编译测试文件分组补齐，原 npm 全套触及 900 秒总预算，未放宽单用例超时。实际 Codex 从项目级 Skill 入口原生发现任务源码，两产品正式配置页离线闭环共 64 项、独立浏览器桌面／键盘／390px 检查通过。macOS 待验，WorkBuddy 按本次用户确认跳过；未调用线上或付费业务。
-
-以下为 6.4.2 的功能与验收记录。
-
-6.4.2 将五个 Skill 共用的内置结果检查模型改为 `gemini-4-hydrogen`，与 Understanding 的主任务默认模型一致。两项设置继续独立生效；已有检查模型配置和已提交的检查任务继续使用原选择。配置中心、CLI 帮助及检查说明同步更新。
-
-本包内置 Image / Video 3.3.1、Audio 6.3.1、Music 5.2.1、Understanding 3.2.2；五个 Skill 的补丁版本包含共用检查默认值变化。
-
-Windows 原生 Codex 开发源显式调用确认五个 Skill 的检查默认值均为 Hydrogen，显式覆盖与独立配置保留，配置中心字段默认值同步。构建、类型、五个 Skill 格式与版本一致性检查通过；配置与检查定向回归首轮 14/20，使用相同代码和原超时单独复测后补齐全部 6 个失败项，20 个用例均有通过记录。真实付费 Hydrogen 检查、Plugin 重新安装、隐式触发和 macOS 尚未验证；本次及同批 Mac 续验按用户确认跳过 WorkBuddy。
-
-以下为 6.4.1 的功能与验收记录。
-
-6.4.1 将图片、音频、视频及文件理解的内置默认模型改为 `gemini-4-hydrogen`，Understanding Skill 升为 3.2.1。本次明确指定的模型、已有模型顺序配置及已保存任务继续使用原选择；其他 Skill 版本保持。
-
-Windows 构建、类型检查、四类媒体离线计划及默认模型与选型定向回归 18 项通过；五个 Skill 的格式与版本一致性校验通过。已从 AIhub 专用模型清单确认 Hydrogen 声明支持四类媒体输入。真实媒体业务调用和 macOS 尚未验证；用户确认本次及同批 Mac 续验跳过 WorkBuddy。
-
-以下为 6.4.0 的功能与验收记录。
-
-6.4.0 为每项设置提供独立的项目／全局位置、真实生效来源和统一保存；转存前列出会清理的高优先级同名项，内容不同时由用户明确选择。MiniMax 与 ElevenLabs 音色库共享主表草稿，单独保存收藏只提交收藏；目录缓存按账号与查询隔离。配置文件和原业务命令继续沿用，更新不会自动迁移或改写用户配置。
-
-本包内置 Image / Video 3.3.0、Audio 6.3.0、Music 5.2.0、Understanding 3.2.0。Windows 本地开发验证完成：共用 Python 45 项、Node 状态 8 项，Studio UI Python 48 项、typecheck 和完整 Node 203 项通过，并检查桌面／390px 界面及独立复制包。原 npm 测试触及 900 秒总限时，同一完整编译测试集以相同并发、不设总预算运行通过，未修改生产超时。宿主重新安装／发现／触发、macOS、真实线上音色 API／样音、Windows 真实 ACL 及实际 60 分钟到期待验；WorkBuddy 本轮按用户要求跳过。以下历史验收保持原版本和范围。
-
-调用异常时，Agent 会先说明哪一步没有完成、对结果的影响、已知原因和下一步。可以继续查询或恢复的原任务会继续处理；需要你修复账号或选择是否修改要求时，会说明具体操作。提交结果待确认、部分完成和恢复成功分别说明，排障报告按需查看。
+让 Claude Code、Codex、WorkBuddy 或 Hermes 通过 AIhub 帮你生成和编辑图片、制作视频、语音与音乐，并管理 AIhub 账户与 API Key。普通看图和图片问答优先使用当前 Agent 的原生视觉能力。结果会保存到你指定的工作文件夹，Agent 会提供文件链接和本地确定性校验结果。
 
 ## 快速打开配置
 
-在 Codex 发送 `$aihub-image 配置` 或 `$aihub-image 打开设置页面`，可直接取得本 Plugin 统一配置中心的有效链接和实际空闲期限；其余随包 Skill 同样支持。Claude Code 用对应 `/` 入口，WorkBuddy 明确选中该 Skill 后发送相同短语。缺少业务 Key 也能打开，页面保留实际项目、调用方和配置范围；只打开页面不会调用业务接口。
+在 Codex 发送 `$aihub-image 配置` 或 `$aihub-image 打开设置页面`，可直接取得本 Plugin 业务配置中心的有效链接和实际空闲期限；其余随包业务 Skill 同样支持（`$aihub-setting 配置` 或 `$aihub-setting 账户` 直接打开独立账户管理页面）。Claude Code 用对应 `/` 入口，WorkBuddy 明确选中该 Skill 后发送相同短语。缺少业务 Key 或 PAT 也能打开，页面保留实际项目、调用方和配置范围；只打开页面不会调用业务接口。
 
-6.3.0 已在 Windows 原生 Codex 0.169.0 默认沙箱通过开发源 5 个 Skill 的实际快捷调用、授权 HTTP 访问和停止检查，保留实际项目、caller 与配置范围。页面复用、失效重启、实例隔离及余期已通过定向脚本；本批未重新安装完整 Plugin 或调用线上业务。WorkBuddy 用户确认本次跳过，macOS 待验。
-
-让 Claude Code、Codex、WorkBuddy 或 Hermes 通过 AIhub 生成图片、视频、语音和音乐，理解图片、音频、视频及支持的文件。结果保存在工作文件夹中，并提供文件链接和实际检查结果。
-
-6.2.0 新增 ElevenLabs 音色设计：先生成并交付全部候选供试听，用户明确选择后再免费创建音色；创建后交付完整结果并提醒自行保存 `voice_id`。Audio Skill 为 6.1.0，其他 Skill 版本和既有模型默认保持。上游目前为 30/30 容量，本轮生产 Create／新音色 TTS 待容量恢复后补测；历史成功逻辑与本轮夹具验证分别记录。详见[音色设计与创建](references/elevenlabs-voice-creation.md)。
-
-6.2.0 Windows typecheck、UI 40/40、五个 Skill 官方格式与工作区检查通过。合并 6.1.2 后整包首轮 188/193，5 项 review CLI 超时；原时限串行复测为 7/8。仅将 Windows review 夹具时限设为 60 秒后，覆盖全部失败项的 review／配置定向复测 11/11；生产请求、轮询及整包时限不变，原失败记录保留。WorkBuddy 本次跳过，macOS 待验。
-
-Codex 0.169.0 默认沙箱已验证完整测试包安装／发现、主动询问创建音色、选择前暂停，以及合成服务的 Design、选择第二候选后 Create 和同任务恢复；浏览器逐项播放全部候选。系统 ffprobe 路径和首次宿主账户私有记录曾遇 EPERM；复核仅向测试子进程 PATH 前置同版本、同 SHA256 的工具副本，并使用沙箱自身任务，未改变沙箱或生产配置。这些离线结果不代表生产创建成功或真实音色质量通过。
-
-6.1.1 修正默认图片理解路由：普通看图、识字和截图分析优先使用当前 Agent 的原生视觉能力；明确指定 AIHub 或确实缺少所需视觉能力时才使用 `aihub-understanding`。选择原生处理时，在任务创建、凭证检查和上传之前结束 AIHub 流程。已有个人默认规则需要明确要求升级，更新 Plugin 不会自动改写；可直接说：“把已有的 AIhub 默认规则升级为图片理解优先使用 Agent 原生能力。”Understanding Skill 为 3.0.5，其他 Skill 版本保持。
-
-6.1.1 已通过 Windows 原生 Codex 0.169.0 的本地候选包安装与发现、普通图片问答，以及自动加载 Understanding 后继续使用原生视觉；两次实际看图均未执行业务 CLI、创建任务或发起 AIHub 理解业务请求。定向回归 10/10，五个 Skill 官方格式与工作区检查通过。显式 AIHub、缺少能力补位和复合任务仅验证离线方案或条件模拟；未重复付费理解。WorkBuddy 本次跳过，macOS 待验。
-
-本版单人语音与旁白默认使用 `eleven-v4-text-to-speech`，有序多音色对话默认使用 `eleven-v4-text-to-dialogue`，转写仍用 `paraformer-v2`。音乐提供“按描述生成歌曲”“按已有歌词演唱”“纯音乐／背景音乐”三个场景，均默认 `suno-v6`。静态文生图使用 GPT Image 2.6，图片编辑使用 2.5；按速度或细节要求选择 Flare／Sunburst。显式型号、个人模型顺序和已保存任务继续优先。
-
-新增 **ElevenLabs 预置音色库**：在完整配置中心筛选、试听、选择与收藏，再选择当前项目或全局，点击“保存并使用”同时保存音色和收藏。选择只作为未指定音色的单人语音默认值；对话仍逐段指定音色。完整包现含五个 Skill；PDF 转换请另选工具。
-
-6.1.2 清理已退役 Setup 的任务转交和续接引用，凭证配置直接使用本 Plugin 自带配置中心。既有业务配置与用户任务数据保留；Windows 私有文件保护减少重复启动开销，保留原权限约束。
-
-本次 Windows 原生 Codex 0.169.0 默认沙箱通过开发源配置页面的 HTTP 预览／保存、原入口无值回读、停止及合成数据清理。最终配置、结果检查、打包和权限定向回归 16/16，重新编译后的权限／锁检查 3/3，五个 Skill 格式检查通过。完整 npm 首轮达到 900 秒运行器时限，剩余和失败用例分批完成；原失败记录保留。本版原生重新安装／发现、浏览器交互、线上鉴权与媒体业务未验证；WorkBuddy 本次跳过，macOS 待验。下述 6.1.1 的安装与图片理解结果仅覆盖其原版本和范围。
-
-以下为历史 6.1.0 的功能与验收记录。
-
-6.1.0 移除 ElevenLabs 音色克隆占位场景、模型配置与页面字段。旧占位配置不再读取，已有文件不会自动删除或改写。音频 Skill 为 6.0.1，其余内置 Skill 版本保持。
-
-6.1.0 Windows 整包回归首轮 188/189；唯一 review 用例因子进程空输出解析失败，原测试串行复测 1/1 通过，首轮失败保留。UI 回归 40/40，五个 Skill 官方格式与工作区检查通过。独立 Codex 0.167.2 默认沙箱验证 Speech／Dialogue 离线选型、克隆拒绝，以及配置中心启动、授权 HTTP、18 个实际字段无克隆配置和停止后端口关闭；首次 uv 访问失败保留，仅在测试子进程使用既有可读工具副本后复测通过。WorkBuddy 按本次决定跳过；ffprobe 的沙箱 EPERM 限制仍在。macOS、重新安装／隐式发现、付费业务及本版新的浏览器操作未验，6.0.0 浏览器结果仅覆盖其原范围。
-
-本版同时适配 Gateway Issue #29 的 ElevenLabs Speech、Dialogue、Music 与 Scribe V2 合同：语音设置使用嵌套对象，Scribe V2 使用 `source_url` 或本地文件；旧字段给出迁移提示，不自动改写或重发。显式 false、0、完整结果及 `task.usage` 原样保留，预扣信息不当作最终账单。详见 [ElevenLabs 使用说明](references/elevenlabs.md)、[音色库](references/elevenlabs-voices.md)和 [Suno 场景](references/suno.md)。
-
-以下为历史 6.0.0 的验收记录。
-
-Gateway v0.9.16 及文档已于 2026-11-13 上线。Windows 整包回归为 188/189，唯一超时用例所在文件串行复测 3/3；UI 回归 40/40，五个 Skill 官方格式与工作区检查通过。Codex 0.167.2 默认沙箱完成九份离线计划、两项预期拒绝及配置中心启动／停止；独立浏览器验证真实目录的筛选、试听、项目／全局保存和手机布局。WorkBuddy 按用户决定本次跳过。沙箱内 ffprobe 的 EPERM 限制仍保留；macOS、重新安装、隐式发现及本批付费生成未验，结果不由服务端上线状态代替。
-
-以下为历史 5.0.0 的功能与验收记录。
-
-5.0.0 新增文字转多音色对话：按指定顺序和已有音色合成一段音频。TTS 内置默认为 `speech-2.8-hd`，ASR 为 `paraformer-v2`；新 Eleven Speech / Dialogue 四模型为可选能力，须待对应 Gateway 合同生产部署后启用。
-
-旧 `eleven-v4`、`eleven-v4-turbo` 及其 custom 变体不再接收新请求，没有别名或 Turbo 回退。请让 Agent 按单段语音／对话用途预览迁移方案；个人模型列表不会被自动改写，历史任务继续原 ID 查询与下载。见 [ElevenLabs 使用说明](references/elevenlabs.md)。
-
-本批 Windows 原生脚本已完成首轮 171/177、覆盖全部失败的串行复测 37/37，以及增强历史恢复后的 7/7；Codex CLI 0.167.2 默认沙箱的开发源显式调用通过九项离线计划／拒绝验证，六个 Skill 的规范校验通过。WorkBuddy 按用户要求跳过；macOS、安装／隐式发现、新合同生产调用与人工听审未验。Codex 沙箱内 doctor 的 ffprobe 启动受 EPERM 限制，未据离线计划宣称媒体探测成功。以下历史结果均保留原版本和范围。
-
-以下为历史 4.0.0 的功能与验收记录。
-
-4.0.0 从 `aihub-audio` 移除声音克隆，音频 Skill 现在提供文本转语音和语音识别／转写。旧 `audio-clone` 请求不再受支持；`voice-clone`、`minimax-voice-clone` 及其带提供方前缀或变体后缀的型号不能通过模型列表、`describe` 或 `generate` 发起克隆。使用旧模型列表的用户应移除这两个克隆型号。已有音色 ID 仍可用于语音合成。
-
-4.0.0 将 TTS 默认设为 `eleven-v4`，异步音乐默认设为 `elevenlabs-music-v2.5`；ASR 继续使用 `paraformer-v2`，Gemini 原生音乐继续使用 `lyria-3-pro-preview`。静态文生图默认 GPT Image 2.6，图片编辑使用 2.5；两者均按速度优先 Flare、细节优先 Sunburst 选择。个人配置及本次明确指定的模型优先，已保存任务沿用原模型。
-
-**ElevenLabs 音乐时长需要迁移。** 歌曲 `duration: 30` 改为 `music_length_ms: 30000`，段落 `duration: 15` 改为 `duration_ms: 15000`，全部为整数毫秒；旧字段明确拒绝，不自动换算。可告诉 Agent：“把这份 ElevenLabs 音乐请求迁移为整数毫秒，只预览计划，暂不提交。”已受理任务继续原 ID 查询与下载。custom-voice 使用已有音色 ID；Scribe V2/V3 可显式用于单 URL 或本地文件转写，保留词、说话人和时间戳字段。详见 [ElevenLabs](references/elevenlabs.md)。
-
-Gateway v0.9.15 的官方／Fal 音频、Scribe 和 GPT Image 2.6 共 13 个生产任务已完成并对账；这属于服务端证据，不代替 Skill 宿主验收。音频已下载解码，人工试听仍待评审。2.6 当前只支持静态文生图，不接受参考图、遮罩、markup、GIF 或 SVG；实际尺寸、质量与格式以结果元数据及文件为准。requested_options_unavailable / unsupported_parameters 保留完整字段列表并停止自动切换，修改要求由用户决定。
-
-本版已通过 Windows 原生 Codex 0.167.2 的开发源显式调用与离线计划，以及受影响回归和六个 Skill 的规范校验。本批按用户决定免测 Claude Code、WorkBuddy；macOS、重新安装与隐式发现待验。验收凭证可见 ElevenLabs 七款及 Paraformer，未返回 GPT Image 2.6；服务端生产证据与账号权限分别记录，实际运行仍须通过当前账号可见性检查。以下历史结果只对应其标明的版本。
-
-遇到模型不可用时，可告诉 Agent：“只检查当前账号是否可见指定型号，保留原要求，不提交生成请求。”目录中有参数说明不代表当前 Key 已获得访问权限。
-
-以下为历史 3.2.0 的功能与验收记录。
-
-3.2.0 将视频唇形同步默认改为 `sync-3`，人像图片加音频数字人默认改为 `fabric-1.0`，图片、音频、视频和文件理解默认改为 `gemini-4-carbon`。本次明确指定的模型、已有模型列表配置及已开始任务继续优先使用原选择。
-
-Fabric 未指定分辨率时使用 720p，也支持 480p；音频最多 30 秒，不接收动作提示词。Sync 3 不接收旧模型的表现力和活跃说话人参数。程序会说明不兼容条件，保留你的素材和要求。
-
-2026-11-12，`gemini-4-carbon` 已通过正式 llm-custom 接口的图片、中文录音、短视频和 PDF 实测，四项均取得最终文本并核对内容。程序仍按当前账号的专用能力清单检查精确型号与输入能力；PDF 的实测结论不扩大到任意文件格式。
-
-本批同时准备了 `eleven-v4`、`eleven-v4-turbo` 和 `elevenlabs-music-v2.5` 的接口适配。API 仍待试听验收及生产正式上线，TTS 默认暂为 `speech-2.8-hd`，异步音乐默认暂为 `lyria-3-pro`。该批旧 TTS 默认待办已由 5.0.0 / Spec #28 撤销；显式模型和个人模型列表继续优先。详情见 [ElevenLabs 使用说明](references/elevenlabs.md)。
-
-Windows 原生 Codex 已完成开发源显式调用的默认模型计划、ElevenLabs 计划/拒绝场景和 Carbon 四类真实输入验收；162 项本地回归通过。Sync 3 / Fabric 只确认账号可见性与本地参数流程，生成效果未复测。按本批决定，Claude Code、WorkBuddy 不做实测；macOS、重新安装和隐式触发待验。
-
-理解结果的内容核对与自动检查状态分开显示：当前音频／视频原素材只有远端 URL 时，检查记录缺少绑定时长，可能保留 `inconclusive`；这不表示理解请求失败，也不能把它写成自动检查通过。可让 Agent 核对实际素材并说明覆盖范围。
-
-以下为历史 3.1.0 的功能与验收记录。
-
-3.1.0 在统一配置中心新增 MiniMax Speech 默认音色及音色库：搜索、筛选、试听预设样音，收藏候选并选择默认值。设置仅在任务没有指定音色时使用，已保存任务继续采用原参数。所有原 `/v1/` API 请求改走 `/e/v1/`；Gemini 原生音乐仍用 `/v1beta/`。
-
-Windows 原生 Codex 0.167.1 已通过开发源显式调用、合成配置保存与回读及浏览器桌面 / 390×844 检查；真实只读音色接口返回 715 项，抽样试听通过。按本次用户要求，Claude Code、WorkBuddy 不做实测；macOS 待验。未重新安装 Plugin、验证隐式触发或执行付费合成。
-
-以下为历史 3.0.1 的功能与验收记录。
-
-3.0.1 修复首次保存被 Git 忽略检查拦住的问题：点击保存后自动准备所需保护，填写后即可保存，无需手动添加规则。配置项标题下新增实际字段名，便于对照文件；密钥值仍脱敏显示。
-
-本版通过 Windows 回归、Codex 0.166.0 默认沙箱的正式配置入口保存与回读，以及两套浏览器页面和 390×844 布局检查。本次 WorkBuddy 按用户要求免验；macOS 待验，未重新安装或调用线上业务。
-
-以下为历史 3.0.0 的功能与验收记录。
-
-3.0.0 新增项目 `.env.local.aihub-studio`、`.env.aihub-studio`，六个 Skill 共用；依次优先于普通 `.env.local`、`.env`。
-
-本版停止读取两种旧 Skill 后缀路径，保留 Skill 子目录及普通 Skill 全局回退。仅在退出位置保存过 Key 时，请按下方配置说明选择受支持位置；程序不会自动迁移。通过 Setup 委托配置时须使用 Setup AIHub 4.2.0 或更新版本，也可直接打开本 Plugin 自带配置页。
-
-本批 Windows Codex 开发源显式加载、真实配置入口和页面 HTTP 闭环已通过，桌面与 390×844 浏览器检查通过；按用户对本批次的明确决定，WorkBuddy 免验；macOS 待验。本版未重新安装或验证原生发现、隐式触发及线上业务。
-
-以下为历史 2.2.0 的功能与验收记录。
-
-2.2.0 接入新版分层配置中心：查看当前生效值及逐项来源，辨认项目覆盖与全局继承，选择具体文件编辑，并在保存或移除覆盖前预览真实结果。一次只保存选中的文件，其他草稿继续保留。
-
-本版已在 Windows 原生通过 Codex CLI 0.166.0 的开发源显式调用、两套随包服务启动、HTTP 配置预览/保存、原加载器回读和停止检查；独立浏览器完成桌面与 390×844 窄屏验证。71 项定向回归通过。按本次用户决定，WorkBuddy 不作为验收要求；macOS 待验。未替换现用 Plugin 安装，未验证原生重新安装、隐式触发、线上鉴权或付费业务。
-
-以下为历史 2.1.1 的功能与验收记录。
-
-2.1.1 修复 Markdown 产物的图片与富文本预览；共享入口缺少解析依赖时，会按锁文件恢复运行环境。
-
-本版在 Windows 通过 Codex 0.166.0 的开发源显式调用、两套服务的启动/资源/下载检查，以及独立浏览器的图片显示与手机视口检查。原业务文档 29 张图片全部显示，真实文件保持不变。按本次用户决定，WorkBuddy 不要求实测；macOS 待验。未复测原生安装发现、隐式触发或线上业务；Codex 子会话自身的浏览器控制受限，独立浏览器结果另行记录。
-
-以下为历史 2.1.0 的功能与验收记录。
-
-Hermes 原生入口注册当前五个 Skill，继续使用共享业务脚本。默认规则与提醒识别当前 Hermes Profile；缺 Key 时打开本 Plugin 自带配置中心。
-
-本版已通过 Windows 原生 Codex、WorkBuddy、Hermes 的入口加载与本机合成配置流程；Hermes 另验证 Profile 隔离及任务身份。未调用付费业务，未验证真实线上鉴权；macOS 本轮待验，Claude Code 保持兼容但未实测。历史结果仅覆盖所列版本。
-
-以下为历史 2.0.0 的功能与验收记录。
-
-2.0.0 自带配置中心与三种产物视图；新任务保存到 `data/aihub-studio/YYYYMMDDHHmmss-任务摘要-run-8hex/`，包含 `task-info.json`、会话/Agent 关联和最终文件。图片与视频显示封面，任务卡采用最多三个不同格式的预览。旧任务不索引或迁移。
-
-2.0.0 Windows 原生已完成本地合成回归、正式页面桌面与手机视口检查，以及 Codex 0.166.0 / WorkBuddy 5.9.3 的原生安装、Skill 发现和代表性运行验收。macOS、真实鉴权与线上业务待验；Claude Code 兼容入口保留，本轮未实测。
-
-以下历史记录只覆盖各自所列版本。
-
-已发布的 **1.5.1**：默认设置采用“设为默认 (推荐)”，选择一次后直接设置并展示实际内容。Windows 默认规则测试 7 项通过；Codex 已在隔离测试文件中完成菜单、写入、恢复及完整内容展示。Claude Code 因额度 403 受阻，WorkBuddy 的输入与发送未能完成；本版原生安装及真实全局加载、macOS 仍待验，本次按用户明确指令发布，以上待验项继续保留。以下历史验收记录仅覆盖各自所列版本。
-
-已发布的 1.5.0 在业务缺少 API Key 时打开 Setup 2.3.0 的本机配置网页，保存并复查后继续原任务；录音分段、全文合并及逐片恢复沿用现有能力。
-
-1.5.0 在 macOS 通过 135 项回归及合成凭证网页保存、原加载器复查。Codex 0.166.0 已通过原生测试 Plugin 安装、业务缺 Key 触发、网页保存与跨轮恢复，默认沙箱保留，启动使用单次命令审批；Claude Code 2.1.317 成功加载完整 Plugin，实际调用被账号额度不足（403）阻断；WorkBuddy 原生窗口因辅助功能权限不可操作，本版会话流程未验证。Windows 原生、真实飞书授权与线上业务仍待验收。
-
-让 Claude Code、Codex、WorkBuddy 或 Hermes 通过 AIhub 帮你生成和编辑图片、制作视频、语音与音乐，理解素材内容。适合已有 AIhub 调用账号、希望直接用对话描述任务的人。结果会保存到你指定的工作文件夹，Agent 会提供文件链接和实际检查结果。
+调用异常时，Agent 会先说明哪一步没有完成、对结果的影响、已知原因和下一步。可以继续查询或恢复的原任务会继续处理；需要你修复账号或选择是否修改要求时，会说明具体操作。提交结果待确认、部分完成和恢复成功分别说明，排障报告按需查看。
 
 ## 默认使用与提醒
 
@@ -334,14 +100,14 @@ Design 按实际返回试听文本的 Unicode 字符收费，基础价 USD 0.08 
 
 ## 让 Agent 帮你安装
 
-AIhub 通过 CNB 与 GitHub 来源分发。请按当前使用的 Agent 选择对应的安装说明。
+AIhub 通过 GitHub 与 CNB 来源分发（优先使用 GitHub，遇到网络故障时回退至同一版本的 CNB）。请按当前使用的 Agent 选择对应的安装说明。
 
 ### Claude Code：通过原生 Plugin 管理安装
 
 复制下面这段话到 Claude Code：
 
 ```text
-请在 Claude Code 中安装完整的 AIhub Studio Plugin（aihub-studio@aihub-marketplace）：优先用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，CNB 网络故障时改用 https://github.com/cookaihq/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和 aihub-studio/README.md，使用 Claude Code 的原生 Plugin 与 Marketplace 管理入口添加或复用 aihub-marketplace，再安装 aihub-studio，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果；如需新会话，请指导我操作。
+请在 Claude Code 中安装完整的 AIhub Studio Plugin（aihub-studio@aihub-marketplace）：优先用 https://github.com/cookaihq/aihub-marketplace.git，GitHub 网络故障时改用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和 aihub-studio/README.md，使用 Claude Code 的原生 Plugin 与 Marketplace 管理入口添加或复用 aihub-marketplace，再安装 aihub-studio，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果；如需新会话，请指导我操作。
 ```
 
 ### Codex：通过原生 Plugin 管理安装
@@ -349,21 +115,21 @@ AIhub 通过 CNB 与 GitHub 来源分发。请按当前使用的 Agent 选择对
 复制下面这段话到 Codex：
 
 ```text
-请在 Codex 中安装完整的 AIhub Studio Plugin（aihub-studio@aihub-marketplace）：优先用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，CNB 网络故障时改用 https://github.com/cookaihq/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和 aihub-studio/README.md，使用 Codex 的原生插件管理入口添加或复用 aihub-marketplace，再安装 aihub-studio，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果；如需新会话，请指导我操作。
+请在 Codex 中安装完整的 AIhub Studio Plugin（aihub-studio@aihub-marketplace）：优先用 https://github.com/cookaihq/aihub-marketplace.git，GitHub 网络故障时改用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和 aihub-studio/README.md，使用 Codex 的原生插件管理入口添加或复用 aihub-marketplace，再安装 aihub-studio，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果；如需新会话，请指导我操作。
 ```
 
 ### Hermes：通过原生 Plugin 管理安装
 
-> 请在当前 Hermes Profile 安装完整 aihub-studio Plugin。先读仓库及 aihub-studio 的 README，通过 Hermes 原生安装入口使用 https://github.com/cookaihq/aihub-marketplace.git#aihub-studio；网络故障时换为 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git#aihub-studio 的同一版本。保留已有设置和本地修改，启用后核对五个 Skill。显式加载 aihub-studio:aihub-image，运行本机配置检查，分别报告发现、执行与业务请求结果。缺 Key 时使用完整 Setup AIHub 4.1.0 或更新版，不单独复制 Skill 文件。
+> 请在当前 Hermes Profile 安装完整 aihub-studio Plugin。先读仓库及 aihub-studio 的 README，通过 Hermes 原生安装入口使用 https://github.com/cookaihq/aihub-marketplace.git#aihub-studio；网络故障时换为 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git#aihub-studio 的同一版本。保留已有设置和本地修改，启用后核对五个 Skill。显式加载 aihub-studio:aihub-image，运行本机配置检查，分别报告发现、执行与业务请求结果。缺 Key 时打开本 Plugin 自带配置中心（--page configuration 或 --page account），不单独复制 Skill 文件。
 
-固定版本时，让 Agent 将已发布的 `aihub-studio/v2.1.0` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
+固定版本时，让 Agent 将已发布的 `aihub-studio/v8.0.1` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
 
 ### WorkBuddy：通过原生套件管理安装
 
 复制下面这段话到 WorkBuddy：
 
 ```text
-请在 WorkBuddy 中安装 AIhub Studio Plugin：优先用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，CNB 网络故障时改用 https://github.com/cookaihq/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读 aihub-studio/README.md 和 aihub-studio/references/workbuddy-install.md，使用当前应用的原生套件管理，不另起 CodeBuddy CLI。需要我操作界面时，请在回复中展示随包的添加市场截图，并指明“技能 → 套件 → 市场名称右侧的＋”。安装完整的 aihub-studio@aihub-marketplace，保留已有设置，并确认 Skill 可发现和调用。
+请在 WorkBuddy 中安装 AIhub Studio Plugin：优先用 https://github.com/cookaihq/aihub-marketplace.git，GitHub 网络故障时改用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读 aihub-studio/README.md 和 aihub-studio/references/workbuddy-install.md，使用当前应用的原生套件管理，不另起 CodeBuddy CLI。需要我操作界面时，请在回复中展示随包的添加市场截图，并指明“技能 → 套件 → 市场名称右侧的＋”。安装完整的 aihub-studio@aihub-marketplace，保留已有设置，并确认 Skill 可发现和调用。
 ```
 
 WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套件” → 市场名称一行最右侧的圆形“＋”**；点击后才会出现“添加市场”窗口。下图来自 Windows WorkBuddy 5.6.2 的实机截图，macOS 5.6.2 的入口也已核对；图中的“此市场暂无套件”仅记录截图时的本机状态，不代表完整安装或 Skill 调用已验收。具体步骤见 [WorkBuddy 安装说明](references/workbuddy-install.md)。Agent 有界面操作能力时可代为完成，需要你操作时会同时展示截图和步骤。安装过程沿用 WorkBuddy 已有配置，不应为此新建 `.codebuddy`；无需手动执行终端命令。
@@ -376,7 +142,7 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 1.0.0 将安装对象从 `aihub@plugin-marketplace` 改为 **`aihub-studio@aihub-marketplace`**。新市场与旧市场是两个独立安装来源；只更新旧市场中的 `aihub` 不会换成新名称。先核对并准备下文的新配置，再按上面当前 Agent 对应的安装说明安装 AIhub Studio；随后停用旧 `aihub`，打开新会话，核对实际加载的 Plugin 身份、版本与五个 Skill 的来源，再验证调用。确认新版本可用后才卸载旧对象，不自动删除其配置。保留旧市场中的其他 Plugin；不能在两份同名 Skill 都启用时，把调用成功认定为新版通过。
 
-该次迁移保留六个 `aihub-*` Skill 名、`AIHUB_*` 配置字段与既有任务记录；3.0.0 的配置来源变化见下文。**Plugin 个人全局配置目录由 `~/.config/aihub/` 改为 `~/.config/aihub-studio/`；新版本不自动读取或搬迁旧 Plugin 目录。** 如果密钥只保存在旧目录，需要确认迁移或重新配置后才能使用新版本。当前 Skill 的 `~/.config/aihub-image/.env` 等普通 Skill 文件仍可作为末层来源。
+该次迁移保留五个当前 `aihub-*` Skill 体系、`AIHUB_*` 配置字段与既有任务记录（`aihub-understanding` 已于 8.0.0 移除，新增 `aihub-setting`）；3.0.0 的配置来源变化见下文。**Plugin 个人全局配置目录由 `~/.config/aihub/` 改为 `~/.config/aihub-studio/`；新版本不自动读取或搬迁旧 Plugin 目录。** 如果密钥只保存在旧目录，需要确认迁移或重新配置后才能使用新版本。当前 Skill 的 `~/.config/aihub-image/.env` 等普通 Skill 文件仍可作为末层来源。
 
 需要迁移旧 Plugin 配置时，可以说：
 
@@ -386,7 +152,7 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 ## 完成首次配置（业务配置页 & 独立账户管理页）
 
-AIhub Studio 8.0.0 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
+AIhub Studio 8.0.1 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
 
 - **业务创作配置中心（`--page configuration`）**：配置 `AIHUB_API_KEY`、四类模型优先级列表、切换策略与音色库；
 - **独立账户管理页面（`--page account`）**：专供 `aihub-setting` 配置最小权限访问令牌 `AIHUB_ACCESS_TOKEN`（PAT）与可选飞书余额提醒 `AIHUB_FEISHU_WEBHOOK_URL`（页面内含最小权限勾选指引与飞书机器人获取指引，并预留后续 API Key 用量扩展位）。
@@ -401,17 +167,17 @@ AIhub Studio 8.0.0 提供两个运行时隔离的配置页面，共享 `~/.confi
 
 两页均内置 **保存失败三级兜底**：若网页保存受沙箱、权限或连接阻断，页面失败状态栏会立即提供 **L1「复制配置行」** 与 **L2「用记事本打开配置文件」** 按钮，同时展示 **L3 完整绝对路径与填写样例**；你在记事本粘贴保存后回到对话发送「已手动保存配置，请检查」，Agent 即用原加载器回读验证。详细流程见 [配置与双页面说明](references/credential-setup.md) 与 [账户与 API Key 手册](references/account-and-keys.md)。
 
-页面先展示当前生效配置及逐项来源。展开项目／全局与文件只查看，不改变输入或草稿位置；普通修改沿用各项原位置。点击“使用已有内容”或“保存并使用”才明确切换，预览需要清理的高层同项，其他设置保留。不同内容必须明确选择，再次编辑会使旧决定失效。Key 标题旁有 [AIhub 控制台](https://api.aihubmax.com/console) 获取链接，也可联系团队负责人分配。模型顺序和提醒偏好可在同页调整，服务地址无需展示或填写。
+页面先展示当前生效配置及逐项来源。展开项目／全局与文件只查看，不改变输入或草稿位置；普通修改沿用各项原位置。点击“暂存此项切换”才明确切换目标位置，预览需要清理的高层同项（如有冲突点击“核对切换内容”确认），其他设置保留，最终点击页面底部「保存修改」写入文件。不同内容必须明确选择，再次编辑会使旧决定失效。Key 标题旁有 [AIhub 控制台](https://api.aihubmax.com/console) 获取链接，也可联系团队负责人分配。模型顺序和提醒偏好可在同页调整，服务地址无需展示或填写。
 
-首次新增默认个人全局 `~/.config/aihub-studio/.env`；新增项目密钥默认使用 `.env.local.aihub-studio`，也可明确选择普通 `.env.local`，已有密钥可修复原文件。底栏保存各项实际修改和明确切换；单项保存保留其他草稿，删除仅在按钮旁确认后处理指定文件中的该项。保存结果未知时先回读核对。页面不自动保存草稿，完整 Key 不进入聊天或进度记录；到期仍保留输入供复制。保存校验本机配置，不验证在线鉴权；主动打开音色库时会读取缓存或用音频配置获取线上目录。保存后回到原对话发送“配置已保存，请继续。”，Agent 重新检查原任务及授权后续接。
+首次新增默认个人全局 `~/.config/aihub-studio/.env`；新增项目密钥默认使用 `.env.local.aihub-studio`，也可明确选择普通 `.env.local`，已有密钥可修复原文件。所有编辑、切换与删除均先暂存草稿，统一由底栏「保存修改」一次提交；删除需在“删除这项设置”气泡点击「确认暂存」后随底部保存生效。保存结果未知时先回读核对。页面不自动保存草稿，完整 Key 不进入聊天或进度记录；到期仍保留输入供复制。保存校验本机配置，不验证在线鉴权；主动打开音色库时会读取缓存或用音频配置获取线上目录。保存后回到原对话发送“配置已保存，请继续。”，Agent 重新检查原任务及授权后续接。
 
 ### 选择默认音色
 
-> 请打开完整 AIhub Studio 配置中心，我想为 MiniMax Speech 选择默认音色。让我搜索和试听预设音色、收藏候选，再保存选中的默认音色。
+> 请打开完整 AIhub Studio 配置中心，我想为 ElevenLabs V3 语音合成选择默认音色。让我搜索和试听预设音色、收藏候选，再保存选中的默认音色。
 
-音色库可以按名称、ID、语种和描述搜索，并按语种、性别、风格筛选。点击播放只试听已有样音；点击星标暂存收藏，顶部出现“保存收藏”后可单独保存。“使用此音色”回填原编辑面板，仍需明确保存才成为默认值。关闭弹窗保留收藏草稿。自定义音色也可手填 ID。
+音色库通过 V3 免费接口 `elevenlabs/public-voices` 缓存完整目录，可按名称、ID、语种和描述搜索，并按语种、性别、分类筛选。点击播放只试听已有样音；点击星标收藏，点击“使用此音色”选中默认音色，再点击弹窗底部「完成选择」暂存到主表，最后点击配置中心底部「保存修改」统一写入（关闭或取消弹窗会自动回滚未确认的切换草稿）。自定义音色也可手填 ID。
 
-默认值仅用于 Speech 2.8 HD / Turbo 未指定音色的新任务；本次明确指定的音色优先，已开始任务不受后来修改影响。收藏是个人候选列表，不会自动轮换或改变默认值。详细配置与来源见[MiniMax Speech 默认音色](references/model-selection.md#minimax-speech-默认音色)。
+默认值仅用于 ElevenLabs V3 TTS（`eleven_v4/text-to-speech`、`eleven_v4_turbo/text-to-speech`）未指定音色的新任务；本次明确指定的音色优先，对话任务仍逐段指定，已开始任务不受后来修改影响。收藏是个人候选列表，不会自动轮换或改变默认值。详细配置与来源见 [ElevenLabs 预置音色库与默认音色](references/model-selection.md#elevenlabs-预置音色库与默认音色)。
 
 配置页面只供同机浏览器访问，闲置 60 分钟结束。**📱 手机或其他设备访问需要 FRP / Tailscale；让 Agent 先核对实际配置状态。** 明确选择文件编辑或没有浏览器时，Agent 可说明完整本机路径供本人填写，详见[配置衔接](references/credential-setup.md)。
 

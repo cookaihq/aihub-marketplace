@@ -183,9 +183,10 @@ def lock(path, owner_path=None):
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         private_permissions(path, fd=descriptor, owner_path=owner_path)
-        if os.fstat(descriptor).st_size == 0:
-            os.write(descriptor, b'0')
         with exclusive_lock(descriptor, timeout=5):
+            if os.fstat(descriptor).st_size == 0:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                os.write(descriptor, b'0')
             yield
     except TimeoutError:
         raise UIError('busy', '另一个配置页面正在保存，请稍后再试。', 409) from None

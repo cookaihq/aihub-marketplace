@@ -21,7 +21,8 @@ export interface UploadReceipt {
 }
 
 export function validateUploadFileName(raw: string): string {
-  if (!raw || raw.length > 255 || raw === '.' || raw === '..' || /[/\\\x00-\x1f\x7f]/.test(raw)) {
+  const trimmed = raw.trim();
+  if (!raw || !trimmed || raw.length > 255 || trimmed === '.' || trimmed === '..' || /[/\\\x00-\x1f\x7f]/.test(raw)) {
     throw new Error('file_name must be a valid file name (1-255 characters, without path separators, "."/"..", or control characters).');
   }
   return raw;
@@ -62,8 +63,8 @@ export class FileUploadBody {
   constructor(private readonly path: string, readonly size: number, private readonly modifiedAt: number,
     fields: Record<string, string>) {
     const boundary = 'aihub-' + randomUUID();
-    const filename = basename(path);
-    const quotedName = filename.replace(/[\r\n"]/g, c => encodeURIComponent(c));
+    const filename = fields.file_name || basename(path);
+    const quotedName = filename.replace(/[\r\n"\\]/g, c => encodeURIComponent(c));
     const textParts = Object.entries(fields).map(([name, value]) =>
       `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`);
     this.prefix = Buffer.from(textParts.join('') +

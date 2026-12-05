@@ -1,6 +1,21 @@
+import { statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runCaptured } from './capturedProcess.js';
+function nearestExistingDir(target) {
+    let current = dirname(resolve(target));
+    for (;;) {
+        try {
+            if (statSync(current).isDirectory())
+                return current;
+        }
+        catch { /* Walk up until an existing parent directory is found. */ }
+        const parent = dirname(current);
+        if (parent === current)
+            return process.cwd();
+        current = parent;
+    }
+}
 const createWindowsFiles = `
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -78,7 +93,7 @@ export async function createPrivateFile(path, secondPath, signal) {
         return;
     }
     const env = { ...process.env, AIHUB_PRIVATE_FILE_PATH: path,
-        AIHUB_PRIVATE_SECOND_FILE_PATH: secondPath ?? '', AIHUB_PRIVATE_PROJECT_PATH: process.cwd() };
+        AIHUB_PRIVATE_SECOND_FILE_PATH: secondPath ?? '', AIHUB_PRIVATE_PROJECT_PATH: nearestExistingDir(path) };
     // PowerShell 5.1 can hang before entering even a one-line script when TEMP
     // points beyond MAX_PATH. Keep the host's runtime temp environment; target
     // files (including long paths) still receive their creation-time private ACL.

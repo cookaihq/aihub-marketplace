@@ -59,7 +59,7 @@
 在原业务工作目录用原凭证执行 `upload-recover`。使用已确认来自同一服务与凭证的本地 JSON 回执，保留其中的 URL 在本机。JSON 需要包含 `run_id`、`credential_id`、`service_url`、`endpoint`、`upload_http_status`（200）、`file`、`bytes`、`sha256` 和 `receipt`。其中 `file` 是保存的分片路径，可相对于原业务工作目录。`receipt` 包含服务返回的 `id`、`filename`、`url`、`size` 和 `created`。
 
 ```powershell
-$aihubPlugin = '<Studio 6.6.6 或兼容新版的目录>'
+$aihubPlugin = '<Studio 8.0.1 或兼容新版的目录>'
 $asrRecord = '<原 run.json 的完整路径>'
 $uploadReceipt = '<本机上传回执 JSON 的完整路径>'
 & "$aihubPlugin/scripts/aihub.ps1" upload-recover --skill aihub-audio --record $asrRecord --receipt-file $uploadReceipt

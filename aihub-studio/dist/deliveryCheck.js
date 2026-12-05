@@ -27,8 +27,46 @@ async function inspectArtifact(file, index) {
     }
     return artifact;
 }
+const MEDIA_MIME = /^(image|video|audio)\//;
+function audioFormatExpected(raw) {
+    const fmt = raw.trim().toLowerCase();
+    if (!fmt || fmt === 'auto')
+        return undefined;
+    if (fmt === 'mp3' || fmt.startsWith('mp3_'))
+        return { expected: 'audio/mpeg', allowed: ['audio/mpeg', 'audio/mp3'] };
+    if (fmt === 'opus' || fmt.startsWith('opus_') || fmt === 'ogg')
+        return { expected: 'audio/ogg', allowed: ['audio/ogg', 'audio/opus'] };
+    if (fmt === 'wav' || fmt.startsWith('wav_') || fmt.startsWith('pcm_') || fmt.startsWith('ulaw_') || fmt.startsWith('alaw_')) {
+        return { expected: 'audio/wav', allowed: ['audio/wav', 'audio/x-wav'] };
+    }
+    if (fmt === 'flac')
+        return { expected: 'audio/flac', allowed: ['audio/flac'] };
+    if (fmt === 'aac')
+        return { expected: 'audio/aac', allowed: ['audio/aac', 'audio/mp4'] };
+    if (fmt === 'm4a' || fmt === 'mp4')
+        return { expected: 'audio/mp4', allowed: ['audio/mp4'] };
+    return { expected: `audio/${fmt}`, allowed: [`audio/${fmt}`] };
+}
+function videoFormatExpected(raw) {
+    const fmt = raw.trim().toLowerCase();
+    if (!fmt || fmt === 'auto')
+        return undefined;
+    if (fmt === 'mp4')
+        return { expected: 'video/mp4', allowed: ['video/mp4'] };
+    if (fmt === 'mov')
+        return { expected: 'video/quicktime', allowed: ['video/quicktime', 'video/mp4'] };
+    if (fmt === 'webm')
+        return { expected: 'video/webm', allowed: ['video/webm'] };
+    if (fmt === 'mkv')
+        return { expected: 'video/x-matroska', allowed: ['video/x-matroska'] };
+    if (fmt === 'avi')
+        return { expected: 'video/x-msvideo', allowed: ['video/x-msvideo'] };
+    return { expected: `video/${fmt}`, allowed: [`video/${fmt}`] };
+}
 export function programChecks(run, artifacts) {
     const r = run.plan.request.requirements ?? {};
+    const operation = typeof run.plan.request.operation === 'string' ? run.plan.request.operation : '';
+    const isMusic = run.skill === 'aihub-music' || operation.startsWith('music-');
     const checks = [];
     const add = (id, expected, actual, pass, artifact) => checks.push({
         id,
@@ -37,15 +75,23 @@ export function programChecks(run, artifacts) {
         ...(actual !== undefined ? { actual } : {}),
         verdict: pass === undefined ? 'inconclusive' : pass ? 'matched' : 'mismatched',
     });
+    const mediaArtifacts = artifacts.filter(a => MEDIA_MIME.test(a.mime_type));
+    const counted = mediaArtifacts.length > 0 ? mediaArtifacts : artifacts;
     if (typeof r.num_outputs === 'number')
-        add('output-count', r.num_outputs, artifacts.length, r.num_outputs === artifacts.length);
+        add('output-count', r.num_outputs, counted.length, r.num_outputs === counted.length);
     for (const a of artifacts) {
         add('readable-artifact', true, !a.issue, a.issue ? undefined : true, a);
+        if (!MEDIA_MIME.test(a.mime_type))
+            continue;
+        const isImage = a.mime_type.startsWith('image/');
+        const isVideo = a.mime_type.startsWith('video/');
+        const isAudio = a.mime_type.startsWith('audio/');
         const m = a.measurements;
-        if (typeof r.duration === 'number') {
-            add('duration-seconds', r.duration, m?.duration_seconds, m?.duration_seconds === undefined ? undefined : Math.abs(m.duration_seconds - r.duration) <= 0.05, a);
+        if (typeof r.duration === 'number' && r.duration > 0 && !isMusic && (isVideo || isAudio)) {
+            const tolerance = Math.max(0.25, r.duration * 0.03);
+            add('duration-seconds', r.duration, m?.duration_seconds, m?.duration_seconds === undefined ? undefined : Math.abs(m.duration_seconds - r.duration) <= tolerance, a);
         }
-        if (typeof r.resolution === 'string') {
+        if ((isImage || isVideo) && typeof r.resolution === 'string') {
             const pixel = /^(\d+)x(\d+)$/i.exec(r.resolution);
             const shortSide = /^(480|720|1080)p$/.exec(r.resolution);
             if (pixel) {
@@ -55,15 +101,30 @@ export function programChecks(run, artifacts) {
                 add('short-side-pixels', Number(shortSide[1]), m?.width && m.height ? Math.min(m.width, m.height) : undefined, m?.width && m.height ? Math.min(m.width, m.height) === Number(shortSide[1]) : undefined, a);
             }
         }
-        if (typeof r.aspect_ratio === 'string' && /^\d+:\d+$/.test(r.aspect_ratio)) {
+        if ((isImage || isVideo) && typeof r.aspect_ratio === 'string' && /^\d+:\d+$/.test(r.aspect_ratio)) {
             const [w, h] = r.aspect_ratio.split(':').map(Number);
             add('aspect-ratio', r.aspect_ratio, m?.width && m.height ? `${m.width}:${m.height}` : undefined, m?.width && m.height ? Math.abs(m.width / m.height - w / h) < 0.01 : undefined, a);
         }
         if (typeof r.output_format === 'string') {
-            const expected = r.output_format === 'jpg' ? 'jpeg' : r.output_format === 'svg' ? 'svg+xml' : r.output_format;
-            add('image-format', `image/${expected}`, a.mime_type, a.mime_type === `image/${expected}`, a);
+            const rawFmt = r.output_format.trim().toLowerCase();
+            if (rawFmt && rawFmt !== 'auto') {
+                if (isImage) {
+                    const expected = rawFmt === 'jpg' ? 'jpeg' : rawFmt === 'svg' ? 'svg+xml' : rawFmt;
+                    add('image-format', `image/${expected}`, a.mime_type, a.mime_type === `image/${expected}`, a);
+                }
+                else if (isVideo) {
+                    const fmt = videoFormatExpected(rawFmt);
+                    if (fmt)
+                        add('video-format', fmt.expected, a.mime_type, fmt.allowed.includes(a.mime_type), a);
+                }
+                else if (isAudio) {
+                    const fmt = audioFormatExpected(rawFmt);
+                    if (fmt)
+                        add('audio-format', fmt.expected, a.mime_type, fmt.allowed.includes(a.mime_type), a);
+                }
+            }
         }
-        if (r.generate_audio === true)
+        if (isVideo && r.generate_audio === true)
             add('audio-track', true, m?.has_audio, m?.has_audio, a);
     }
     return checks;

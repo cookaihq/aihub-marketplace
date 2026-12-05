@@ -13,6 +13,29 @@ from markdown_preview import MAX_IMAGE_BYTES, image_path, image_signature, nodes
 
 MAX_RECORD_BYTES = 8 * 1024 * 1024
 TEXT_PREVIEW_BYTES = 160 * 1024
+AUXILIARY_NAMES = frozenset((
+    'settings.json', 'task-info.json', 'task.json', 'run.json', 'native-music.json',
+    'gemini-native.json', 'openai-image.json', 'voice-create.json', 'transcription.json',
+    'sources.json', 'download.json', 'diagnostic.json', 'error-report.md', 'error-report.json',
+    'execution-context.json', 'request-context.json', 'issue-draft.md',
+))
+BLOCKED_PATH_PARTS = frozenset(('.git', '.credentials', '.ssh', '.aws', '.gnupg', '.codex', '.claude'))
+HEX64 = frozenset('0123456789abcdef')
+
+
+def _is_sensitive_or_auxiliary(raw_path, path, operational_records):
+    name = path.name.lower()
+    if name == '.env' or name.startswith('.env.') or name in AUXILIARY_NAMES:
+        return True
+    if path.suffix.lower() in ('.part', '.tmp', '.lock'):
+        return True
+    if os.path.normcase(str(path)) in operational_records:
+        return True
+    if any(part.lower() in BLOCKED_PATH_PARTS for part in raw_path.parts):
+        return True
+    if any(part.lower() in BLOCKED_PATH_PARTS for part in path.parts):
+        return True
+    return False
 
 
 def read_json(path):
@@ -119,35 +142,57 @@ class Catalog:
                 supporting.append({'title': name, 'text': '本地诊断资料，不计入最终成果。请由原执行 Agent 在任务目录中核对。'})
         return outputs, states, supporting, models
 
-    def _output(self, task, root, value):
+    def _output(self, task, root, value, *, registered=False, operational_records=()):
         raw = value.get('path')
-        if not isinstance(raw, str) or not raw:
+        if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 32 for c in raw):
             return None
-        path = (root / raw).resolve()
-        if path.name == 'task-info.json' or path.suffix == '.part':
+        raw_path = Path(raw)
+        if '..' in raw_path.parts or '..' in raw.replace('\\', '/').split('/'):
             return None
+        source = raw_path if raw_path.is_absolute() else (root / raw_path)
+        try:
+            path = source.resolve()
+        except (OSError, RuntimeError):
+            return None
+        if _is_sensitive_or_auxiliary(raw_path, path, operational_records):
+            return None
+        if source.is_symlink() or os.path.normcase(os.path.abspath(str(source))) != os.path.normcase(str(path)):
+            return None
+        in_task = path.is_relative_to(root)
+        if not raw_path.is_absolute() and not in_task:
+            return None
+        if not registered and not in_task:
+            return None
+        external_registered = registered and not in_task
+        expected_bytes = value.get('bytes')
+        expected = value.get('sha256')
+        if external_registered:
+            if type(expected_bytes) is not int or expected_bytes < 0:
+                return None
+            if not isinstance(expected, str) or len(expected) != 64 or any(c not in HEX64 for c in expected.lower()):
+                return None
+            expected = expected.lower()
         key = identifier(task['id'], canonical(path))
         mime = mimetypes.guess_type(str(path))[0] or value.get('mime_type') or 'application/octet-stream'
         item = {'id': key, 'task_id': task['id'], 'task': task['title'], 'title': value.get('title') or path.name,
                 'kind': kind_for(path, mime), 'summary': '', 'status': '文件缺失', 'metadata': {'任务': task['title'], '文件名': path.name},
-                '_path': path, '_mime': mime, '_expected_bytes': value.get('bytes'), '_sha256': value.get('sha256')}
+                '_path': path, '_mime': mime, '_expected_bytes': expected_bytes, '_sha256': expected}
         try:
             info = path.stat()
             if not path.is_file():
                 return item
-            if value.get('bytes') is not None and info.st_size != value['bytes']:
+            if expected_bytes is not None and info.st_size != expected_bytes:
                 item['status'] = '文件已变更'
                 return item
             signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-            expected = value.get('sha256')
-            if expected and (info.st_size <= 2 * 1024 * 1024 or (str(path), signature, expected) in self.hash_checks):
+            if expected and (external_registered or info.st_size <= 2 * 1024 * 1024 or (str(path), signature, expected) in self.hash_checks):
                 if not self._matches(path, signature, expected):
                     item['status'] = '文件已变更'
                     return item
             item.update(status='可用', resource=key)
             item['summary'] = f'{path.suffix.removeprefix(".").upper() or "文件"} · {info.st_size:,} 字节'
             item['metadata']['大小'] = f'{info.st_size:,} 字节'
-            self.resources[key] = (path, mime, path.name, signature, expected)
+            self.resources[key] = (source, path, mime, path.name, signature, expected)
         except OSError:
             pass
         return item
@@ -174,7 +219,15 @@ class Catalog:
                 continue
             try:
                 metadata = read_json(directory / 'task-info.json')
-                if metadata.get('plugin') != self.plugin or canonical(metadata.get('project_root', '')) != canonical(self.project):
+                raw_project = metadata.get('project_root')
+                if (metadata.get('plugin') != self.plugin or not isinstance(raw_project, str)
+                        or not raw_project.strip() or not Path(raw_project).is_absolute()):
+                    continue
+                try:
+                    resolved_project = Path(raw_project).resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if os.path.normcase(str(resolved_project)) != os.path.normcase(str(self.project)):
                     continue
                 if metadata.get('schema_version') != 1 or not isinstance(metadata.get('task_id'), str):
                     raise ValueError('unsupported task schema')
@@ -184,18 +237,29 @@ class Catalog:
                 if task_id in tasks:
                     continue
                 creator = metadata.get('creator') or {}
+                created_at = metadata.get('created_at')
+                updated_at = metadata.get('updated_at')
                 task = {'id': task_id, 'title': metadata.get('title') or directory.name, 'skill': metadata.get('skill') or '',
                         'host': creator.get('host') or '未知执行工具', 'agent_name': creator.get('agent_name') or creator.get('agent_id') or '未记录',
                         'agent_role': creator.get('agent_role') or '未记录', 'agent_model': creator.get('agent_model'),
-                        'folder': directory.name, 'directory': str(directory), 'created_at': metadata.get('created_at') or '',
-                        'updated_at': metadata.get('updated_at') or '', 'participants': [], 'message': ''}
+                        'folder': directory.name, 'directory': str(directory),
+                        'created_at': created_at if isinstance(created_at, str) else '',
+                        'updated_at': updated_at if isinstance(updated_at, str) else '', 'participants': [], 'message': ''}
+                operational_records = set()
+                for entry in metadata['records']:
+                    if isinstance(entry, dict) and isinstance(entry.get('path'), str) and entry['path'].strip():
+                        try:
+                            operational_records.add(os.path.normcase(str((directory / entry['path']).resolve())))
+                        except (OSError, RuntimeError):
+                            pass
                 files, statuses, supporting, models = self._business(directory, metadata)
                 task['supporting'], task['generation_model'] = supporting, ', '.join(dict.fromkeys(filter(None, models)))
-                for file in [*files, *metadata['registered_outputs']]:
-                    if isinstance(file, dict):
-                        item = self._output(task, directory, file)
-                        if item:
-                            items[item['id']] = item
+                for is_registered, collection in ((False, files), (True, metadata['registered_outputs'])):
+                    for file in collection:
+                        if isinstance(file, dict):
+                            item = self._output(task, directory, file, registered=is_registered, operational_records=operational_records)
+                            if item:
+                                items[item['id']] = item
                 task_files = [item for item in items.values() if item['task_id'] == task_id]
                 delivered = metadata.get('delivery')
                 if isinstance(delivered, dict):
@@ -241,7 +305,9 @@ class Catalog:
                                                             'updated_at': '', 'task_ids': [], 'fork_of': actor.get('parent_conversation_id') if actor.get('relationship') == 'fork' else None})
                     if not child and actor.get('conversation_title'):
                         session['title'] = actor['conversation_title']
-                    session['updated_at'] = max(session['updated_at'], actor.get('last_at') or task['updated_at'])
+                    last_at = actor.get('last_at')
+                    candidate_time = last_at if isinstance(last_at, str) and last_at else task['updated_at']
+                    session['updated_at'] = max(session['updated_at'], candidate_time)
                     if task_id not in session['task_ids']:
                         session['task_ids'].append(task_id)
                 tasks[task_id] = task
@@ -380,7 +446,7 @@ class Catalog:
                 raise UIError('image', '文件内容与图片格式不符，未加载。')
             signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
             key = identifier('markdown-image', document['id'], str(source))
-            self.resources[key] = (path, mime, path.name, signature, None)
+            self.resources[key] = (source, path, mime, path.name, signature, None)
             self.markdown_resources[key] = (document['id'], source)
             return key
         except OSError:
@@ -390,14 +456,16 @@ class Catalog:
         entry = self.resources.get(id)
         if not entry:
             raise UIError('resource', '此文件不在当前项目的成果清单中。', 404)
-        path, mime, name, signature, expected = entry
+        source, path, mime, name, signature, expected = entry
         try:
             attachment = self.markdown_resources.get(id)
             if attachment:
-                parent, source = attachment
+                parent, attach_source = attachment
                 self.resource(parent)  # A changed or unavailable document revokes its attachments too.
-                if source.resolve(strict=True) != path:
+                if attach_source.resolve(strict=True) != path:
                     raise UIError('changed', '图片路径已变化，请刷新后重新核对。', 409)
+            if source.resolve(strict=True) != path:
+                raise UIError('changed', '文件路径已变化，请刷新后重新核对。', 409)
             info = path.stat()
             if path.resolve() != path or (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != signature:
                 raise UIError('changed', '文件已变化，请刷新后重新核对。', 409)

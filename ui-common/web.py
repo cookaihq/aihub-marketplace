@@ -62,6 +62,7 @@ class MarketplaceHandler(CoreHandler):
     def post(self):
         parsed_path = urlsplit(self.path).path
         if parsed_path == '/api/open-editor':
+            payload = self.body()
             self.check_origin(post=True)
             self.authorized()
             self.server.lifetime()
@@ -69,12 +70,13 @@ class MarketplaceHandler(CoreHandler):
                 raise UIError('csrf', '请重新打开页面。', 403)
             if self.server.page != 'configuration' or self.server.adapter.plugin != 'aihub-studio':
                 raise UIError('page', '此页面不支持打开配置文件。', 404)
-            payload = self.body()
             if not isinstance(payload, dict) or set(payload.keys()) - {'target_path'}:
                 raise UIError('payload', '仅允许传递 target_path，禁止传递任何密钥内容。', 422)
-            result = open_editor_for_configuration(self.server.adapter.configuration, payload.get('target_path'))
+            with self.server.lock:
+                result = open_editor_for_configuration(self.server.adapter.configuration, payload.get('target_path'))
             return self.send(200, result)
         if parsed_path == '/api/elevenlabs-voices/refresh':
+            self.body()
             self.check_origin(post=True)
             self.authorized()
             self.server.lifetime()
@@ -83,9 +85,10 @@ class MarketplaceHandler(CoreHandler):
             ui_mode = self.server.adapter.options.get('ui_mode', 'configuration')
             if self.server.page != 'configuration' or self.server.adapter.plugin != 'aihub-studio' or ui_mode == 'account':
                 raise UIError('page', '此页面不提供音色库。', 404)
-            self.body()
+            with self.server.lock:
+                configuration = self.server.adapter.configuration
             return self.send(200, import_module('plugins.aihub-studio.web').eleven_library.load(
-                self.server.adapter.configuration, refresh=True))
+                configuration, refresh=True))
         return super().post()
 
     def send_header(self, keyword, value):
@@ -108,8 +111,8 @@ class MarketplaceHandler(CoreHandler):
                 extras = ('plugins/aihub-studio/form.js', 'markdown.js', 'artifacts.js') if name.endswith('.js') else ('artifacts.css',)
             if name == 'configuration.css':
                 extras = ()
-            prelude = ("if(!new URL(location.href).searchParams.has('view')){const u=new URL(location.href);u.searchParams.set('view','collection');history.replaceState({},'',u);}\n"
-                       if name.endswith('.js') else '')
+            prelude = ("if(!new URL(location.href).searchParams.has('view')){const u=new URL(location.href);u.searchParams.set('view','collection');history.replaceState(history.state,'',u);}\n"
+                       if name.endswith('.js') and self.server.page == 'artifacts' else '')
             if name.endswith('.js'):
                 prelude += 'const marketplaceSaveScope=' + json.dumps(self.server.adapter.options.get('save_scope', 'global')) + ';\n'
                 prelude += 'const studioUiMode=' + json.dumps(ui_mode) + ';\n'
@@ -125,7 +128,9 @@ class MarketplaceHandler(CoreHandler):
             if self.server.page != 'configuration' or self.server.adapter.plugin != 'aihub-studio' or ui_mode == 'account':
                 raise UIError('page', '此页面不提供音色库。', 404)
             provider = 'elevenlabs' if parsed.path == '/api/elevenlabs-voices' else 'minimax'
-            return self.send(200, import_module('plugins.aihub-studio.web').voices(self.server.adapter.configuration, provider))
+            with self.server.lock:
+                configuration = self.server.adapter.configuration
+            return self.send(200, import_module('plugins.aihub-studio.web').voices(configuration, provider))
         if parsed.path == '/api/artifacts':
             self.check_origin()
             self.authorized()

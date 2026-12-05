@@ -152,7 +152,8 @@ export async function designBinding(cfg, job, requirePreviews = true) {
     const digest = createHash('sha256').update(JSON.stringify(job.submission.task));
     for (const preview of requirePreviews ? design.previews : []) {
         const file = job.files.find(f => f.url === preview.url);
-        if (!file || !(await stat(file.path)).isFile())
+        const exists = file ? await stat(file.path).then(s => s.isFile()).catch(() => false) : false;
+        if (!file || !exists)
             throw new Error('Every Design preview must be locally available for audition. Resume the Design download.');
         const bytes = await readFile(file.path);
         if (!bytes.length || bytes.length !== file.bytes)

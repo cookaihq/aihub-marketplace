@@ -2,17 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const exec = promisify(execFile);
+const TEST_PARENT = fileURLToPath(new URL('..', import.meta.url));
+const PACKAGE_ROOT = basename(TEST_PARENT) === '.test-build' ? dirname(TEST_PARENT) : TEST_PARENT;
+const MARKETPLACE_ROOT = resolve(PACKAGE_ROOT, '..');
 
 test('published Plugin runs outside the checkout without node_modules or original MCP', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'aihub-package-'));
   const plugin = join(temp, 'relocated-aihub-studio');
   try {
     for (const part of ['package.json', 'scripts', 'dist', 'catalog', 'skills', 'references', '.codex-plugin', '.claude-plugin', '.codebuddy-plugin', 'LICENSE']) {
-      await cp(resolve(part), join(plugin, part), { recursive: true });
+      await cp(join(PACKAGE_ROOT, part), join(plugin, part), { recursive: true });
     }
     for (const [model, skill, media] of [
       ['gpt-image-2.6-flare', 'aihub-image', 'image'],
@@ -131,28 +135,40 @@ test('published Plugin runs outside the checkout without node_modules or origina
 });
 
 test('Plugin sources agree and each Skill has its own version and matching prefix', async () => {
-  const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-  const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
+  const pkg = JSON.parse(await readFile(join(PACKAGE_ROOT, 'package.json'), 'utf8'));
+  const lock = JSON.parse(await readFile(join(PACKAGE_ROOT, 'package-lock.json'), 'utf8'));
   assert.equal(lock.version, pkg.version); assert.equal(lock.packages[''].version, pkg.version);
   for (const manifest of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.codebuddy-plugin/plugin.json']) {
-    const data = JSON.parse(await readFile(manifest, 'utf8'));
+    const data = JSON.parse(await readFile(join(PACKAGE_ROOT, manifest), 'utf8'));
     assert.equal(data.name, pkg.name); assert.equal(data.version, pkg.version);
   }
-  const marketplace = JSON.parse(await readFile('../.codebuddy-plugin/marketplace.json', 'utf8'));
-  assert.equal(marketplace.plugins.find((item: { name: string }) => item.name === pkg.name)?.version, pkg.version);
-  const requirements = JSON.parse(await readFile('references/credentials.json', 'utf8'));
+  for (const marketManifest of ['.claude-plugin/marketplace.json', '.codebuddy-plugin/marketplace.json', '.agents/plugins/marketplace.json']) {
+    const marketPath = join(MARKETPLACE_ROOT, marketManifest);
+    const marketplace = JSON.parse(await readFile(marketPath, 'utf8'));
+    const entry = marketplace.plugins.find((item: { name: string }) => item.name === pkg.name);
+    assert.ok(entry, `${marketManifest} must declare ${pkg.name}`);
+    if (entry.version !== undefined) assert.equal(entry.version, pkg.version, `${marketManifest} version must match package.json`);
+  }
+  const requirements = JSON.parse(await readFile(join(PACKAGE_ROOT, 'references/credentials.json'), 'utf8'));
   assert.equal(requirements.consumer.kind, 'plugin');
   assert.equal(requirements.consumer.name, pkg.name);
-  assert.deepEqual([...requirements.consumer.skills].sort(), (await readdir('skills')).sort());
+  const skillNames = (await readdir(join(PACKAGE_ROOT, 'skills'), { withFileTypes: true }))
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort();
+  assert.deepEqual([...requirements.consumer.skills].sort(), skillNames);
   assert.deepEqual(Object.keys(requirements.keys), ['AIHUB_API_KEY']);
   assert.equal(requirements.keys.AIHUB_API_KEY.required, true);
   assert.equal(requirements.keys.AIHUB_API_KEY.sensitive, true);
   assert.deepEqual(requirements.groups ?? [], []);
-  for (const name of await readdir('skills')) {
-    const text = await readFile(join('skills', name, 'SKILL.md'), 'utf8');
-    assert.equal(/^name: (.+)$/m.exec(text)?.[1], name);
-    const skillVersion = /^metadata:\r?\n  version: "([^"]+)"\r?$/m.exec(text)?.[1];
+  for (const name of skillNames) {
+    const text = await readFile(join(PACKAGE_ROOT, 'skills', name, 'SKILL.md'), 'utf8');
+    const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+    assert.ok(fmMatch, `${name}/SKILL.md must begin with YAML frontmatter`);
+    const frontmatter = fmMatch[1]!;
+    assert.equal(/^name:\s*(.+?)\s*$/m.exec(frontmatter)?.[1], name);
+    const skillVersion = /^metadata:\r?\n(?:[ \t]+.*\r?\n)*?[ \t]+version:\s*"([^"]+)"\r?$/m.exec(frontmatter)?.[1];
     assert.match(skillVersion ?? '', /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/);
-    assert.ok(text.includes(`description: v${skillVersion}｜`));
+    assert.match(frontmatter, new RegExp(`^description:\\s*v${skillVersion!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}｜`, 'm'));
   }
 });

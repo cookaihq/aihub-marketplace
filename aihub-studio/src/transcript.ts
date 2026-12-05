@@ -6,13 +6,19 @@ export interface TranscriptUnit {
   text: string; start?: number; end?: number; speaker?: string; channel?: string;
   words?: TranscriptUnit[]; sentences?: TranscriptUnit[]; text_alignment?: 'unverified'; source_index?: number; part_index?: number;
 }
+const METADATA_KEYS = new Set([
+  'file_url', 'transcription_url', 'result_url', 'model', 'status', 'task_id', 'id', 'request_id',
+  'language', 'format', 'codec', 'channel_id', 'speaker_id', 'properties', 'audio_format',
+]);
 /** Prefer a complete parent transcript; do not repeat its word/sentence children. */
 export function transcriptText(value: unknown): string {
   if (Array.isArray(value)) return value.map(transcriptText).filter(Boolean).join('\n');
   if (!object(value)) return typeof value === 'string' ? value : '';
   if (typeof value.text === 'string') return value.text;
-  return Object.entries(value).filter(([key,v]) => typeof v === 'object' && !['file_url', 'transcription_url', 'result_url'].includes(key))
-    .map(([,v]) => transcriptText(v)).filter(Boolean).join('\n');
+  const children = Array.isArray(value.transcripts) ? value.transcripts : Array.isArray(value.sentences) && value.sentences.length ? value.sentences : undefined;
+  if (children) return transcriptText(children);
+  return Object.entries(value).filter(([key, v]) => typeof v === 'object' && !METADATA_KEYS.has(key))
+    .map(([, v]) => transcriptText(v)).filter(Boolean).join('\n');
 }
 function timing(row: Row): Pick<TranscriptUnit, 'start' | 'end'> {
   // Paraformer returns milliseconds; never guess units from the magnitude.
@@ -41,7 +47,7 @@ export function transcriptUnits(value: unknown, channel?: string): TranscriptUni
 }
 function normalized(text: string): string { return text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, ''); }
 function joinWords(units: TranscriptUnit[]): string {
-  return units.map(u => u.text).reduce((text, next) => !text ? next : `${text}${/[a-z0-9]$/i.test(text) && /^[a-z0-9]/i.test(next) ? ' ' : ''}${next}`, '');
+  return units.map(u => u.text).reduce((text, next) => !text ? next : `${text}${/[a-z0-9,.;:!?]$/i.test(text) && /^[a-z0-9]/i.test(next) ? ' ' : ''}${next}`, '');
 }
 function trimOverlap(previous: string, text: string): { text: string; removed: string } {
   // Only exact boundary matches inside an actual overlapping cut. No document-wide deduplication.
@@ -87,8 +93,11 @@ export function mergeTranscripts(pieces: TranscriptPiece[]) {
       }
       for (const child of [...(unit.words ?? []), ...(unit.sentences ?? [])]) validate(child);
     };
-    for (const [index, unit] of current.entries()) {
+    const seenChannelFirst = new Set<string | undefined>();
+    for (const unit of current) {
       validate(unit);
+      const isFirstInChannel = !seenChannelFirst.has(unit.channel);
+      seenChannelFirst.add(unit.channel);
       if (unit.text_alignment === 'unverified') warnings.add('Full text differs from the sentence list; complete text and separate sentence timestamps were preserved without claiming alignment.');
       if (unit.start === undefined) warnings.add('Some results have no timestamps; global timestamps cannot be reconstructed for those text spans.');
       const prior = boundaryByChannel.get(unit.channel) ?? [];
@@ -107,7 +116,7 @@ export function mergeTranscripts(pieces: TranscriptPiece[]) {
         }
       } else if (duplicate(unit, prior)) {
         duplicates.push({ part_index: part.index, text: unit.text, method: 'overlapping-sentence-time-and-text' }); continue;
-      } else if (overlap && index === 0) {
+      } else if (overlap && isFirstInChannel) {
         const last = prior.at(-1);
         if (last && (unit.start === undefined || unit.start < overlapEnd)) {
           const trimmed = trimOverlap(last.text, unit.text);

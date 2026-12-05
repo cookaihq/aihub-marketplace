@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { link, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { runLocalTool as runFile } from './localProcess.js';
+import { createPrivateFile } from './privateFile.js';
 
 const ATTEMPTS = 3;
 // Large generated videos need more than the metadata request timeout. Both the
@@ -13,13 +14,13 @@ const ASSET_BUDGET_MS = 15 * 60_000;
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const STALL_TIMEOUT_MS = 60_000;
 const PROBE_TIMEOUT_MS = 120_000;
-const MAX_RETRY_AFTER_MS = 60_000;
+const JSON_MAX_BYTES = 50 * 1024 * 1024;
 const IMAGE_FORMATS = new Set([
   "png_pipe", "apng", "jpeg_pipe", "webp_pipe", "gif", "gif_pipe", "bmp_pipe", "tiff_pipe",
 ]);
 // Restrict ffprobe to self-contained formats. A downloaded HLS/concat/DASH
 // document must not make the local validator open more URLs or local files.
-const VIDEO_FORMATS = ["mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi", "mpeg", "mpegts", "ogg", "flv"];
+const VIDEO_FORMATS = ["mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "avi", "mpeg", "mpegts", "ogg", "flv", "asf"];
 const AUDIO_FORMATS = ["mp3", "wav", "flac", "aac", "aiff", "amr", "ac3", "eac3", "opus"];
 const PROBE_FORMATS = [...IMAGE_FORMATS, ...VIDEO_FORMATS, ...AUDIO_FORMATS].join(",");
 export interface MediaMeasurements { width?: number; height?: number; duration_seconds?: number; has_audio: boolean }
@@ -36,7 +37,8 @@ export async function measureLocalMedia(path: string): Promise<MediaMeasurements
     ...(Number.isFinite(duration) && duration >= 0 ? { duration_seconds: duration } : {}), has_audio: probe.streams?.some(s => s.codec_type === 'audio') ?? false };
 }
 
-export type DownloadMedia = "image" | "video" | "audio" | "document";
+export type DownloadMedia = "image" | "video" | "audio";
+export interface DownloadOptions { allowVideoContainer?: boolean }
 export interface DownloadedFile { url: string; path: string; bytes: number; mime_type: string }
 export interface DownloadResult { files: DownloadedFile[]; failed: Array<{ url: string; error: string }> }
 
@@ -106,18 +108,7 @@ function imageSignature(header: Buffer): MediaInfo | undefined {
   return undefined;
 }
 
-/** Doc2X returns a ZIP archive. Validate the local file signature before exposing it. */
-function documentInfo(header: Buffer): MediaInfo {
-  if (!(header[0] === 0x50 && header[1] === 0x4b &&
-        ((header[2] === 0x03 && header[3] === 0x04) ||
-         (header[2] === 0x05 && header[3] === 0x06) ||
-         (header[2] === 0x07 && header[3] === 0x08)))) {
-    throw new DownloadFailure("文档结果不是有效的 ZIP 压缩包。");
-  }
-  return { mime: "application/zip", extension: ".zip" };
-}
-
-function mediaInfo(formats: Set<string>, media: DownloadMedia, declaredMime: string): MediaInfo {
+function mediaInfo(formats: Set<string>, media: DownloadMedia, declaredMime: string, allowVideoContainer = false): MediaInfo {
   if (formats.has("mov") || formats.has("mp4")) return { mime: `${media}/mp4`, extension: media === "audio" ? ".m4a" : ".mp4" };
   if (formats.has("matroska") || formats.has("webm")) {
     const webm = declaredMime === `${media}/webm`;
@@ -128,6 +119,8 @@ function mediaInfo(formats: Set<string>, media: DownloadMedia, declaredMime: str
     flac: { mime: "audio/flac", extension: ".flac" }, aac: { mime: "audio/aac", extension: ".aac" },
     aiff: { mime: "audio/aiff", extension: ".aiff" }, amr: { mime: "audio/amr", extension: ".amr" },
     ac3: { mime: "audio/ac3", extension: ".ac3" }, eac3: { mime: "audio/eac3", extension: ".eac3" },
+    opus: { mime: "audio/opus", extension: ".opus" },
+    asf: { mime: media === "audio" ? "audio/x-ms-wma" : "video/x-ms-asf", extension: media === "audio" ? ".wma" : ".asf" },
     avi: { mime: "video/x-msvideo", extension: ".avi" }, mpeg: { mime: "video/mpeg", extension: ".mpeg" },
     mpegts: { mime: "video/mp2t", extension: ".ts" }, flv: { mime: "video/x-flv", extension: ".flv" },
     ogg: { mime: `${media}/ogg`, extension: media === "audio" ? ".ogg" : ".ogv" },
@@ -135,6 +128,12 @@ function mediaInfo(formats: Set<string>, media: DownloadMedia, declaredMime: str
   for (const format of formats) {
     const info = known[format];
     if (info?.mime.startsWith(`${media}/`)) return info;
+  }
+  if (allowVideoContainer && media === "audio") {
+    for (const format of formats) {
+      const info = known[format];
+      if (info?.mime.startsWith("video/")) return info;
+    }
   }
   throw new DownloadFailure("文件格式不在当前支持的媒体校验范围内。");
 }
@@ -148,11 +147,10 @@ async function validateSvg(path: string): Promise<MediaInfo | undefined> {
   return undefined;
 }
 
-async function validateMedia(path: string, media: DownloadMedia, declaredMime: string, deadline: number): Promise<MediaInfo> {
+async function validateMedia(path: string, media: DownloadMedia, declaredMime: string, deadline: number, options: DownloadOptions = {}): Promise<MediaInfo> {
   const handle = await open(path, "r");
   const header = Buffer.alloc(16);
   try { await handle.read(header, 0, header.length, 0); } finally { await handle.close(); }
-  if (media === "document") return documentInfo(header);
   const signature = imageSignature(header);
   if (media === "image" && !signature) {
     const svg = await validateSvg(path).catch(() => undefined);
@@ -182,17 +180,56 @@ async function validateMedia(path: string, media: DownloadMedia, declaredMime: s
     if (!signature || !imageFormat || !hasVideo) throw new DownloadFailure("文件不是受支持且可解析的图片（PNG/JPEG/WebP/GIF/BMP/TIFF）。");
     return signature;
   }
-  if (signature || imageFormat || (media === "video" ? !hasVideo : !hasAudio || hasVideo)) {
+  const audioInvalid = options.allowVideoContainer ? !hasAudio : (!hasAudio || hasVideo);
+  if (signature || imageFormat || (media === "video" ? !hasVideo : audioInvalid)) {
     throw new DownloadFailure(`文件实际媒体类型与请求的 ${media} 不符。`);
   }
-  return mediaInfo(formats, media, declaredMime);
+  return mediaInfo(formats, media, declaredMime, options.allowVideoContainer === true);
 }
 
+const HTTP_DATE_PATTERN = /^(?:[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT|[A-Za-z]+,\s+\d{2}-[A-Za-z]{3}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+GMT|[A-Za-z]{3}\s+[A-Za-z]{3}\s+[\s\d]\d\s+\d{2}:\d{2}:\d{2}\s+\d{4})$/;
+
 function retryAfter(value: string | null): number | undefined {
-  if (!value?.trim()) return undefined;
-  const numeric = Number(value);
-  const ms = Number.isFinite(numeric) ? numeric * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RETRY_AFTER_MS) : undefined;
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const ms = Number(trimmed) * 1000;
+    return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+  }
+  if (!HTTP_DATE_PATTERN.test(trimmed)) return undefined;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return undefined;
+  return Math.max(0, parsed - Date.now());
+}
+
+const LINK_UNSUPPORTED = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
+
+async function publishPart(partPath: string, outputDir: string, stem: string, extension: string): Promise<string> {
+  // link creates the destination atomically and refuses EEXIST. When the
+  // filesystem does not support hard links, fall back to exclusive file creation.
+  for (let suffix = 0; suffix < 3; suffix++) {
+    const destination = join(outputDir, `${stem}-${randomUUID()}${extension}`);
+    try {
+      await link(partPath, destination);
+      return destination;
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "EEXIST") continue;
+      if (code && LINK_UNSUPPORTED.has(code)) {
+        try {
+          await createPrivateFile(destination);
+          await pipeline(createReadStream(partPath), createWriteStream(destination, { flags: "r+" }));
+          return destination;
+        } catch (copyError) {
+          await rm(destination, { force: true }).catch(() => {});
+          if (errorCode(copyError) === "EEXIST") continue;
+          throw copyError;
+        }
+      }
+      throw error;
+    }
+  }
+  throw new DownloadFailure("无法创建不覆盖已有文件的产物名称。");
 }
 
 function fileStem(url: URL, index: number): string {
@@ -202,7 +239,7 @@ function fileStem(url: URL, index: number): string {
   return stem || `asset-${index + 1}`;
 }
 
-async function transfer(url: URL, outputDir: string, media: DownloadMedia, index: number, deadline: number, maxBytes = Infinity): Promise<DownloadedFile> {
+async function transfer(url: URL, outputDir: string, media: DownloadMedia, index: number, deadline: number, maxBytes = Infinity, options: DownloadOptions = {}): Promise<DownloadedFile> {
   const partPath = join(outputDir, `.aihub-${randomUUID()}.partial`);
   const ctrl = new AbortController();
   const remaining = deadline - Date.now();
@@ -211,7 +248,7 @@ async function transfer(url: URL, outputDir: string, media: DownloadMedia, index
   let stallTimer = setTimeout(() => ctrl.abort(), STALL_TIMEOUT_MS);
   let bytes = 0;
   try {
-    const response = await fetch(url, { signal: ctrl.signal, headers: { "Accept-Encoding": "identity" } });
+    const response = await fetch(url, { signal: ctrl.signal, redirect: "error", headers: { "Accept-Encoding": "identity" } });
     if (!response.ok) {
       await response.body?.cancel();
       throw new DownloadFailure(`下载返回 HTTP ${response.status}。`, response.status === 429 || response.status >= 500, retryAfter(response.headers.get("retry-after")));
@@ -221,6 +258,7 @@ async function transfer(url: URL, outputDir: string, media: DownloadMedia, index
       await response.body.cancel();
       throw new DownloadFailure('Source exceeds the local download byte budget.');
     }
+    await createPrivateFile(partPath, undefined, ctrl.signal);
     const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
       bytes += chunk.length;
       if (bytes > maxBytes) { callback(new DownloadFailure('Source exceeds the local download byte budget.')); return; }
@@ -229,7 +267,7 @@ async function transfer(url: URL, outputDir: string, media: DownloadMedia, index
       callback(null, chunk);
     } });
     await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream<Uint8Array>), meter,
-      createWriteStream(partPath, { flags: "wx", mode: 0o600 }), { signal: ctrl.signal });
+      createWriteStream(partPath, { flags: "r+" }), { signal: ctrl.signal });
     clearTimeout(totalTimer);
     clearTimeout(stallTimer);
     if (bytes === 0) throw new DownloadFailure("下载文件为空。");
@@ -241,17 +279,9 @@ async function transfer(url: URL, outputDir: string, media: DownloadMedia, index
     if ((!encoding || encoding === "identity") && declared !== undefined && Number.isFinite(declared) && bytes !== declared) {
       throw new DownloadFailure("下载文件长度与 Content-Length 不一致。", true);
     }
-    const info = await validateMedia(partPath, media, (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase(), deadline);
-    // link creates the destination atomically and refuses EEXIST. rename would
-    // overwrite a user file if the name appeared between checking and moving.
-    for (let suffix = 0; suffix < 3; suffix++) {
-      const destination = join(outputDir, `${fileStem(url, index)}-${randomUUID()}${info.extension}`);
-      try {
-        await link(partPath, destination);
-        return { url: url.href, path: destination, bytes, mime_type: info.mime };
-      } catch (error) { if (errorCode(error) !== "EEXIST") throw error; }
-    }
-    throw new DownloadFailure("无法创建不覆盖已有文件的产物名称。");
+    const info = await validateMedia(partPath, media, (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase(), deadline, options);
+    const destination = await publishPart(partPath, outputDir, fileStem(url, index), info.extension);
+    return { url: url.href, path: destination, bytes, mime_type: info.mime };
   } finally {
     clearTimeout(totalTimer);
     clearTimeout(stallTimer);
@@ -275,37 +305,59 @@ export async function downloadJsonAssets(urls: string[], outputDir: string): Pro
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new DownloadFailure("下载与验证总时间预算已耗尽。");
+        const ctrl = new AbortController();
+        const totalTimer = setTimeout(() => ctrl.abort(), Math.min(TRANSFER_TIMEOUT_MS, remaining));
+        let stallTimer = setTimeout(() => ctrl.abort(), STALL_TIMEOUT_MS);
+        const partPath = join(directory, `.aihub-${randomUUID()}.partial`);
         try {
-          const response = await fetch(url, { signal: AbortSignal.timeout(Math.min(TRANSFER_TIMEOUT_MS, remaining)), headers: { "Accept-Encoding": "identity" } });
+          const response = await fetch(url, { signal: ctrl.signal, redirect: "error", headers: { "Accept-Encoding": "identity" } });
           if (!response.ok) {
             await response.body?.cancel();
             throw new DownloadFailure(`下载返回 HTTP ${response.status}。`, response.status === 429 || response.status >= 500, retryAfter(response.headers.get("retry-after")));
           }
-          const text = await response.text();
+          if (!response.body) throw new DownloadFailure("下载响应没有文件内容。");
+          if (Number(response.headers.get("content-length")) > JSON_MAX_BYTES) {
+            await response.body.cancel();
+            throw new DownloadFailure("下载结果超过 50 MiB 本地 JSON 大小上限。");
+          }
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          const reader = Readable.fromWeb(response.body as import("node:stream/web").ReadableStream<Uint8Array>);
+          for await (const rawChunk of reader) {
+            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+            bytes += chunk.length;
+            if (bytes > JSON_MAX_BYTES) throw new DownloadFailure("下载结果超过 50 MiB 本地 JSON 大小上限。");
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => ctrl.abort(), STALL_TIMEOUT_MS);
+            chunks.push(chunk);
+          }
+          clearTimeout(totalTimer);
+          clearTimeout(stallTimer);
+          if (bytes === 0) throw new DownloadFailure("下载文件为空。");
+          const encoding = response.headers.get("content-encoding");
+          const length = response.headers.get("content-length");
+          const declared = length === null ? undefined : Number(length);
+          if ((!encoding || encoding === "identity") && declared !== undefined && Number.isFinite(declared) && bytes !== declared) {
+            throw new DownloadFailure("下载文件长度与 Content-Length 不一致。", true);
+          }
+          const text = Buffer.concat(chunks, bytes).toString("utf8");
           if (!text.trim()) throw new DownloadFailure("下载文件为空。");
           try { JSON.parse(text); } catch { throw new DownloadFailure("下载结果不是有效的 JSON。"); }
-          const partPath = join(directory, `.aihub-${randomUUID()}.partial`);
-          try {
-            await writeFile(partPath, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
-            for (let suffix = 0; suffix < 3; suffix++) {
-              const destination = join(directory, `${fileStem(url, index)}-${randomUUID()}.json`);
-              try {
-                await link(partPath, destination);
-                const bytes = Buffer.byteLength(text, "utf8");
-                result.files.push({ url: rawUrl, path: destination, bytes, mime_type: "application/json" });
-                break;
-              } catch (error) {
-                if (errorCode(error) !== "EEXIST") throw error;
-              }
-            }
-          } finally { await rm(partPath, { force: true }); }
+          await createPrivateFile(partPath);
+          await writeFile(partPath, text, "utf8");
+          const destination = await publishPart(partPath, directory, fileStem(url, index), ".json");
+          result.files.push({ url: rawUrl, path: destination, bytes: Buffer.byteLength(text, "utf8"), mime_type: "application/json" });
           break;
         } catch (error) {
           const failure = classifyFailure(error);
           if (!failure.transient || attempt + 1 >= ATTEMPTS) throw failure;
-          const delay = failure.retryAfterMs ?? Math.min(1_000 * 2 ** attempt, MAX_RETRY_AFTER_MS);
+          const delay = failure.retryAfterMs ?? 1_000 * 2 ** attempt;
           if (Date.now() + delay >= deadline) throw failure;
           await new Promise<void>(resolveDelay => setTimeout(resolveDelay, delay));
+        } finally {
+          clearTimeout(totalTimer);
+          clearTimeout(stallTimer);
+          await rm(partPath, { force: true });
         }
       }
     } catch (error) {
@@ -323,8 +375,8 @@ export async function validateLocalMedia(path: string, media: DownloadMedia): Pr
 }
 
 /** Each URL succeeds or fails independently; existing user files are never replaced. */
-export async function downloadAssets(urls: string[], outputDir: string, media: DownloadMedia, maxBytes = Infinity): Promise<DownloadResult> {
-  if (media !== "document") await checkMediaTools();
+export async function downloadAssets(urls: string[], outputDir: string, media: DownloadMedia, maxBytes = Infinity, options: DownloadOptions = {}): Promise<DownloadResult> {
+  await checkMediaTools();
   const result: DownloadResult = { files: [], failed: [] };
   const directory = resolve(outputDir);
   try { await mkdir(directory, { recursive: true }); } catch (error) { throw classifyFailure(error); }
@@ -336,7 +388,7 @@ export async function downloadAssets(urls: string[], outputDir: string, media: D
       const deadline = Date.now() + ASSET_BUDGET_MS;
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         try {
-          const file = await transfer(url, directory, media, index, deadline, maxBytes);
+          const file = await transfer(url, directory, media, index, deadline, maxBytes, options);
           // Recovery matches files against the exact URL stored in the task.
           // URL.href normalization must not make a saved result look missing.
           result.files.push({ ...file, url: rawUrl });

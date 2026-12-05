@@ -183,7 +183,7 @@ async function sourceSnapshots(inputs: string[], directory: string): Promise<Aud
     const input = inputs[i]!;
     let info: AudioInfo;
     if (remoteAudio(input)) {
-      const downloaded = await downloadAssets([input], join(directory, `remote-${i+1}`), 'audio', SOURCE_MAX_BYTES);
+      const downloaded = await downloadAssets([input], join(directory, `remote-${i+1}`), 'audio', SOURCE_MAX_BYTES, { allowVideoContainer: true });
       if (!downloaded.files.length || downloaded.failed.length) throw new Error(downloaded.failed[0]?.error ?? 'Source audio could not be downloaded for measurements.');
       info = await probeAudio(downloaded.files[0]!.path);
     } else info = await snapshotAudio(input, directory, i);
@@ -262,8 +262,21 @@ export async function runTranscription(cfg: LoadedConfig, options: {
       }
       try {
         if (part.result?.status === 'persistence_failed' && typeof part.result.task_id === 'string') {
-          part.result = await withAuxiliaryOutputs(() => adoptTask(cfg, part.result!.task_id as string, 'audio', join(options.outputDir, `task-${part.index+1}`), remaining()));
-          if (typeof part.result.record === 'string') part.task_record = part.result.record;
+          const previousTaskId = part.result.task_id;
+          const adopted = await withAuxiliaryOutputs(() => adoptTask(cfg, previousTaskId, 'audio', join(options.outputDir, `task-${part.index+1}`), remaining()));
+          if (adopted.status === 'query_failed' && adopted.record_saved === false) {
+            part.result = {
+              ...adopted,
+              status: 'persistence_failed',
+              task_id: previousTaskId,
+              last_query_error: adopted.error,
+            };
+          } else {
+            part.result = adopted;
+            if (typeof adopted.record === 'string' && adopted.record_saved !== false && await stat(adopted.record).then(s => s.isFile()).catch(() => false)) {
+              part.task_record = adopted.record;
+            }
+          }
         } else if (part.task_record) part.result = await withAuxiliaryOutputs(() => resume(cfg, part.task_record!, remaining()));
         else {
           await verifySavedFragment(part, record);
@@ -298,7 +311,7 @@ export async function runTranscription(cfg: LoadedConfig, options: {
         else return finish(part.task_record ? 'recovery_failed' : 'preprocessing_failed', { error: (error as Error).message });
       }
       await save();
-      if (part.result.model !== options.model) return finish('merge_failed', { error: 'The remote task reported a different model; its result and task ID were retained without resubmission.' });
+      if (typeof part.result.model === 'string' && part.result.model.length > 0 && part.result.model !== options.model) return finish('merge_failed', { error: 'The remote task reported a different model; its result and task ID were retained without resubmission.' });
       if (part.result.status !== 'delivered') {
         const terminal = ['remote_failed', 'not_submitted'].includes(String(part.result.status));
         const alreadyDelivered = value.parts.some(p => p !== part && p.result?.status === 'delivered');

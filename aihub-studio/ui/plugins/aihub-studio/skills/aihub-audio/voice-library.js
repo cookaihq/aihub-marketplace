@@ -119,7 +119,7 @@ class AudioVoiceLibrary {
     this.dialog.querySelector('#speech-results').innerHTML = visible.map(v => `<article class="speech-card ${v.voice_id === this.selected ? 'selected' : ''}" data-voice-id="${escape(v.voice_id)}">
       <div class="speech-card-top"><button class="speech-play" data-voice-play="${escape(v.voice_id)}" ${v.sample_audio ? '' : 'disabled'} aria-label="试听 ${escape(v.voice_name)}">▶</button><div class="speech-card-name"><strong>${escape(v.voice_name)}</strong><small>${escape([v.language,v.gender,v.age].filter(Boolean).join(' · '))}</small></div><button class="speech-star ${favorites.includes(v.voice_id)?'saved':''}" data-voice-favorite="${escape(v.voice_id)}" ${!this.favoriteTarget() || this.saving ? 'disabled' : ''} aria-pressed="${favorites.includes(v.voice_id)}" aria-label="${favorites.includes(v.voice_id)?'取消收藏':'收藏'} ${escape(v.voice_name)}">${favorites.includes(v.voice_id)?'★':'☆'}</button></div>
       <div class="speech-tags">${v.tag_list.slice(0,3).map(t => `<span>${escape(t)}</span>`).join('') || '<span>暂无风格标签</span>'}</div><p>${escape(v.description || '暂无音色描述，可先试听。')}</p>
-      <code>${escape(v.voice_id)}</code><div class="speech-card-bottom"><small>${v.unlisted?'未收录':''}${v.sample_audio?'可试听':'暂无样音'}${v.voice_id===this.selected?' · 当前选择':''}</small>${this.mode==='choose'?`<button data-voice-use="${escape(v.voice_id)}">${escape(this.selectLabel)}</button>`:''}</div></article>`).join('') || `<div class="speech-empty"><strong>${this.loading?'正在载入…':'没有匹配音色'}</strong><p>${this.tab==='favorites'?'可以在全部音色中点击星标收藏，再回到这里比较。':'试试清除筛选；自定义或克隆音色也可在配置中手填 ID。'}</p><button data-voice-action="reset">清除筛选</button></div>`;
+      <code>${escape(v.voice_id)}</code><div class="speech-card-bottom"><small>${[v.unlisted?'未收录':'',v.sample_audio?'可试听':'暂无样音',v.voice_id===this.selected?'当前选择':''].filter(Boolean).join(' · ')}</small>${this.mode==='choose'?`<button data-voice-use="${escape(v.voice_id)}">${escape(this.selectLabel)}</button>`:''}</div></article>`).join('') || `<div class="speech-empty"><strong>${this.loading?'正在载入…':'没有匹配音色'}</strong><p>${this.tab==='favorites'?'可以在全部音色中点击星标收藏，再回到这里比较。':'试试清除筛选；自定义或克隆音色也可在配置中手填 ID。'}</p><button data-voice-action="reset">清除筛选</button></div>`;
     this.dialog.querySelector('#speech-page').textContent = `${this.page} / ${totalPages}`;
     this.dialog.querySelector('[data-voice-action="previous"]').disabled = this.page === 1;
     this.dialog.querySelector('[data-voice-action="next"]').disabled = this.page === totalPages;
@@ -131,7 +131,10 @@ class AudioVoiceLibrary {
     this.dialog.querySelector('#speech-favorite-count').textContent = `已收藏 ${count} 个${dirty?' · 未保存':''}`;
     const save = this.dialog.querySelector('[data-voice-action="save-favorites"]');
     save.hidden = !dirty || !this.favoriteTarget(); save.disabled = this.saving || this.ui.busy || this.ui.expired || this.ui.uncertain || this.ui.needsReview?.[this.favoritesKey];
-    for (const button of this.dialog.querySelectorAll('[data-voice-use],[data-voice-favorite],[data-voice-action="retry"]')) button.disabled = !!(this.saving || this.ui.busy || this.ui.expired || this.ui.uncertain);
+    const baseDisabled = !!(this.saving || this.ui.busy || this.ui.expired || this.ui.uncertain);
+    for (const button of this.dialog.querySelectorAll('[data-voice-use]')) button.disabled = baseDisabled || !!this.ui.needsReview?.[this.fieldId];
+    for (const button of this.dialog.querySelectorAll('[data-voice-favorite]')) button.disabled = baseDisabled || !this.favoriteTarget() || !!this.ui.needsReview?.[this.favoritesKey];
+    for (const button of this.dialog.querySelectorAll('[data-voice-action="retry"]')) button.disabled = baseDisabled;
     this.dialog.querySelector('[data-voice-action="retry"]').hidden = !this.failed;
     this.dialog.querySelector('#speech-notice').textContent = this.ui.expired || this.ui.uncertain ? this.ui.error : this.notice;
     if (this.ui.expired) this.audio.pause();

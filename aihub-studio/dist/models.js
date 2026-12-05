@@ -279,7 +279,26 @@ function checkParamTypes(parameters, params, model) {
             throw new Error(`${name} must be an object.`);
     }
 }
+const GPT_IMAGE_26_ALLOWED = new Set([
+    'model', 'prompt', 'n', 'size', 'quality', 'complexity', 'background', 'output_format',
+    'output_compression', 'moderation', 'image_urls', 'mask_url', 'markup_url', 'svg',
+    'frame_count', 'frame_duration_ms', 'response_format', 'image', 'mask',
+]);
+const GPT_IMAGE_25_ALLOWED = new Set([
+    'model', 'prompt', 'n', 'size', 'quality', 'background', 'output_format',
+    'output_compression', 'moderation', 'image_urls', 'mask_url', 'response_format', 'image', 'mask',
+]);
+const SEEDANCE_ALLOWED = new Set([
+    'model', 'prompt', 'resolution', 'aspect_ratio', 'duration', 'image_url', 'end_image_url',
+    'image_urls', 'video_urls', 'audio_urls', 'task_type', 'generate_audio', 'watermark',
+    'output_format', 'return_last_frame', 'web_search', 'seed', 'camera_fixed',
+]);
 function validateGptImageV3(model, params) {
+    const allowed = model.startsWith('gpt-image-2.5') ? GPT_IMAGE_25_ALLOWED : GPT_IMAGE_26_ALLOWED;
+    for (const key of Object.keys(params)) {
+        if (!allowed.has(key))
+            throw new Error(`${model} does not support parameter ${key}.`);
+    }
     if (typeof params.prompt !== 'string' || !params.prompt.trim()) {
         throw new Error(`${model} requires a nonempty prompt.`);
     }
@@ -303,6 +322,10 @@ function validateGptImageV3(model, params) {
     }
 }
 function validateSeedanceV3(model, params) {
+    for (const key of Object.keys(params)) {
+        if (!SEEDANCE_ALLOWED.has(key))
+            throw new Error(`${model} does not support parameter ${key}.`);
+    }
     if (params.image_url !== undefined && params.image_urls !== undefined) {
         throw new Error('image_url cannot be combined with image_urls.');
     }

@@ -28,13 +28,6 @@ def ensure_runtime(marker="SETUP_AIHUB_BOOTSTRAP_REEXEC", project=None):
                           "hint": hint}, ensure_ascii=True))
         raise SystemExit(1)
 
-    try:
-        probe = subprocess.run(["uv", "--version"], capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        fail("uv_missing")
-    match = re.match(rb"uv (\d+)\.(\d+)", probe.stdout)
-    if probe.returncode or not match or tuple(map(int, match.groups())) < (0, 8):
-        fail("uv_too_old")
     if (os.path.normcase(os.path.realpath(sys.prefix)) == target and sys.version_info[:len(expected)] == expected
             and environment.joinpath("pyvenv.cfg").is_file() and python.is_file()):
         os.environ.pop(marker, None)
@@ -45,13 +38,21 @@ def ensure_runtime(marker="SETUP_AIHUB_BOOTSTRAP_REEXEC", project=None):
     valid = False
     if python.is_file() and environment.joinpath("pyvenv.cfg").is_file():
         try:
-            probe = subprocess.run([str(python), "-I", "-c", "import json,sys;print(json.dumps([sys.prefix,list(sys.version_info[:2])]))"],
+            probe_code = "import json,sys;print(json.dumps([sys.prefix,list(sys.version_info[:%d])]))" % len(expected)
+            probe = subprocess.run([str(python), "-I", "-c", probe_code],
                                    capture_output=True, timeout=10)
             prefix, version = json.loads(probe.stdout)
-            valid = probe.returncode == 0 and os.path.normcase(os.path.realpath(prefix)) == target and tuple(version) == expected[:2]
+            valid = probe.returncode == 0 and os.path.normcase(os.path.realpath(prefix)) == target and tuple(version) == expected
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     if not valid:
+        try:
+            probe = subprocess.run(["uv", "--version"], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            fail("uv_missing")
+        match = re.match(rb"uv (\d+)\.(\d+)", probe.stdout)
+        if probe.returncode or not match or tuple(map(int, match.groups())) < (0, 8):
+            fail("uv_too_old")
         sys.stderr.write("[bootstrap] 正在按 uv.lock 准备 Skill 运行环境。\n")
         try:
             result = subprocess.run(["uv", "sync", "--locked", "--no-dev", "--project", str(project)],

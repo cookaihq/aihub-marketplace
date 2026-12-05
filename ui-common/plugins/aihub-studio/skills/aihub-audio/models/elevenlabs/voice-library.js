@@ -82,7 +82,8 @@
       dialog.addEventListener('keydown',async event=>{
         if(event.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName)){event.preventDefault();dialog.querySelector('#el-search').focus();}
         if(['ArrowLeft','ArrowRight'].includes(event.key)&&event.target.closest('[role=radiogroup]')){
-          event.preventDefault();await this.setScope(event.key==='ArrowLeft'?'global':'project');dialog.querySelector(`[data-el-scope="${this.scope}"]`).focus();
+          event.preventDefault();await this.setScope(event.key==='ArrowLeft'?'global':'project');
+          if(this.dialog===dialog)dialog.querySelector(`[data-el-scope="${this.scope}"]`)?.focus();
         }
       });
       this.restoreFilters();dialog.showModal();this.paintFooter();this.paintFeedback();
@@ -219,15 +220,42 @@
       if(!ids.length&&this.selected)ids.push(VOICE);
       return ids;
     }
+    snapshotDraftState() {
+      const ui = this.ui;
+      return {
+        revision: ui.snapshot?.revision,
+        drafts: structuredClone(ui.drafts),
+        inputs: structuredClone(ui.inputs),
+        errors: structuredClone(ui.errors),
+        switchIntents: structuredClone(ui.switchIntents),
+        fieldTargets: structuredClone(ui.fieldTargets),
+        fileEdits: ui.fileEdits ? Object.fromEntries(Object.entries(ui.fileEdits).map(([k, v]) => [k, new Set(v)])) : undefined,
+        pendingSwitchRevisions: ui.pendingSwitchRevisions ? structuredClone(ui.pendingSwitchRevisions) : undefined,
+      };
+    }
+    restoreDraftState(saved) {
+      if (!saved || this.ui.snapshot?.revision !== saved.revision) return;
+      this.ui.drafts = saved.drafts;
+      this.ui.inputs = saved.inputs;
+      this.ui.errors = saved.errors;
+      this.ui.switchIntents = saved.switchIntents;
+      this.ui.fieldTargets = saved.fieldTargets;
+      if (saved.fileEdits !== undefined) this.ui.fileEdits = saved.fileEdits;
+      if (saved.pendingSwitchRevisions !== undefined) this.ui.pendingSwitchRevisions = saved.pendingSwitchRevisions;
+      this.ui.queuePreview();
+      this.ui.rerender();
+      this.syncDrafts();
+    }
     async setScope(scope) {
       if(this.ui.expired||this.ui.uncertain||this.ui.busy||this.saving||!this.allowedScopes.includes(scope))return;
-      const before=Object.fromEntries(['drafts','inputs','errors','switchIntents','fieldTargets'].map(key=>[key,structuredClone(this.ui[key])]));
+      const before=this.snapshotDraftState();
       try{
         for(const id of [VOICE,FAVORITES])if(this.ui.hasFieldDraft(id)&&!await this.ui.requestSwitch(id,this.ui.snapshot.default_targets[scope],'input')){
-          Object.assign(this.ui,before);this.ui.queuePreview();this.ui.rerender();return;
+          this.restoreDraftState(before);return;
         }
         this.scope=scope;
-      }catch(error){Object.assign(this.ui,before);this.ui.queuePreview();this.message(error.message,true);}
+      }catch(error){this.restoreDraftState(before);this.message(error.message,true);}
+      if(!this.dialog)return;
       this.paintFooter();this.paintFeedback();
     }
     syncDrafts() {
@@ -317,13 +345,32 @@
       }
       if(data.elFavorite){
         const target=this.targetFor(FAVORITES);
-        const id=data.elFavorite;this.favoriteSet.has(id)?this.favoriteSet.delete(id):this.favoriteSet.add(id);
+        const id=data.elFavorite;
+        const nextFavorites=new Set(this.favoriteSet);
+        nextFavorites.has(id)?nextFavorites.delete(id):nextFavorites.add(id);
+        const before=this.snapshotDraftState();
         this.ui.fileEdits?.[this.ui.fieldTarget(FAVORITES)]?.delete(FAVORITES);
-        this.ui.stage(FAVORITES,{op:'set',value:[...this.favoriteSet]});
-        try{await this.ui.requestSwitch(FAVORITES,target,'input');}catch(error){this.message(error.message,true);}
-        this.favoritesDirty=this.ui.hasFieldDraft(FAVORITES);this.renderRows();this.dialog.querySelector(`[data-el-favorite="${CSS.escape(id)}"]`)?.focus();return;
+        this.ui.stage(FAVORITES,{op:'set',value:[...nextFavorites]});
+        let ok=false;
+        try{ok=Boolean(await this.ui.requestSwitch(FAVORITES,target,'input'));}catch(error){this.message(error.message,true);}
+        if(ok){this.favoriteSet=nextFavorites;this.favoritesDirty=this.ui.hasFieldDraft(FAVORITES);}
+        else{this.restoreDraftState(before);}
+        if(!this.dialog)return;
+        this.renderRows();this.dialog.querySelector(`[data-el-favorite="${CSS.escape(id)}"]`)?.focus();return;
       }
-      if(data.elSelect){const target=this.targetFor(VOICE);this.selected=data.elSelect;this.transferVoice=true;this.ui.fileEdits?.[this.ui.fieldTarget(VOICE)]?.delete(VOICE);this.ui.stage(VOICE,{op:'set',value:this.selected});try{await this.ui.requestSwitch(VOICE,target,'input');this.message('选择已暂存；点击配置中心底部「保存修改」后生效。');}catch(error){this.message(error.message,true);}this.renderRows();this.dialog.querySelector('[data-el="save"]').focus();return;}
+      if(data.elSelect){
+        const target=this.targetFor(VOICE);
+        const nextSelected=data.elSelect;
+        const before=this.snapshotDraftState();
+        this.ui.fileEdits?.[this.ui.fieldTarget(VOICE)]?.delete(VOICE);
+        this.ui.stage(VOICE,{op:'set',value:nextSelected});
+        let ok=false;
+        try{ok=Boolean(await this.ui.requestSwitch(VOICE,target,'input'));}catch(error){this.message(error.message,true);}
+        if(ok){this.selected=nextSelected;this.transferVoice=true;this.message('选择已暂存；点击配置中心底部「保存修改」后生效。');}
+        else{this.restoreDraftState(before);}
+        if(!this.dialog)return;
+        this.renderRows();this.dialog.querySelector('[data-el="save"]')?.focus();return;
+      }
       if(data.elTag){this.tag=data.elTag;this.page=1;this.restoreFilters();this.renderRows();return;}
       if(data.elTab||action==='all'){this.tab=data.elTab||'all';this.page=1;this.renderRows();return;}
       if(action==='clear'){
@@ -335,7 +382,7 @@
       }
     }
     close() {
-      if(this.saving)return;
+      if(!this.dialog||this.saving)return;
       this.audio.pause();clearTimeout(this.timer);this.dialog.close();this.dialog.remove();this.dialog=null;this.loading=false;this.prospectiveTransfer=null;
       this.ui.root.querySelector('[data-voice-open="'+VOICE+'"]')?.focus();
     }

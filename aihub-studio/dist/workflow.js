@@ -1,7 +1,8 @@
 /** Four-protocol task execution engine: v3-async-task, v3-sync-multipart, gemini-native, openai-image. */
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, realpath, stat, unlink, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, rename, stat, unlink, mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AihubmaxClient, ApiError, PollBudgetExceededError, } from './apiClient.js';
 import { credentialId, sanitized } from './config.js';
 import { findIndexModel, loadBundledFallbackIndex, loadPricingIndex } from './catalog.js';
@@ -9,6 +10,7 @@ import { checkMediaTools, downloadAssets, downloadJsonAssets, validateLocalMedia
 import { extractProducedEntities } from './entities.js';
 import { generationModelAvailable, validateGeneration } from './models.js';
 import { createPrivateFile } from './privateFile.js';
+import { isRealSubpath, sameRealPath } from './pathIdentity.js';
 import { speechParameters } from './speech.js';
 import { isSunoModel, sunoParameters } from './suno.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
@@ -560,13 +562,29 @@ async function writeBase64PrivateMedia(dir, prefix, base64Data, mimeType, media)
         throw new Error('Inline base64 media payload is empty.');
     const ext = extensionForMime(mimeType, media);
     const path = join(dir, `${prefix}-${randomUUID()}${ext}`);
-    await createPrivateFile(path);
-    await writeFile(path, bytes);
+    const part = join(dir, `.${prefix}-${randomUUID()}.part`);
+    await createPrivateFile(part);
     try {
-        return await validateLocalMedia(path, media);
+        await writeFile(part, bytes);
+        const validated = await validateLocalMedia(part, media);
+        for (let attempt = 0;; attempt++) {
+            try {
+                await rename(part, path);
+                break;
+            }
+            catch (error) {
+                const code = error.code || '';
+                if (process.platform === 'win32' && attempt < 5 && ['EPERM', 'EACCES', 'EBUSY'].includes(code)) {
+                    await delay(20 * (attempt + 1));
+                    continue;
+                }
+                throw error;
+            }
+        }
+        return { ...validated, path };
     }
     catch (error) {
-        await unlink(path).catch(() => { });
+        await unlink(part).catch(() => { });
         throw error;
     }
 }
@@ -648,7 +666,20 @@ export async function executeGeminiNative(cfg, options) {
         const status = !submitted || (error instanceof ApiError && !error.ambiguous) ? 'not_submitted' : received ? 'failed' : 'submission_unknown';
         await saveStatus(status, error).catch(() => { });
         await touchTask(record);
-        throw error;
+        if (!submitted)
+            throw error;
+        return {
+            schema_version: 1,
+            kind,
+            protocol: 'gemini-native',
+            status,
+            record,
+            media: options.media,
+            model: options.model,
+            files: [],
+            error: cleanError(error, cfg),
+            failure: failureInfo(error, cfg),
+        };
     }
 }
 /**
@@ -719,7 +750,20 @@ export async function executeOpenAIImage(cfg, options) {
         const status = !submitted || (error instanceof ApiError && !error.ambiguous) ? 'not_submitted' : received ? 'failed' : 'submission_unknown';
         await saveStatus(status, error).catch(() => { });
         await touchTask(record);
-        throw error;
+        if (!submitted)
+            throw error;
+        return {
+            schema_version: 1,
+            kind: 'aihub-openai-image',
+            protocol: 'openai-image',
+            status,
+            record,
+            media: 'image',
+            model: options.model,
+            files: [],
+            error: cleanError(error, cfg),
+            failure: failureInfo(error, cfg),
+        };
     }
 }
 export async function generate(cfg, options) {
@@ -820,8 +864,15 @@ async function registerVoiceCreateTask(designRecord, taskRecord, cfg, res) {
         if (!infoPath)
             return;
         const path = relative(dirname(infoPath), taskRecord).split(sep).join('/');
-        await updateTaskInfo(infoPath, info => {
-            if (!info.records.some(entry => resolve(dirname(infoPath), entry.path) === resolve(taskRecord))) {
+        await updateTaskInfo(infoPath, async (info) => {
+            let exists = false;
+            for (const entry of info.records) {
+                if (await sameRealPath(resolve(dirname(infoPath), entry.path), taskRecord)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
                 info.records.push({ path, kind: 'aihub-job', purpose: 'primary' });
             }
             const completed = res?.status === 'delivered' && typeof res.voice_id === 'string' && res.voice_id.trim();
@@ -863,7 +914,7 @@ export async function createVoice(cfg, designRecord, selection, waitSeconds) {
             ...(state?.selection.preview_index !== undefined ? { selected_preview_index: state.selection.preview_index } : {}),
         });
         if (state) {
-            if (state.schema_version !== 1 || state.kind !== 'aihub-voice-create' || state.design_record !== source || state.design_fingerprint !== binding.fingerprint) {
+            if (state.schema_version !== 1 || state.kind !== 'aihub-voice-create' || !(await sameRealPath(state.design_record, source)) || state.design_fingerprint !== binding.fingerprint) {
                 throw new Error('Create recovery does not match this Design result. Preserve the original records.');
             }
             const parsed = selectionParams(state.selection, binding.design, binding.taskId);
@@ -873,8 +924,7 @@ export async function createVoice(cfg, designRecord, selection, waitSeconds) {
                 throw new Error('A Create attempt already exists for another selection. Recover that attempt; do not create all candidates.');
             }
             if (state.task_record) {
-                const childPath = relative(dirname(source), state.task_record);
-                if (!childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath)) {
+                if (!isAbsolute(state.task_record) || !(await isRealSubpath(dirname(source), state.task_record))) {
                     throw new Error('Create task record must remain inside its Design task.');
                 }
                 const child = await readJob(state.task_record);
@@ -980,15 +1030,14 @@ export async function adoptTask(cfg, id, media, outputDir, waitSeconds) {
                 throw new Error('Invalid adoption pointer.');
             record = resolve(saved.record);
             assertOutsideInstallation(record);
-            const root = await realpath(resolve(outputDir));
-            const delta = relative(root, await realpath(dirname(record)));
-            if (isAbsolute(delta) || delta === '..' || delta.startsWith('..' + sep))
+            if (!(await isRealSubpath(resolve(outputDir), dirname(record), true))) {
                 throw new Error('Adoption pointer is outside its output directory.');
+            }
             const metadata = await findTaskInfo(dirname(record));
             if (!metadata)
                 throw new Error('Adopted task metadata is missing; repair locally before querying again.');
             const info = await readTaskInfo(metadata);
-            if (info.task_id !== saved.task_id || info.skill !== cfg.skill || await realpath(info.project_root) !== await realpath(process.cwd())) {
+            if (info.task_id !== saved.task_id || info.skill !== cfg.skill || !(await sameRealPath(info.project_root, process.cwd()))) {
                 throw new Error('Adoption pointer task binding is invalid.');
             }
             if (await stat(record).then(s => s.isFile()).catch(() => false)) {
@@ -1015,7 +1064,7 @@ export async function adoptTask(cfg, id, media, outputDir, waitSeconds) {
             task = await client.getTask(id);
         }
         catch (error) {
-            return { schema_version: 1, status: 'query_failed', task_id: id, record, error: cleanError(error, cfg), failure: failureInfo(error, cfg) };
+            return { schema_version: 1, status: 'query_failed', task_id: id, record, record_saved: false, error: cleanError(error, cfg), failure: failureInfo(error, cfg) };
         }
         job.model = task.model ?? '';
         job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };

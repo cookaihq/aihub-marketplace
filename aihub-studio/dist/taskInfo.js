@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { setTimeout as delay } from 'node:timers/promises';
 import { sanitized } from './config.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
+import { existingOrParentRealpath, normCasePath, sameRealPath } from './pathIdentity.js';
 const execution = new AsyncLocalStorage();
 const allowedHosts = new Set(['Codex', 'Claude Code', 'WorkBuddy', 'Hermes']);
 const VERSION = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -118,9 +119,12 @@ export async function createTask(outputRoot, skill, kind, recordName, secrets = 
     }
     throw new Error('Could not reserve a unique task directory.');
 }
-function storedPath(root, path) {
-    const delta = relative(root, resolve(path));
-    return delta && delta !== '..' && !delta.startsWith('..' + sep) && !isAbsolute(delta) ? delta.split(sep).join('/') : resolve(path);
+function storedPath(realRoot, realTarget) {
+    const check = relative(normCasePath(realRoot), normCasePath(realTarget));
+    if (!check || check === '..' || check.startsWith('..' + sep) || isAbsolute(check))
+        return realTarget;
+    const raw = relative(realRoot, realTarget);
+    return (!raw || raw === '..' || raw.startsWith('..' + sep) || isAbsolute(raw) ? check : raw).split(sep).join('/');
 }
 export async function updateTaskInfo(path, action) {
     for (let attempt = 0;; attempt++) {
@@ -187,16 +191,17 @@ export async function registerOutputs(record, files, delivery, reason = '') {
         throw new Error('Delivery needs a completion or stopping reason.');
     const project = await realpath(process.cwd());
     const initial = await readTaskInfo(path);
-    if (await realpath(initial.project_root) !== project)
+    if (!(await sameRealPath(initial.project_root, project)))
         throw new Error('Task belongs to another project. Use its original working directory.');
-    const operational = new Set(initial.records.map(entry => resolve(dirname(path), entry.path).toLowerCase()));
-    const auxiliary = /^(task-info\.json|task\.json|run\.json|native-music\.json|download\.json|diagnostic\.json|error-report\.(md|json)|execution-context\.json)$/i;
+    const taskDir = await existingOrParentRealpath(dirname(path));
+    const operational = new Set(await Promise.all(initial.records.map(async (entry) => normCasePath(await existingOrParentRealpath(resolve(taskDir, entry.path))))));
+    const auxiliary = /^(task-info\.json|task\.json|run\.json|native-music\.json|gemini-native\.json|openai-image\.json|transcription\.json|sources\.json|voice-create\.json|download\.json|diagnostic\.json|error-report\.(md|json)|issue-draft\.md|request-context\.json|execution-context\.json)$/i;
     const entries = [];
     for (const file of files) {
         const resolved = await realpath(resolve(file));
         assertOutsideInstallation(resolved);
         const before = await stat(resolved);
-        if (!before.isFile() || auxiliary.test(basename(resolved)) || /\.(part|tmp|lock)$/i.test(resolved) || operational.has(resolved.toLowerCase()))
+        if (!before.isFile() || auxiliary.test(basename(resolved)) || /\.(part|tmp|lock)$/i.test(resolved) || operational.has(normCasePath(resolved)))
             throw new Error('Register final output files only; execution records and temporary files are supporting material.');
         const hash = createHash('sha256');
         for await (const chunk of createReadStream(resolved))
@@ -204,14 +209,14 @@ export async function registerOutputs(record, files, delivery, reason = '') {
         const after = await stat(resolved);
         if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
             throw new Error('Output changed while registering it.');
-        entries.push({ id: '', path: storedPath(dirname(path), resolved), title: basename(resolved), bytes: after.size, sha256: hash.digest('hex'), registered_at: new Date().toISOString() });
+        entries.push({ id: '', path: storedPath(taskDir, resolved), title: basename(resolved), bytes: after.size, sha256: hash.digest('hex'), registered_at: new Date().toISOString() });
     }
-    await updateTaskInfo(path, info => {
-        if (resolve(info.project_root) !== project)
+    await updateTaskInfo(path, async (info) => {
+        if (!(await sameRealPath(info.project_root, project)))
             throw new Error('Task belongs to another project. Use its original working directory.');
         for (const entry of entries) {
             entry.id = createHash('sha256').update(info.task_id + '\0' + entry.path).digest('hex').slice(0, 24);
-            const index = info.registered_outputs.findIndex(f => f.path === entry.path);
+            const index = info.registered_outputs.findIndex(f => normCasePath(f.path) === normCasePath(entry.path));
             if (index < 0)
                 info.registered_outputs.push(entry);
             else

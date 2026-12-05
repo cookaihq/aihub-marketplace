@@ -26,7 +26,7 @@ def sample_url(value):
 
 def _request(configuration, operation=None, expected_identity=None):
     try:
-        result = subprocess.run(['node', str(configuration.package / 'scripts/voice-library.mjs')],
+        result = subprocess.run(['node', '--preserve-symlinks', '--preserve-symlinks-main', str(configuration.package / 'scripts/voice-library.mjs')],
             input=json.dumps({'project': str(configuration.project), 'global_enabled': configuration.options['global_enabled'],
                               'provider': 'elevenlabs', 'operation': operation, 'expected_identity': expected_identity}),
             cwd=configuration.project, env=configuration.environment, capture_output=True, text=True,

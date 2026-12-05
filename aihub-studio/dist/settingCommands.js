@@ -19,12 +19,12 @@ export const DUAL_QUOTA_EXPLANATION = '这里设置的令牌额度上限仅决�
 export const TEAM_AGENT_AUTO_GROUPS = ['Codex', 'Claude-Max', 'Gemini_CLI'];
 function canonical(value) {
     if (Array.isArray(value))
-        return `[${value.map(canonical).join(',')}]`;
+        return `[${value.map(v => v === undefined ? 'null' : canonical(v)).join(',')}]`;
     if (value && typeof value === 'object') {
-        return `{${Object.entries(value)
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
-            .join(',')}}`;
+        const entries = Object.entries(value)
+            .filter(([, v]) => v !== undefined)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
     }
     return JSON.stringify(value);
 }

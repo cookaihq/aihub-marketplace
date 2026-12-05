@@ -69,7 +69,7 @@ class Configuration:
 
     def _load(self, overrides=None):
         payload = dict(self.options, project=str(self.project), overrides=overrides or {})
-        command = (['node', str(self.package / 'scripts/ui-config.mjs')] if self.plugin == 'aihub-studio'
+        command = (['node', '--preserve-symlinks', '--preserve-symlinks-main', str(self.package / 'scripts/ui-config.mjs')] if self.plugin == 'aihub-studio'
                    else [sys.executable, str(self.package / 'scripts/ui-config.py')])
         try:
             result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
@@ -270,7 +270,7 @@ class Configuration:
                         errors.append(error.message)
                 # Keep inherited files editable under a read-only environment winner.
                 field['readonly'] = False
-            field.update(effective=effective, rows=rows, targets=targets)
+            field.update(effective=effective, rows=rows, targets=targets, allow_empty=bool(key.isupper()))
             fields.append(field)
         values = {f['id']: f['effective']['value'] for f in fields}
         for field in fields:

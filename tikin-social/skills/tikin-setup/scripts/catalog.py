@@ -47,7 +47,7 @@ CATALOG_BUDGET_SECONDS = 25.0
 CATALOG_MAX_ATTEMPTS = 3
 CATALOG_BACKOFF_SECONDS = (1.0, 2.0)
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
-USER_AGENT = 'tikin-social/4.5.0'
+USER_AGENT = 'tikin-social/4.5.1'
 
 BUNDLED_CATALOG_DIR = Path(__file__).resolve().parents[2] / 'tikin-endpoint-discovery' / 'references' / 'catalog'
 SAFE_PLATFORM_RE = re.compile(r'^[a-z0-9_]{1,40}$')

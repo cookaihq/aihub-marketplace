@@ -1,4 +1,8 @@
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const METADATA_KEYS = new Set([
+    'file_url', 'transcription_url', 'result_url', 'model', 'status', 'task_id', 'id', 'request_id',
+    'language', 'format', 'codec', 'channel_id', 'speaker_id', 'properties', 'audio_format',
+]);
 /** Prefer a complete parent transcript; do not repeat its word/sentence children. */
 export function transcriptText(value) {
     if (Array.isArray(value))
@@ -7,7 +11,10 @@ export function transcriptText(value) {
         return typeof value === 'string' ? value : '';
     if (typeof value.text === 'string')
         return value.text;
-    return Object.entries(value).filter(([key, v]) => typeof v === 'object' && !['file_url', 'transcription_url', 'result_url'].includes(key))
+    const children = Array.isArray(value.transcripts) ? value.transcripts : Array.isArray(value.sentences) && value.sentences.length ? value.sentences : undefined;
+    if (children)
+        return transcriptText(children);
+    return Object.entries(value).filter(([key, v]) => typeof v === 'object' && !METADATA_KEYS.has(key))
         .map(([, v]) => transcriptText(v)).filter(Boolean).join('\n');
 }
 function timing(row) {
@@ -42,7 +49,7 @@ export function transcriptUnits(value, channel) {
 }
 function normalized(text) { return text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, ''); }
 function joinWords(units) {
-    return units.map(u => u.text).reduce((text, next) => !text ? next : `${text}${/[a-z0-9]$/i.test(text) && /^[a-z0-9]/i.test(next) ? ' ' : ''}${next}`, '');
+    return units.map(u => u.text).reduce((text, next) => !text ? next : `${text}${/[a-z0-9,.;:!?]$/i.test(text) && /^[a-z0-9]/i.test(next) ? ' ' : ''}${next}`, '');
 }
 function trimOverlap(previous, text) {
     // Only exact boundary matches inside an actual overlapping cut. No document-wide deduplication.
@@ -92,8 +99,11 @@ export function mergeTranscripts(pieces) {
             for (const child of [...(unit.words ?? []), ...(unit.sentences ?? [])])
                 validate(child);
         };
-        for (const [index, unit] of current.entries()) {
+        const seenChannelFirst = new Set();
+        for (const unit of current) {
             validate(unit);
+            const isFirstInChannel = !seenChannelFirst.has(unit.channel);
+            seenChannelFirst.add(unit.channel);
             if (unit.text_alignment === 'unverified')
                 warnings.add('Full text differs from the sentence list; complete text and separate sentence timestamps were preserved without claiming alignment.');
             if (unit.start === undefined)
@@ -122,7 +132,7 @@ export function mergeTranscripts(pieces) {
                 duplicates.push({ part_index: part.index, text: unit.text, method: 'overlapping-sentence-time-and-text' });
                 continue;
             }
-            else if (overlap && index === 0) {
+            else if (overlap && isFirstInChannel) {
                 const last = prior.at(-1);
                 if (last && (unit.start === undefined || unit.start < overlapEnd)) {
                     const trimmed = trimOverlap(last.text, unit.text);

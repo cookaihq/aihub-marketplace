@@ -1,11 +1,12 @@
 /** Multi-candidate run orchestration under V3 + 4-protocol execution with confirmation gate & retirement guards. */
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AihubmaxClient, ApiError } from './apiClient.js';
 import { credentialId, sanitized } from './config.js';
 import { selectionPlan } from './selection.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
+import { isRealSubpath, sameRealPath } from './pathIdentity.js';
 import { generate, resume, failureInfo, TaskPersistenceError } from './workflow.js';
 import { bindDiagnosticRecord } from './diagnostics.js';
 import { recoverAudioUpload, runTranscription } from './audioRun.js';
@@ -13,9 +14,13 @@ import { createTask, participate } from './taskInfo.js';
 import { diagnoseUnavailableModel, generationModelAvailable } from './models.js';
 function canonical(value) {
     if (Array.isArray(value))
-        return `[${value.map(canonical).join(',')}]`;
-    if (value && typeof value === 'object')
-        return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+        return `[${value.map(v => v === undefined ? 'null' : canonical(v)).join(',')}]`;
+    if (value && typeof value === 'object') {
+        const entries = Object.entries(value)
+            .filter(([, v]) => v !== undefined)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+    }
     return JSON.stringify(value);
 }
 function hash(value) { return createHash('sha256').update(canonical(value)).digest('hex'); }
@@ -101,7 +106,7 @@ async function available(client, candidate) {
 function disposition(result) {
     if (result.status === 'delivered')
         return 'done';
-    if (result.status === 'transcription_failed')
+    if (result.status === 'transcription_failed' || result.status === 'failed')
         return 'stop';
     if (result.status === 'remote_failed') {
         const error = result.error;
@@ -151,7 +156,8 @@ export async function recoverRunUpload(cfg, recordInput, recovery) {
         const previousRejection = run.status === 'failed' && attempt?.state === 'finished' && attempt.result?.status === 'upload_rejected';
         const activeUpload = attempt?.state === 'active' && !['failed', 'delivered', 'attempt_limit', 'no_compatible_model'].includes(run.status);
         if (cfg.skill !== 'aihub-audio' || run.confirmation || !candidate?.transcription || !candidate.params ||
-            !inputs || !attempt || attempt.model !== candidate.model || attempt.audio_record !== transcriptionRecord ||
+            !inputs || !attempt || attempt.model !== candidate.model || !attempt.audio_record ||
+            !(await sameRealPath(attempt.audio_record, transcriptionRecord)) ||
             (!activeUpload && !previousRejection)) {
             throw new Error('This run does not have a recoverable Paraformer upload.');
         }
@@ -212,14 +218,13 @@ export async function continueRun(cfg, recordInput, waitSeconds, confirmation) {
             });
             if (attempt?.state === 'active') {
                 if (attempt.audio_record) {
-                    if (!candidate.transcription || attempt.audio_record !== join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json')) {
+                    if (!candidate.transcription || !(await sameRealPath(attempt.audio_record, join(dirname(record), `attempt-${run.cursor + 1}`, 'transcription.json')))) {
                         throw new Error('Transcription record does not belong to this candidate.');
                     }
                     attempt.result = await transcribe();
                 }
                 else if (attempt.task_record) {
-                    const childPath = relative(dirname(record), attempt.task_record);
-                    if (!isAbsolute(attempt.task_record) || !childPath || childPath === '..' || childPath.startsWith(`..${sep}`) || isAbsolute(childPath)) {
+                    if (!isAbsolute(attempt.task_record) || !(await isRealSubpath(dirname(record), attempt.task_record))) {
                         throw new Error('Attempt record must remain inside this run.');
                     }
                     attempt.result = await resume(cfg, attempt.task_record, remainingWait());

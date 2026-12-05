@@ -10,7 +10,8 @@ export const LEGACY_STREAM_UPLOAD_ENDPOINT = '/e/v1/files/upload/stream';
 export const LEGACY_BASE64_UPLOAD_ENDPOINT = '/e/v1/files/upload/base64';
 export const LEGACY_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 export function validateUploadFileName(raw) {
-    if (!raw || raw.length > 255 || raw === '.' || raw === '..' || /[/\\\x00-\x1f\x7f]/.test(raw)) {
+    const trimmed = raw.trim();
+    if (!raw || !trimmed || raw.length > 255 || trimmed === '.' || trimmed === '..' || /[/\\\x00-\x1f\x7f]/.test(raw)) {
         throw new Error('file_name must be a valid file name (1-255 characters, without path separators, "."/"..", or control characters).');
     }
     return raw;
@@ -58,8 +59,8 @@ export class FileUploadBody {
         this.size = size;
         this.modifiedAt = modifiedAt;
         const boundary = 'aihub-' + randomUUID();
-        const filename = basename(path);
-        const quotedName = filename.replace(/[\r\n"]/g, c => encodeURIComponent(c));
+        const filename = fields.file_name || basename(path);
+        const quotedName = filename.replace(/[\r\n"\\]/g, c => encodeURIComponent(c));
         const textParts = Object.entries(fields).map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`);
         this.prefix = Buffer.from(textParts.join('') +
             `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${quotedName}"\r\nContent-Type: application/octet-stream\r\n\r\n`);

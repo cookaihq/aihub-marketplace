@@ -1,8 +1,8 @@
 ---
 name: aihub-music
 metadata:
-  version: "7.0.0"
-description: v7.0.0｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
+  version: "7.0.1"
+description: v7.0.1｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 

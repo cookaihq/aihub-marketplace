@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.5.1
+
+2026-12-05
+
+- 同步升级 `tikin-setup` 随包共用配置/产物 UI 核心至 `skill_ui` `3.0.1` 与 `ui-common` 补丁：收紧产物目录索引边界（拒绝空/相对 `project_root`、符号链接与越界操作记录输出，强制任务目录外登记产物携带有效 `bytes`+`sha256` 并屏蔽 `.env`/辅助记录）、修复非安全 HTTP 来源保存锁死、修复 `settings.json` 字段误显“清空内容”按钮与 `public_origin` 校验，并同步配置引导按钮文案。
+- `tikin-setup/scripts/_runtime_bootstrap.py` 优先检查当前与既有 `.venv` 后再探测 `uv` 并完整比对 `.python-version`，改善受限沙箱复用。
+- 仅 `tikin-setup` 升至 `4.5.1` 并重新生成 `distribution.json`；其余 16 个未受影响的 `tikin-*` Skill 保持原版本（ADR 0008）。
+
 ## 4.5.0
 
 2026-12-05

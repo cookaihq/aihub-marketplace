@@ -2,7 +2,7 @@
 
 这个市场提供 AIhub 多媒体创作与账户设置、tikin 社交媒体数据与分析的完整 Plugin。按需要选择安装对象。
 
-当前源码版本见下方版本表。Studio 8.0.0 全面迁移至 AIhub V3 统一异步契约与路线 C 动态元数据/同口径估价/多步动作链引擎，移除 `aihub-understanding`，新增 `aihub-setting`（支持通过独立账户管理页与最小权限 PAT 管理 API Key、迁移退役分组、找回密钥及配置主账号余额飞书提醒）。GPT Image 2.6 全面开放编辑与 SVG/GIF 输出；视频、音频、音乐全面接入 Seedance / MiniMax H3 / ElevenLabs 11 个 V3 模型 / Suno 全套 34 动作链与 Gemini 原生协议。业务创作配置中心（`--page configuration`）与独立账户管理页（`--page account`）运行时隔离，均提供保存失败三级兜底。完整包现含五个 Skill。发布与实际验证状态见各 Plugin 使用说明。
+当前源码版本见下方版本表。Studio 8.0.1 修复 8.0.0 审计边界与安全隐患并同步 `skill_ui` `3.0.1`（覆盖产物目录索引边界、非安全 HTTP 来源保存锁死、Windows 路径规范化与重试恢复、本地 `delivery_check` 音视频/音乐校验及未绑定命令零诊断污染）；Tikin Social 4.5.1 同步升级 `tikin-setup` 共用 UI 核心与启动器环境复用。Studio 基于 V3 统一异步契约与路线 C 动态元数据/同口径估价/多步动作链引擎，包含 5 个 Skill（`aihub-image`、`aihub-video`、`aihub-audio`、`aihub-music`、`aihub-setting`）；业务创作配置中心（`--page configuration`）与独立账户管理页（`--page account`）运行时隔离，均提供保存失败三级兜底。发布与实际验证状态见各 Plugin 使用说明。
 
 | Plugin | 能做什么 | 包含的 Skill |
 | --- | --- | --- |
@@ -36,7 +36,7 @@
 Claude Code 和 Codex 支持原生 Plugin 管理。将下面这段话复制到当前 Agent 的对话中，把安装对象保留为你需要的 Plugin：
 
 ```text
-请从 AIhub Marketplace 安装 aihub-studio 和 tikin-social：优先使用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，CNB 网络故障时改用 https://github.com/cookaihq/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和对应 Plugin 的 README，核对当前宿主的支持范围，再使用原生插件管理入口安装受支持的完整 Plugin，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果。
+请从 AIhub Marketplace 安装 aihub-studio 和 tikin-social：优先使用 https://github.com/cookaihq/aihub-marketplace.git，GitHub 网络故障时改用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git，保持同一 Plugin 和版本。先阅读仓库 README 和对应 Plugin 的 README，核对当前宿主的支持范围，再使用原生插件管理入口安装受支持的完整 Plugin，保留已有设置。分别报告市场添加、Plugin 安装、Skill 发现与调用的结果。
 ```
 
 各 Plugin 的完整媒体、文档和数据业务验证范围以对应 README 为准。业务调用还需要对应服务的配置与权限。
@@ -49,7 +49,7 @@ Claude Code 和 Codex 支持原生 Plugin 管理。将下面这段话复制到�
 请在当前 Hermes Profile 安装 AIhub Marketplace 的 aihub-studio、tikin-social 两个完整 Plugin。先阅读仓库 README 与各 Plugin README，核对本机 hermes plugins install 的子目录及固定 ref 支持。来源为 https://github.com/cookaihq/aihub-marketplace.git#aihub-studio、https://github.com/cookaihq/aihub-marketplace.git#tikin-social；网络故障时使用 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git 的相同 #子目录和同一版本。保留已有配置和本地修改，通过 Hermes 原生入口安装并启用，不单独复制 SKILL.md。分别报告来源、Plugin 版本、22 个 Skill 的发现与实际调用结果。未加载时开启新会话，显式使用 aihub-studio:aihub-image、tikin-social:tikin-endpoint-discovery 检查；不得以安装成功代替业务通过。
 ```
 
-Hermes 支持 Git URL 的 `#子目录`。需要固定版本时，让 Agent 将已发布的 Plugin tag（如 `aihub-studio/v2.1.0`）解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update <plugin>` 更新完整包。固定版本不会随普通更新移动；更换版本时先确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。自然请求的 Skill 选择与显式加载分别核对。
+Hermes 支持 Git URL 的 `#子目录`。需要固定版本时，让 Agent 将已发布的 Plugin tag（如 `aihub-studio/v8.0.1`）解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update <plugin>` 更新完整包。固定版本不会随普通更新移动；更换版本时先确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。自然请求的 Skill 选择与显式加载分别核对。
 
 安装与默认规则属于当前 Hermes Profile：优先使用实际 `HERMES_HOME`，默认 Windows 为 `%LOCALAPPDATA%/hermes`，macOS 为 `~/.hermes`，并尊重 `HERMES_DATA_DIR_SUFFIX`。默认规则写入当前 Profile 的 `SOUL.md`，保留已有身份内容；业务 Key 继续读取两个 Plugin 原有的 `~/.config/` 配置，不随 Profile 自动迁移。配置任务和提醒按 Profile 隔离，共享 Key 的修改仍可能影响其他宿主。
 
@@ -61,13 +61,13 @@ Hermes 支持 Git URL 的 `#子目录`。需要固定版本时，让 Agent 将�
 2. 在弹出的 **“添加市场”** 窗口中，将下面的地址粘贴到 **“市场源”**，再点击 **“提交”**。
 
    ```text
-   https://cnb.cool/zhidateam/tannt/aihub-marketplace.git
+   https://github.com/cookaihq/aihub-marketplace.git
    ```
 
 3. 添加成功后选择 `aihub-marketplace`，找到 **aihub-studio** 或 **tikin-social** 套件卡片，点击所需卡片上的 **“＋”** 安装。
 4. 安装完成后，在 WorkBuddy 新会话中让 Agent 按对应 Plugin README 完成所需配置，并分别检查 Skill 发现与调用结果。
 
-CNB 网络故障时，可改填 `https://github.com/cookaihq/aihub-marketplace.git`，保持安装对象和版本一致；切换前先检查上次是否已添加成功。若显示“此市场暂无套件”，可让 Agent 检查当前市场来源、加载情况和已有安装记录。
+GitHub 网络故障时，可改填 `https://cnb.cool/zhidateam/tannt/aihub-marketplace.git`，保持安装对象和版本一致；切换前先检查上次是否已添加成功。若显示“此市场暂无套件”，可让 Agent 检查当前市场来源、加载情况和已有安装记录。
 
 ![WorkBuddy 添加市场入口：技能 → 套件 → 市场名称右侧的圆形＋](aihub-studio/references/images/workbuddy-add-marketplace.png)
 
@@ -103,6 +103,6 @@ Studio 3.0.1 与 Tikin 4.0.1 修复首次配置保存并显示实际字段名，
 <!-- release-table:begin -->
 | 目标 | 版本 | Release |
 |---|---|---|
-| aihub-studio | 8.0.0 | [aihub-studio/v8.0.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.0.0) |
-| tikin-social | 4.5.0 | [tikin-social/v4.5.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.5.0) |
+| aihub-studio | 8.0.1 | [aihub-studio/v8.0.1](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.0.1) |
+| tikin-social | 4.5.1 | [tikin-social/v4.5.1](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.5.1) |
 <!-- release-table:end -->
