@@ -12,6 +12,7 @@ import tempfile
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 SECRET_KEY = re.compile(r'authorization|cookie|api[_.-]?key|password|secret|credential|accessToken|refreshToken|idToken|sessionId|(?:^|[_-])(?:auth|token|signature|sign|sig|session|jwt)(?:$|[_-])|^x-amz-|^x-goog-', re.I)
+DISCORD_LINK_RE = re.compile(r'(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)(?:/[^\s,;"\'<>)]*)?', re.I)
 
 
 def secret_values(value, sensitive=False):
@@ -48,6 +49,7 @@ def redact(value, secrets=(), key='', depth=0):
         text = re.sub(r'data:[^\s;,]+;base64,[a-zA-Z0-9+/=\s]+', '[OMITTED: base64 data]', text)
         text = re.sub(r'\b(?:Bearer|Basic)\s+[^\s,;"\'<>]+', '[REDACTED authorization]', text, flags=re.I)
         text = re.sub(r'((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|cookie|password|secret|signature)\s*[=:]\s*)(?:"[^"]*"|\x27[^\x27]*\x27|[^\s,;]+)', r'\1[REDACTED]', text, flags=re.I)
+        text = DISCORD_LINK_RE.sub('[REDACTED support link]', text)
 
         def clean_url(match):
             try:

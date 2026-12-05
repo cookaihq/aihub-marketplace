@@ -19,7 +19,7 @@ from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from request_reporting import atomic_write, existing_feedback, feedback, now, record_lock, redact, secret_values, upstream_fields
+from request_reporting import DISCORD_LINK_RE, atomic_write, existing_feedback, feedback, now, record_lock, redact, secret_values, upstream_fields
 from regression import GateError, GUARD_HEADER, Regression
 from catalog import (
     is_read_operation,
@@ -45,6 +45,68 @@ PERMANENT_ERRORS = {
 TRANSIENT_ERRORS = {'429', '500', '502', '503', '504', 'service_unavailable', 'temporarily_unavailable',
                     'upstream_unavailable', 'upstream_timeout', 'gateway_timeout', 'request_timeout',
                     'timeout', 'internal_server_error', 'rate_limited', 'too_many_requests'}
+NON_RETRYABLE_400_CODES = (
+    PERMANENT_ERRORS['authentication']
+    | PERMANENT_ERRORS['permission']
+    | PERMANENT_ERRORS['balance']
+    | (PERMANENT_ERRORS['parameters'] - {'400'})
+)
+URL_EXTRACT_RE = re.compile(r'https?://[^\s\u3000-\u303f\u4e00-\u9fff\u3400-\u4dbf\uff00-\uffef<>"\'`]+', re.I)
+URL_TRAILING_PUNCT = '。，、！？；：）》】"\'`'
+URL_FIELDS = frozenset(('share_text', 'share_url', 'url'))
+OPTIONAL_LOCATOR_FIELDS = frozenset((
+    'note_id', 'user_id', 'aweme_id', 'item_id',
+    'bv_id', 'bvid', 'aid', 'comment_id',
+))
+
+
+def _extract_clean_url(text: str) -> str:
+    stripped = text.strip()
+    if not stripped:
+        return text
+    match = URL_EXTRACT_RE.search(stripped)
+    if not match:
+        return text
+    has_surrounding = (
+        any(ch.isspace() for ch in stripped)
+        or match.start() > 0
+        or match.end() < len(stripped)
+    )
+    candidate = match.group(0).rstrip(URL_TRAILING_PUNCT)
+    if not has_surrounding and candidate == stripped:
+        return text
+    return candidate
+
+
+def normalize_v1_payload(payload: Any, required_names: set[str] | frozenset[str] = frozenset()) -> Any:
+    """Lightly normalize JSON object payloads for /api/v1/* endpoints before validation/send."""
+    if not isinstance(payload, dict):
+        return payload
+    cleaned: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in URL_FIELDS and isinstance(value, str):
+            cleaned[key] = _extract_clean_url(value)
+        else:
+            cleaned[key] = value
+    has_other_non_empty = any(
+        val is not None and val != '' and not (key in OPTIONAL_LOCATOR_FIELDS and val == '')
+        for key, val in cleaned.items()
+    )
+    if has_other_non_empty:
+        for key in list(cleaned.keys()):
+            if key in OPTIONAL_LOCATOR_FIELDS and key not in required_names and cleaned[key] == '':
+                del cleaned[key]
+    return cleaned
+
+
+def _scrub_support_links(value: Any) -> Any:
+    if isinstance(value, str):
+        return DISCORD_LINK_RE.sub('[REDACTED support link]', value)
+    if isinstance(value, list):
+        return [_scrub_support_links(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _scrub_support_links(v) for k, v in value.items()}
+    return value
 
 
 def task_directory_name(value, secrets):
@@ -116,7 +178,7 @@ def public_result(body, key, failed, path=''):
         for field in ('message', 'msg', 'detail', 'support'):
             if field in scope:
                 scope[field] = 'The request failed; see the private local report.'
-    return clean
+    return _scrub_support_links(clean)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -170,19 +232,36 @@ def business_error(body, path=''):
 
 
 def retryable_tikin_400(body):
-    """Match the Tikin HTTP 400 envelope that promises a retry without a charge."""
-    detail = body.get('detail') if isinstance(body, dict) else None
-    if not isinstance(detail, dict):
+    """Match gateway fetch_failed / retryable HTTP 400 or legacy uncharged retryable 400."""
+    if not isinstance(body, dict):
         return False
-    message = detail.get('message')
-    return (body.get('code', 400) in (400, '400') and detail.get('code', 400) in (400, '400')
-            and isinstance(message, str) and message.lstrip().startswith('Request failed. Please retry.')
-            and "You won't be charged for this request." in message)
+    top_code = str(body.get('code', '')).strip().lower()
+    if top_code and top_code not in ('400', 'fetch_failed'):
+        return False
+    err = body.get('error')
+    if isinstance(err, dict):
+        err_code = str(err.get('code', '')).strip().lower()
+        if err_code in NON_RETRYABLE_400_CODES:
+            return False
+        if err.get('charged') is True or err.get('retryable') is False:
+            return False
+        if err_code == 'fetch_failed' or err.get('retryable') is True:
+            return True
+    detail = body.get('detail')
+    if isinstance(detail, dict):
+        if isinstance(err, dict) and err.get('code') is not None:
+            return False
+        message = detail.get('message')
+        return (body.get('code', 400) in (400, '400') and detail.get('code', 400) in (400, '400')
+                and isinstance(message, str) and message.lstrip().startswith('Request failed. Please retry.')
+                and "You won't be charged for this request." in message)
+    return False
 
 
 def failure_kind(status, error, business, remote_failed, body):
     code = str(business.get('code', '') if isinstance(business, dict) else business or '').strip().lower()
-    if (status == 400 and error is None and not remote_failed and code in ('', '400')
+    if (status == 400 and error is None and not remote_failed
+            and code not in NON_RETRYABLE_400_CODES
             and retryable_tikin_400(body)):
         return 'service'
     for kind, codes in PERMANENT_ERRORS.items():
@@ -318,6 +397,23 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     legacy_fingerprint = request_fingerprint(method, url, body)
     fingerprint = request_fingerprint(method, url, body, body_present)
 
+    def apply_v1_normalization(cat_info: dict[str, Any] | None) -> None:
+        nonlocal wire_body, effective_query
+        if not is_v1 or not isinstance(wire_body, dict):
+            return
+        endpoint_spec = cat_info.get('endpoint_spec') if isinstance(cat_info, dict) else None
+        params = (
+            endpoint_spec.get('parameters')
+            if isinstance(endpoint_spec, dict) and isinstance(endpoint_spec.get('parameters'), list)
+            else []
+        )
+        required_names = {
+            p['name'] for p in params
+            if isinstance(p, dict) and p.get('required') and isinstance(p.get('name'), str)
+        }
+        wire_body = normalize_v1_payload(wire_body, required_names)
+        effective_query = {**wire_body, **query} if body_present else dict(wire_body)
+
     def check_catalog_parameters(cat_info: dict[str, Any] | None) -> dict[str, Any] | None:
         if not is_v1 or cat_info is None:
             return None
@@ -353,6 +449,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if reviewed_effects is not None:
                 side_effects = reviewed_effects
             replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
+            apply_v1_normalization(cat_info)
             invalid = check_catalog_parameters(cat_info)
             if invalid is not None:
                 return invalid
@@ -375,6 +472,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
         replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
         if regression_approval and replay_safe != initial_replay_safe:
             regression = Regression(regression_approval, base, key, fingerprint, not replay_safe)
+        apply_v1_normalization(cat_info)
         invalid = check_catalog_parameters(cat_info)
         if invalid is not None:
             return invalid
@@ -413,6 +511,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 if reviewed_effects is not None:
                     side_effects = reviewed_effects
                 replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
+                apply_v1_normalization(cat_info)
                 invalid = check_catalog_parameters(cat_info)
                 if invalid is not None:
                     return {**invalid, 'record': str(record)}
@@ -552,9 +651,17 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if failed:
                 detail = business if isinstance(business, dict) else {'message': business}
                 request_id = response_headers.get('x-request-id') or response_headers.get('x-oneapi-request-id')
-                if status == 400 and kind == 'service':
-                    detail = result_body['detail']
-                    request_id = request_id or detail.get('request_id')
+                if status == 400 and kind == 'service' and isinstance(result_body, dict):
+                    body_detail = result_body.get('detail') if isinstance(result_body.get('detail'), dict) else {}
+                    body_error = result_body.get('error') if isinstance(result_body.get('error'), dict) else {}
+                    if body_error:
+                        detail = {
+                            'code': body_error.get('code') or body_detail.get('code'),
+                            'message': body_error.get('message') or body_detail.get('message'),
+                        }
+                    elif body_detail:
+                        detail = body_detail
+                    request_id = request_id or body_error.get('request_id') or body_detail.get('request_id')
                 event = redact({'id': 'task-' + hashlib.sha256(str(task_id).encode()).hexdigest() if task_id else evidence['id'],
                                 'at': at, 'stage': 'remote_execution' if remote_failed else 'request',
                                 'http_status': status, 'http_status_source': 'client_response' if status else 'not_received',

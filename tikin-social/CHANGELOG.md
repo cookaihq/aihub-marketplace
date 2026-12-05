@@ -1,12 +1,21 @@
+## 4.5.2
+
+- **共用 UI 升级至 `skill_ui` `3.0.1` 与边界加固**：同步 `ui-common` 产物目录边界收紧（拒绝路径穿越、符号链接及未校验外部登记）、`allow_empty` 字段白名单、非安全 HTTP 来源保存回退、POST 路由体排空、锁作用域写入与 `--preserve-symlinks` 支持。
+- **运行时引导加固**：`tikin-setup/scripts/_runtime_bootstrap.py` 支持在受限沙箱缺少 `uv` 时安全复用已就绪的锁文件固定 `.venv`。
+- **内置 Skill 版本**：仅行为变化的 `tikin-setup` 升至 `4.5.2`（`catalog.py` User-Agent 同步为 `tikin-social/4.5.2`，`references/credential-setup.md` 对齐，`distribution.json` 重新生成）；其余 16 个内置 Skill 保持 `4.5.1` 版本不变（Windows 原生回归与隔离 Codex 验收通过，macOS 待验）。
+
 # Changelog
 
 ## 4.5.1
 
 2026-12-05
 
-- 同步升级 `tikin-setup` 随包共用配置/产物 UI 核心至 `skill_ui` `3.0.1` 与 `ui-common` 补丁：收紧产物目录索引边界（拒绝空/相对 `project_root`、符号链接与越界操作记录输出，强制任务目录外登记产物携带有效 `bytes`+`sha256` 并屏蔽 `.env`/辅助记录）、修复非安全 HTTP 来源保存锁死、修复 `settings.json` 字段误显“清空内容”按钮与 `public_origin` 校验，并同步配置引导按钮文案。
-- `tikin-setup/scripts/_runtime_bootstrap.py` 优先检查当前与既有 `.venv` 后再探测 `uv` 并完整比对 `.python-version`，改善受限沙箱复用。
-- 仅 `tikin-setup` 升至 `4.5.1` 并重新生成 `distribution.json`；其余 16 个未受影响的 `tikin-*` Skill 保持原版本（ADR 0008）。
+- 共享请求入口 `tikin-config request` 兼容新版未扣费临时故障 `HTTP 400`（`error.code == "fetch_failed"` 或 `error.retryable: true` 且未扣费）与旧版可重试 `detail` 格式，对已验证只读接口继续执行最多 3 次退避重试；客户端参数错误（`invalid_request` / `invalid_parameter` / `validation_error`）、已扣费 `400` 及写操作继续直接停止不重发，同时同步脱敏未脱敏支持群邀请链接，防止进入输出与本地报告。
+- 发送 `/api/v1/*` JSON 对象请求前新增轻量参数清洗：自动从混有中文分享文案的 `share_text` / `share_url` / `url` 中提取纯净 URL 并去掉末尾标点；当对象内已提供其他非空字段时，自动省略未作为必填项的空字符串定位键（如 `"note_id": ""`）。
+- 目录层新增明确白名单 `VERIFIED_READ_ENDPOINTS`，精确将 11 个已验证只读的微信公众号 `wechat_mp/v2/fetch_*` 接口标为只读查询（`side_effects: false`），使其在临时故障时可使用只读有界重试；其余 POST 来源接口（如 `xiaohongshu/pgy/get_note_components`、`youtube/web_v2/get_video_streams_v3`）保持 `side_effects: true` 不变。
+- 补齐小红书与微信公众号调用指引：小红书明确 `share_text` 仅传纯净 URL、与 `note_id` 二选一省略空字段，以及 `xhslink.cn` / `xhslink.com` 短链在图文/视频详情端点返回未扣费 400 时互相回退一次；REST 与目录指南补充 `fetch_failed` 与 `invalid_request` 400 的区别、优先选用 `wechat_mp/v2/fetch_article_detail_h5` 及连续批拉触发阶段性 400 时的 60–90 秒冷却建议。
+- `tikin-setup` 升至 `4.5.1`，`tikin-rest-api` 升至 `4.4.1`，`tikin-endpoint-discovery` 升至 `3.4.1`，`tikin-xiaohongshu` 升至 `4.3.1`，其余 13 个未改动 Skill 保持 `4.3.0`。
+- Windows 原生 159 项自动化行为测试（0 跳过；含 5 项新增测试，未改动代理下载超短时窗用例经独立复跑 19/19 通过）、67/67 项结构/清单元数据检查与 17 项官方/工作区 Schema 校验全部通过；Codex `0.172.0` 在隔离 `CODEX_HOME` 原生安装 `4.5.1`（17 Skill、`status: "verified"`）并在 `workspace-write` 离线沙箱（会话 `01a245ac-f724-7832-9b9e-298a04555f1f`）验证公众号只读判定、`xiaohongshu/pgy/get_note_components` 写保护保持及小红书分享文案 `--dry-run`，同一已安装包在本机回环桩验证 `wechat_mp/v2/fetch_article_detail` 临时 `fetch_failed` 400 重试恢复、支持群邀请链接脱敏与小红书纯 URL 线上传输（0 付费业务调用）。Claude Code 与 WorkBuddy 按规则未实测；macOS 待验。
 
 ## 4.5.0
 

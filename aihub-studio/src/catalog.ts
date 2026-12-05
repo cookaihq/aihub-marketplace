@@ -380,7 +380,11 @@ export function resolveExecutionProtocol(
   if (gemini) return { protocol: 'gemini-native', upstream: gemini };
   const openai = byProto('openai-image') ?? upstreams.find(u => u.path?.startsWith('/v1/images/'));
   if (openai) return { protocol: 'openai-image', upstream: openai };
-  return { protocol: entry?.protocol ?? 'v3-async-task', upstream: upstreams[0] };
+  if (entry?.protocol) return { protocol: entry.protocol, upstream: upstreams[0] };
+  if (entry?.id === 'lyria-3-pro-preview' || (entry?.id ? /^gemini-.*-image-preview$/.test(entry.id) : false)) {
+    return { protocol: 'gemini-native', upstream: upstreams[0] };
+  }
+  return { protocol: 'v3-async-task', upstream: upstreams[0] };
 }
 
 const LEGACY_SEEDANCE_MIGRATIONS: Record<string, string> = {

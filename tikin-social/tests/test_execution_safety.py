@@ -642,6 +642,143 @@ class ExecutionSafetyTests(unittest.TestCase):
         diagnostic = json.loads(Path(result['feedback']['diagnostic']).read_text(encoding='utf-8'))
         self.assertEqual(diagnostic['events'][-1]['request_id'], 'oneapi-req-999')
 
+    def test_gateway_fetch_failed_400_retries_verified_wechat_mp_read_and_recovers(self):
+        self.responses = [
+            (400, {'Retry-After': '0'}, {
+                'error': {
+                    'code': 'fetch_failed',
+                    'message': "Request failed. Please retry. You won't be charged for this request.",
+                    'retryable': True,
+                    'charged': False,
+                },
+                'detail': {
+                    'code': 400,
+                    'request_id': 'gw-wechat-req-1',
+                    'message': 'Temporary fetch failure',
+                },
+            }),
+            (200, {}, {'code': 200, 'data': {'title': 'recovered article'}}),
+        ]
+        result = self.request({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/wechat_mp/v2/fetch_article_detail',
+            'body': {'url': 'https://mp.weixin.qq.com/s/example'},
+        })
+        self.assertEqual((result['status'], result['attempts']), ('ok', 2))
+        self.assertEqual(result['response']['data']['title'], 'recovered article')
+        self.assertFalse(result['feedback']['show_notice'])
+        state = json.loads(Path(result['record']).read_text(encoding='utf-8'))
+        first = state['exchanges'][0]
+        self.assertEqual(first['retry_policy'], 'read-only')
+        self.assertEqual(first['failure_kind'], 'service')
+        self.assertTrue(first['retry_scheduled'])
+
+    def test_gateway_fetch_failed_400_exhaustion_handles_error_only_and_scrubs_support_links(self):
+        cases = (
+            (
+                'error_only',
+                {
+                    'error': {
+                        'code': 'fetch_failed',
+                        'message': 'Temporary fetch failure. See https://discord.gg/syntheticInvite123',
+                        'retryable': True,
+                        'charged': False,
+                    },
+                    'extra_hint': 'Join discord.gg/syntheticInvite456 for help',
+                },
+                None,
+            ),
+            (
+                'error_and_detail',
+                {
+                    'error': {
+                        'code': 'fetch_failed',
+                        'message': 'Temporary fetch failure',
+                        'retryable': True,
+                        'charged': False,
+                    },
+                    'detail': {
+                        'code': 400,
+                        'request_id': 'gw-req-400-xyz',
+                        'message': 'See https://discord.com/invite/syntheticInvite789',
+                    },
+                },
+                'gw-req-400-xyz',
+            ),
+        )
+        for label, payload, expected_req_id in cases:
+            with self.subTest(case=label):
+                self.responses = [(400, {'Retry-After': '0'}, payload)]
+                before = len(self.calls)
+                result = self.request({'side_effects': False})
+                self.assertEqual((result['status'], result['http_status'], result['attempts']), ('failed', 400, 3))
+                self.assertEqual(len(self.calls), before + 3)
+                diagnostic_text = Path(result['feedback']['diagnostic']).read_text(encoding='utf-8')
+                report_text = Path(result['feedback']['error_report']).read_text(encoding='utf-8')
+                record_text = Path(result['record']).read_text(encoding='utf-8')
+                stdout_text = json.dumps(result, ensure_ascii=False)
+                for text in (stdout_text, record_text, report_text, diagnostic_text):
+                    self.assertNotIn('discord.gg', text.lower())
+                    self.assertNotIn('discord.com/invite', text.lower())
+                diagnostic = json.loads(diagnostic_text)
+                latest = diagnostic['events'][-1]
+                self.assertEqual(latest['failure_kind'], 'service')
+                self.assertEqual(latest['code'], 'fetch_failed')
+                if expected_req_id is not None:
+                    self.assertEqual(latest['request_id'], expected_req_id)
+
+    def test_gateway_400_invalid_request_or_charged_stops_without_retry(self):
+        cases = (
+            {'error': {'code': 'invalid_request', 'message': 'bad param'}},
+            {'error': {'code': 'invalid_request', 'retryable': True, 'charged': False}},
+            {'error': {'code': 'fetch_failed', 'retryable': True, 'charged': True}},
+            {'error': {'code': 'fetch_failed', 'retryable': False, 'charged': False}},
+        )
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.responses = [(400, {'Retry-After': '0'}, payload)]
+                before = len(self.calls)
+                result = self.request({'side_effects': False})
+                self.assertEqual((result['status'], result['http_status'], result['attempts']), ('failed', 400, 1))
+                self.assertEqual(len(self.calls), before + 1)
+
+    def test_v1_payload_normalization_extracts_share_url_and_omits_empty_optional_locators(self):
+        self.responses = [(200, {}, {'code': 200, 'data': {'note': 'ok'}})]
+        res1 = self.request({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/xiaohongshu/app_v2/get_image_note_detail',
+            'body': {
+                'share_text': '72 某某博主发布了一篇小红书笔记，快来看吧！ https://xhslink.cn/o/AbC123。 复制本条信息打开小红书',
+                'note_id': '',
+            },
+        })
+        self.assertEqual(res1['status'], 'ok')
+        self.assertEqual(json.loads(self.calls[-1][2]), {'share_text': 'https://xhslink.cn/o/AbC123'})
+
+        res2 = self.request({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/wechat_mp/v2/fetch_article_detail_h5',
+            'body': {
+                'url': '推荐阅读：https://mp.weixin.qq.com/s/TSNQKkRpN1qbKsT7BvzqIw！',
+                'comment_id': '',
+            },
+        })
+        self.assertEqual(res2['status'], 'ok')
+        self.assertEqual(json.loads(self.calls[-1][2]), {'url': 'https://mp.weixin.qq.com/s/TSNQKkRpN1qbKsT7BvzqIw'})
+
+        # Optional locator (note_id) is omitted while required locator (comment_id on get_note_sub_comments) is kept.
+        res3 = self.request({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/xiaohongshu/app_v2/get_note_sub_comments',
+            'body': {'share_text': 'https://xhslink.cn/o/AbC123', 'note_id': '', 'comment_id': ''},
+        })
+        self.assertEqual(res3['status'], 'ok')
+        self.assertEqual(json.loads(self.calls[-1][2]), {'share_text': 'https://xhslink.cn/o/AbC123', 'comment_id': ''})
+
 
 if __name__ == '__main__':
     unittest.main()

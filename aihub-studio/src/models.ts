@@ -15,7 +15,7 @@ import {
   type ModelApiSpec,
   type PricingIndex,
 } from './catalog.js';
-import { DEPRECATED_GROUPS, estimateModelCost } from './pricing.js';
+import { DEPRECATED_GROUPS, REMOVED_GROUPS, estimateModelCost } from './pricing.js';
 import { ELEVEN_ALL_V3_MODELS, ELEVEN_MUSIC_MODEL, SCRIBE_MODELS, VOICE_CREATE_MODEL, VOICE_DESIGN_MODEL, validateElevenLabsV3 } from './elevenlabs.js';
 import { isSunoModel, SUNO_DEFAULT_MODEL, validateSunoV3 } from './suno.js';
 import type { ExecutionProtocol, Media } from './state.js';
@@ -37,7 +37,7 @@ export const PREFERRED_MODELS = {
   audio: ['eleven_v4/text-to-speech', 'eleven_v4/text-to-dialogue', 'paraformer-v2', SUNO_DEFAULT_MODEL],
 } as const;
 
-const EXCLUDED_TOOL_MODELS = new Set(['doc2x-v3', 'aihub-file-upload']);
+const EXCLUDED_TOOL_MODELS = new Set(['doc2x-v3', 'aihub-file-upload', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini']);
 
 export function mediaForIndexEntry(entry: IndexModelEntry): Media | null {
   if (entry.category === 'image') return 'image';
@@ -54,12 +54,68 @@ export function generationModelAvailable(live: Map<string, LiveModel>, model: st
   return false;
 }
 
+function isV1ModelsBillingEligible(entry?: PricingEntry): boolean {
+  if (!entry) return false;
+  return entry.quota_type === 1
+    || (typeof entry.model_price === 'number' && entry.model_price > 0)
+    || (entry.billing_mode === 'tiered_expr' && Boolean(entry.billing_expr?.trim()))
+    || (typeof entry.model_ratio === 'number' && entry.model_ratio > 0 && entry.model_ratio !== 37.5);
+}
+
+/**
+ * New API's `/v1/models` checks `HasModelBillingConfig`, omitting models whose
+ * billing lives solely in `billing_plugin_variants` (default `model_ratio=37.5`,
+ * `model_price=0`, `quota_type=0`, empty `billing_expr`) even when executable on `/v3/task/submit`.
+ */
+export function isOmittedFromV1ModelsByPluginBilling(entry?: PricingEntry): boolean {
+  return Boolean(entry?.billing_plugin_variants?.length) && !isV1ModelsBillingEligible(entry);
+}
+
+/** Infer active key groups from single-group canary models visible in `/v1/models`. */
+export function inferKeyGroupVisibility(
+  live: Map<string, LiveModel>,
+  pricingTable: PricingTable,
+): { activeGroups: Set<string>; groupsWithCanaries: Set<string>; isFullAuto: boolean } {
+  const activeGroups = new Set<string>();
+  const groupsWithCanaries = new Set<string>();
+  for (const m of pricingTable.models.values()) {
+    if (isOmittedFromV1ModelsByPluginBilling(m) || !isV1ModelsBillingEligible(m)) continue;
+    if (m.enable_groups?.length !== 1) continue;
+    const g = m.enable_groups[0]!;
+    groupsWithCanaries.add(g);
+    if (live.has(m.model_name)) activeGroups.add(g);
+  }
+  const isFullAuto = activeGroups.size >= 6;
+  if (isFullAuto) {
+    for (const g of Object.keys(pricingTable.groupRatio ?? {})) activeGroups.add(g);
+    for (const m of pricingTable.models.values()) {
+      for (const g of m.enable_groups ?? []) activeGroups.add(g);
+    }
+  }
+  return { activeGroups, groupsWithCanaries, isFullAuto };
+}
+
+/** Verify model execution eligibility accounting for New API `/v1/models` `billing_plugin_variants` omission. */
+export function canAttemptModelExecution(
+  live: Map<string, LiveModel>,
+  pricingTable: PricingTable,
+  model: string,
+  params: Record<string, unknown> = {},
+): boolean {
+  if (generationModelAvailable(live, model, params)) return true;
+  const entry = pricingTable.models.get(model);
+  if (!isOmittedFromV1ModelsByPluginBilling(entry)) return false;
+  const { activeGroups, groupsWithCanaries } = inferKeyGroupVisibility(live, pricingTable);
+  const groups = entry!.enable_groups ?? [];
+  return groups.length === 0 || groups.some(g => activeGroups.has(g) || !groupsWithCanaries.has(g));
+}
+
 /** Diagnose why a model present in `/api/pricing` is absent from the current Key's `/v1/models`. */
 export function diagnoseUnavailableModel(
   modelId: string,
   pricingEntry: PricingEntry | undefined,
   liveModels: Map<string, LiveModel>,
-): { reason: string; enable_groups: string[]; deprecated_groups_involved: string[]; next_step: string } | undefined {
+): { reason: string; enable_groups: string[]; deprecated_groups_involved: string[]; removed_groups_involved?: string[]; next_step: string } | undefined {
   if (liveModels.has(modelId)) return undefined;
   if (!pricingEntry) {
     return {
@@ -70,13 +126,18 @@ export function diagnoseUnavailableModel(
     };
   }
   const enableGroups = pricingEntry.enable_groups ?? [];
-  const activeGroups = enableGroups.filter(g => !DEPRECATED_GROUPS.has(g));
+  const activeGroups = enableGroups.filter(g => !DEPRECATED_GROUPS.has(g) && !REMOVED_GROUPS.has(g));
   const deprecatedGroups = enableGroups.filter(g => DEPRECATED_GROUPS.has(g));
+  const removedGroups = enableGroups.filter(g => REMOVED_GROUPS.has(g));
   const groupList = activeGroups.length ? activeGroups.join('、') : enableGroups.join('、');
+  const legacyNote = removedGroups.length
+    ? `；注意原旧分组（${removedGroups.join('、')}）已拆分为独立厂商/优惠分组，若旧 Key 仍写死旧分组将触发 403`
+    : '';
   return {
-    reason: `模型 ${modelId} 已在平台启用（所属分组：${groupList || '未声明'}），但不在当前 API Key 的 /v1/models 可见清单中。可能原因：当前 Key 未包含对应分组、仍绑定即将退役分组（default/Official/Enterprise）或未开启 Auto 自动分组。`,
+    reason: `模型 ${modelId} 已在平台启用（所属分组：${groupList || '未声明'}），但不在当前 API Key 的 /v1/models 可见清单中。可能原因：当前 Key 未包含对应分组、仍绑定即将退役分组（default/Official/Enterprise）或未开启 Auto 自动分组${legacyNote}。`,
     enable_groups: enableGroups,
     deprecated_groups_involved: deprecatedGroups,
+    ...(removedGroups.length ? { removed_groups_involved: removedGroups } : {}),
     next_step: '请使用 aihub-setting 查看并修改当前 API Key 分组（建议迁移至 Auto），或新建一把默认 Auto 分组的 API Key。',
   };
 }
@@ -149,6 +210,10 @@ export async function models(
   }
 
   const indexById = new Map(index.models.map(m => [m.id, m]));
+  const { activeGroups } = inferKeyGroupVisibility(effectiveLive, {
+    models: effectivePricing,
+    groupRatio: pricingTable.groupRatio,
+  });
   const rows: Array<Record<string, unknown>> = [];
   const unavailableDiagnostics: Array<Record<string, unknown>> = [];
   const matchedIds = new Set<string>();
@@ -162,7 +227,11 @@ export async function models(
     if (media && entryMedia !== media) continue;
     if (kw && !`${id} ${indexEntry.displayName ?? ''} ${indexEntry.description ?? ''} ${indexEntry.workflow?.family ?? ''}`.toLowerCase().includes(kw)) continue;
 
-    if (!effectiveLive.has(id)) {
+    const visibleInV1 = effectiveLive.has(id);
+    const pluginBillingInferred = isOmittedFromV1ModelsByPluginBilling(pricingEntry)
+      && ((pricingEntry.enable_groups ?? []).some(g => activeGroups.has(g)) || effectiveLive.size === 0);
+
+    if (!visibleInV1 && !pluginBillingInferred) {
       const diag = diagnoseUnavailableModel(id, pricingEntry, effectiveLive);
       if (diag && (kw === id.toLowerCase() || unavailableDiagnostics.length < 20)) {
         unavailableDiagnostics.push({ model: id, media: entryMedia, ...diag });

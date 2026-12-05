@@ -49,14 +49,15 @@ node "<Plugin目录>/scripts/aihub.mjs" config-open-editor --skill aihub-setting
 node "<Plugin目录>/scripts/aihub.mjs" config-check --skill aihub-setting --credentials-only
 ```
 
-### API Key 查询与退役分组诊断
+### API Key 查询与退役/已下线分组诊断
 
 ```bash
 node "<Plugin目录>/scripts/aihub.mjs" key-list --skill aihub-setting [--keyword "<关键词>"]
 node "<Plugin目录>/scripts/aihub.mjs" key-inspect --skill aihub-setting --key-id <ID>
 ```
 
-- `default`、`Official`、`Enterprise` 分组即将退役。检查结果会自动标出仍绑定这三类分组或未开启 `cross_group_retry` 的旧 Key，并附带 `key-update` 原地迁移至 `Auto` 的建议。
+- **已下线旧分组（`image`、`seedance`、`seedance-cheap`、`seedance-face`）** 已拆分为 `bytedance`、`seedream-cheap`、`openai`、`microsoft`、`xai`、`xai-cheap`、`seedance-cheap1`、`seedance-cheap2`、`seedance-call` 等独立分组，旧 Key 若仍写死上述旧组将直接返回 `403`。
+- **`default`、`Official`、`Enterprise` 分组**即将退役。检查结果会自动标出仍绑定已下线分组、即将退役分组或未开启 `cross_group_retry` 的旧 Key，并附带 `key-update` 原地迁移至 `Auto` 的建议。
 
 ### API Key 创建（个人 / 团队 / Agent / 自定义 / 批量）
 

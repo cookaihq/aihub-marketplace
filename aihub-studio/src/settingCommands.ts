@@ -20,7 +20,7 @@ import {
 } from './config.js';
 import { runCaptured } from './capturedProcess.js';
 import { sendFeishuBalanceNotification } from './feishuWebhook.js';
-import { DEPRECATED_GROUPS } from './pricing.js';
+import { DEPRECATED_GROUPS, REMOVED_GROUPS } from './pricing.js';
 import { assertOutsideInstallation, writePrivateRecord, writePrivateText } from './state.js';
 
 export const DUAL_QUOTA_EXPLANATION =
@@ -66,9 +66,15 @@ function usdToQuota(usd: number, quotaPerUnit?: number): number {
 function diagnoseToken(token: AccountToken, quotaPerUnit?: number) {
   const warnings: string[] = [];
   const deprecatedUsed: string[] = [];
+  const removedUsed: string[] = [];
   if (token.group && DEPRECATED_GROUPS.has(token.group)) deprecatedUsed.push(token.group);
+  if (token.group && REMOVED_GROUPS.has(token.group)) removedUsed.push(token.group);
   for (const g of token.auto_groups ?? []) {
     if (DEPRECATED_GROUPS.has(g) && !deprecatedUsed.includes(g)) deprecatedUsed.push(g);
+    if (REMOVED_GROUPS.has(g) && !removedUsed.includes(g)) removedUsed.push(g);
+  }
+  if (removedUsed.length) {
+    warnings.push(`当前仍绑定已下线旧分组（${removedUsed.join('、')}），继续使用将导致 403；请立即通过 key-update 就地迁移至 Auto（group="auto", auto_groups=[], cross_group_retry=true）。`);
   }
   if (deprecatedUsed.length) {
     warnings.push(`当前仍绑定即将退役分组（${deprecatedUsed.join('、')}），建议通过 key-update 就地迁移至 Auto（group="auto", auto_groups=[], cross_group_retry=true）。`);
@@ -76,6 +82,7 @@ function diagnoseToken(token: AccountToken, quotaPerUnit?: number) {
   if (token.group === 'auto' && token.cross_group_retry !== true) {
     warnings.push('未开启跨分组失败重试（cross_group_retry=false），建议开启以提高高可用性与低价兜底成功率。');
   }
+  const needsAutoMigration = deprecatedUsed.length > 0 || removedUsed.length > 0;
   return {
     id: token.id,
     name: token.name,
@@ -96,8 +103,9 @@ function diagnoseToken(token: AccountToken, quotaPerUnit?: number) {
     model_limits: token.model_limits ? token.model_limits.split(',').map(s => s.trim()).filter(Boolean) : [],
     ...(token.allow_ips ? { allow_ips: token.allow_ips } : {}),
     deprecated_groups: deprecatedUsed,
+    ...(removedUsed.length ? { removed_groups: removedUsed } : {}),
     warnings,
-    ...(deprecatedUsed.length ? {
+    ...(needsAutoMigration ? {
       migration_suggestion: {
         command: 'key-update',
         changes: { group: 'auto', auto_groups: [], cross_group_retry: true },
@@ -183,7 +191,8 @@ export async function keyListCommand(
 
   const keys = tokens.map(t => diagnoseToken(t, statusInfo.quota_per_unit));
   const deprecatedCount = keys.filter(k => k.deprecated_groups.length > 0).length;
-  const availableNonDeprecatedGroups = Object.keys(userGroups).filter(g => !DEPRECATED_GROUPS.has(g));
+  const removedCount = keys.filter(k => (k.removed_groups?.length ?? 0) > 0).length;
+  const availableNonDeprecatedGroups = Object.keys(userGroups).filter(g => !DEPRECATED_GROUPS.has(g) && !REMOVED_GROUPS.has(g));
 
   return {
     schema_version: 1,
@@ -193,6 +202,10 @@ export async function keyListCommand(
     auto_groups_max_count: autoGroups.max_count ?? null,
     available_groups: availableNonDeprecatedGroups,
     deprecated_group_keys_count: deprecatedCount,
+    removed_group_keys_count: removedCount,
+    ...(removedCount > 0 ? {
+      removed_warning: `检测到 ${removedCount} 把 API Key 仍绑定已下线旧分组（image / seedance），请立即通过 key-update 迁移至 Auto。`,
+    } : {}),
     ...(deprecatedCount > 0 ? {
       deprecated_warning: `检测到 ${deprecatedCount} 把 API Key 仍绑定即将退役分组（default / Official / Enterprise），建议尽快通过 key-update 迁移至 Auto。`,
     } : {}),

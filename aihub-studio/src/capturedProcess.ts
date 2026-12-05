@@ -34,7 +34,19 @@ export async function runCaptured(file: string, args: readonly string[], options
   if (options.signal?.aborted) throw abortError(options.signal);
   if (process.platform !== 'win32') {
     const { prepareCapture: _, ...native } = options;
-    return exec(file, [...args], { ...native, encoding: options.encoding === 'buffer' ? 'buffer' : options.encoding ?? 'utf8', maxBuffer, timeout });
+    const result = exec(file, [...args], { ...native, encoding: options.encoding === 'buffer' ? 'buffer' : options.encoding ?? 'utf8', maxBuffer, timeout });
+    const closed = new Promise<void>(done => result.child.once('close', () => done()));
+    try {
+      return await result;
+    } catch (error) {
+      // execFile can report an abort before the child has exited.
+      if (options.signal?.aborted) {
+        const escalation = setTimeout(() => result.child.kill('SIGKILL'), 1_000);
+        escalation.unref();
+        try { await closed; } finally { clearTimeout(escalation); }
+      }
+      throw error;
+    }
   }
   const cwd = resolve(options.cwd ?? process.cwd());
   const cancellation = new AbortController();

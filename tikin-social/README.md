@@ -1,8 +1,17 @@
 # tikin Social
 
-## 4.5.1 共用配置与产物 UI 安全加固
+## 4.5.2 共用 UI 升级与受限环境引导加固
 
-同步 `tikin-setup`（`4.5.1`）随包共用 `skill_ui` `3.0.1` 与 `ui-common` 补丁：收紧产物目录索引与符号链接/敏感文件边界，修复非安全 HTTP 来源保存锁死、`settings.json` 键误显“清空内容”按钮与 `public_origin` 校验，优化 `_runtime_bootstrap.py` 优先复用现有有效 `.venv`，并同步配置指引按钮文案；其余 16 个未受影响的 `tikin-*` Skill 保持原版本。Windows 原生回归与隔离 Codex 验收随本批同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试，**macOS 待验**。
+- **共用 UI 升级至 `skill_ui` `3.0.1` 与边界加固**：同步 `ui-common` 产物目录边界收紧（拒绝空/相对 `project_root`、`../`/符号链接逃逸与未校验外部登记）、`allow_empty` 字段白名单、非安全 HTTP 来源保存回退、POST 路由体排空与锁作用域写入。
+- **无 `uv` 沙箱 `.venv` 复用**：`tikin-setup/scripts/_runtime_bootstrap.py` 支持在受限环境中直接复用已就绪的锁文件固定 `.venv`；仅 `tikin-setup` 升至 `4.5.2`，其余 16 个内置 Skill 保持 `4.5.1` 版本不变。Windows 原生全量测试与隔离 Codex 验收通过；macOS 待验。
+
+## 4.5.1 临时 400 重试适配与小红书·公众号调用优化
+
+- **新旧可重试未扣费 HTTP 400 兼容与脱敏**：`tikin-config request` 现同时识别新版 `error.code == "fetch_failed"`（或 `error.retryable: true` 且 `charged` 非 `true`）以及旧版未扣费可重试 `HTTP 400`，对已验证只读接口自动执行有限退避重试；参数错误（`invalid_request` 等）与已扣费 `400` 保持立即停止，并持续过滤外部支持群邀请链接。
+- **发送前轻量参数规范化**：对 `/api/v1/*` JSON 对象体自动从混有中文分享文案的 `share_text` / `share_url` / `url` 提取纯净 URL，并在存在其他非空字段时自动省略空字符串可选定位键（如 `"note_id": ""`）。
+- **微信公众号只读白名单与调用指引**：11 个已验证只读的 `wechat_mp/v2/fetch_*` 接口现标为只读查询（`side_effects: false`），可使用有界自动重试；微信公众号文章详情建议优先选用 `wechat_mp/v2/fetch_article_detail_h5`，小红书短链支持图文/视频详情端点回退。
+
+Windows 原生 159 项自动化行为测试（0 跳过）、结构/清单校验与 17 项官方/工作区 Schema 校验全部通过；Codex `0.172.0` 在隔离 `CODEX_HOME` 原生安装 `4.5.1`（17 Skill、`status: "verified"`）并完成 `workspace-write` 离线沙箱与本机回环桩验证（`fetch_failed` 400 重试恢复、外部支持群链接脱敏、小红书分享文案清洗与公众号只读白名单，0 付费业务调用）。Claude Code / WorkBuddy 按规则未实测；macOS 待验。
 
 ## 4.5.0 动态能力与参数目录及调用前参数校验
 

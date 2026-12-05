@@ -1,18 +1,28 @@
-## 8.0.1 — 2026-12-05
+## 8.1.2 — 2026-12-05
 
-- **产物目录与共用配置 UI 安全加固（同步 `skill_ui` `3.0.1`）**：
-  - `ui-common/catalog.py` 收紧索引边界：拒绝空或相对 `project_root`，拒绝所有符号链接与越界操作记录输出，强制任务目录外 `registered_outputs` 携带合法 `bytes` 与 64 位 `sha256`，屏蔽 `.env` 与全部辅助/隐藏敏感目录，并在 `resource()` 复核运行期符号链接替换。
-  - 共用 `skill_ui` `3.0.1` 修复非安全 HTTP 来源缺少 `crypto.randomUUID` 时的保存锁死（`getRandomValues` RFC 4122 v4 回退）、`allow_empty` 字段白名单（`settings.json` 键不再误显“清空内容”按钮）及 `public_origin` 端口/用户信息校验。
-  - `ui-common` 修复 `web.py` 拒绝前消费请求体与并发锁、`launcher.py` 统一 UTF-8 与 `UIError` JSON 输出、`persistence.py` 锁内初始化、ElevenLabs 音色库弹窗取消回滚与空指针保护，以及 Node 子进程 `--preserve-symlinks`。
-- **核心运行、恢复与校验修复**：
-  - Windows 路径大小写与符号链接规范化（`src/pathIdentity.ts`），覆盖 `runs.ts`、`workflow.ts`、`taskInfo.ts` 并扩展 `registerOutputs` 辅助文件黑名单。
-  - 修复 `adoptTask` 在目录尚未写入时重试报 `ENOENT` 以及 `audioRun` 在 `query_failed` 前置失败时保留 `persistence_failed` + `task_id`（防重复计费）和空 `model` 误报 `merge_failed`。
-  - 修复 `deliveryCheck.ts` 跳过非媒体 sidecar、Seedance `-1` 与 Suno 软时长、放宽时长容差并按图片/视频/音频分别校验 `output_format`。
-  - 修复未绑定命令（`models`、`voices`、`upload`、`plan`）成功时在 `cwd` 创建 `data/aihub-studio/diagnostic-*` 的诊断目录污染，以及 `cli.ts` `existingFeedback()` 异常隔离、`--key=value` 解析、原型链命令防护与帮助文本同步。
-  - `_runtime_bootstrap.py` 优先检查当前及已有 `.venv` 后再探测 `uv` 并完整比对 `.python-version`；`scripts/aihub.mjs` 统一输出 JSON 至 `stdout` 并分离导入与运行异常；`scripts/ui-config.mjs` 与 `agentDefaults.ts` 解耦配置与提醒读取并加固锁与 `~`/相对路径展开。
-  - `download.ts` 移除残留 `"document"` 死代码，新增 `"asf"`/`"opus"`、Paraformer 专用 `allowVideoContainer`、`redirect: 'error'`、50 MiB 流式 JSON 上限、`createPrivateFile`、无硬链文件系统回退与完整 `Retry-After`；删除未引用死代码 `src/modelId.ts`；加固 `fileUpload.ts`、`state.ts`、`privateFile.ts`、`capturedProcess.ts`、`transcript.ts`、`models.ts`、同步协议失败结构化返回与确定性 `canonical()`。
-- **文档清理**：精简 `README.md` 顶部 250 行历史墙并移除已退役理解能力误述，统一 GitHub 主源 → CNB 回退顺序，更新 ElevenLabs 音色库锚点、按钮文案与 Hermes 安装提示。
-- **内置 Skill 版本**：Image `5.0.1`、Video `5.0.1`、Audio `8.0.1`、Music `7.0.1`、Setting `1.0.1`。
+- **安全与边界加固**：收紧产物目录边界（拒绝空/相对 `project_root`、`../` 及符号链接逃逸、非任务内未校验 SHA-256 的外部登记与 `.env`/辅助文件）、规范任务与配置文件路径大小写/符号链接归一化（`pathIdentity.ts`），修复下载、文件上传与流式传输中的边界校验问题。
+- **配置中心与共用 UI 升级至 `skill_ui` `3.0.1`**：修复非安全 HTTP 来源缺失 `crypto.randomUUID` 时触发保存锁死的问题（`newRequestId` 回退）；通过显式 `allow_empty` 白名单区分 `.env` 键与非空开关字段；强化 `public_origin` 端口与用户信息校验、POST 路由体排空与锁作用域写入，并修复 ElevenLabs 音色弹窗取消时的状态回滚。
+- **运行时、诊断与交付校验改进**：`_runtime_bootstrap.py` 支持在 `uv` 不可用时安全复用已就绪且满足约束的 `.venv`；`plan`/未提交路径不再产生多余的 `data/aihub-studio/diagnostic-*` 目录；完善视频自适应时长（`duration=-1`）与边车文件在 `delivery_check` 中的判定；清理废弃的 `modelId` 文件与构建产物。
+- **文档与 Windows 回归补齐**：精简 `README.md` 冗余历史发布墙、统一 GitHub/CNB 安装指引并修正 Hermes 提示与链接锚点；配合外层 `build_distribution.py` 两层目录修复，完成 `8.1.1` 与 `8.1.2` 在 Windows 原生下的全量 Node/Python/UI 同步及隔离 Codex 与独立浏览器验收（macOS 待验）。
+- **内置 Skill 版本**：Image `5.1.2`、Video `5.1.2`、Audio `8.0.3`、Music `7.1.2`、Setting `1.0.3`。
+
+## 8.1.1 — 2026-12-05
+
+- 修复 macOS 本地工具取消时的退出竞态，保留取消错误和已捕获的输出。
+- 修复配置中心不同项目同时首次保存全局配置时创建事务目录的竞态。遇到其他页面先创建的普通目录可继续获取事务锁。
+- macOS 26.3 原生 Codex 0.173.0 隔离安装、五个 Skill 发现、离线 CLI 及独立配置和账户页 HTTP 检查通过。内置 Skill 更新至 Image 5.1.1、Video 5.1.1、Audio 8.0.2、Music 7.1.1、Setting 1.0.2。
+- macOS 线上目录 `2026-12-05.1` 的模型发现、Seedream 5.5 说明与规划查询通过。音色查询返回 HTTP 404。编辑器白名单和 CSRF 校验通过，`open -t` 参数由测试替身记录。锁屏期间未实测默认编辑器窗口。市场的 UI 同步回归受 Tikin 分发检查引用的旧目录文件阻塞，8.1.1 的 Windows 回归待复验。
+
+## 8.1.0 — 2026-12-05
+
+- **对齐 `v2026-12-04.7` 线上目录与 24 个新模型**：
+  - 随包 `catalog/fallback-index.json` 升级至 `v2026-12-04.7`（共 `132` 条：覆盖 `v2026-12-04.7` 全部 `131` 个非对话模型并保留 `lyria-3-pro-preview`）；排除 WebSocket 实时对话模型 `gpt-realtime-2.1` / `gpt-realtime-2.1-mini`。
+  - `selection.ts`：新增 `image-utility` 操作适配 `seedream-5.5/layerize`（透传 `input.image_url`，`workflow.ts` 兼容提取 `data.layers[]`）与 `midjourney/describe`（映射 `input.image`）；开放数字人 `omnihuman-2.0`（支持可选 `prompt`，不注入 `resolution`）、音乐 V3 `lyria-3.5`（支持 `image_url`，不支持原文歌词直谱/强制纯音乐开关）、`kling-4.0/*video*` / `kling-4.0-flash/*video*`（自动嵌套 `settings.*` 与组装 `contents[]`）、`wan3.0-video*`；`entities.ts` 补充持久化 `draft_cache` 与 `interaction_id`。
+  - `pricing.ts`：升级 `parseUsageRate` 解析 `seedream-5.5` / `grok-imagine-image-2.0` / `seedream-5.5/layerize` 复合计费表达式；升级 `resolveTierOverrideKey` 兼容 `draft` / `extend_<res>` / `<res>_medium`；支持 `per_credit` 视频按秒计费、括号条件附加费（如 `hdr (1080p)`）与 `per_call` 多张/输入图叠加；支持多插件变体（`seedream-5.5` 在 `seedream-cheap` 按 `$0.028/次`，`1k`/`jpeg`/`transparent`/多图回退 `bytedance`）。
+  - `models.ts` / `runs.ts` / `workflow.ts`：适配 New API `GET /v1/models` 因 `HasModelBillingConfig` 省略仅声明 `billing_plugin_variants` 的 85 个 V3 模型（含 `seedream-5.5`、`grok-imagine-image-2.0`、`flux-3.1`、`mai-image-2.7`、`flux-3-video`、`omnihuman-2.0` 等 12 个纯插件计费分组），通过单分组哨兵模型推断当前 Key 分组可见性并放行 `Auto` / 对应厂商分组执行校验（`isOmittedFromV1ModelsByPluginBilling` / `inferKeyGroupVisibility` / `canAttemptModelExecution`）。
+  - `models.ts` / `settingCommands.ts`：同时识别即将退役分组（`default`/`Official`/`Enterprise`）与已下线旧分组（`image`/`seedance`/`seedance-cheap`/`seedance-face`）并提示迁移至 `Auto`。
+- **内置 Skill 版本**：Image `5.1.0`、Video `5.1.0`、Audio `8.0.1`、Music `7.1.0`、Setting `1.0.1`。
+- **验收状态**：Windows 11 x64 原生离线与线上验收均已通过——`npm run build` / `npm run typecheck`、首轮全部 36 个 Node 测试文件（237/237 通过）及修复 `/v1/models` 插件计费省略后复跑的 `models`、`v3-route-c-pricing-workflow`、`v810-models-and-pricing`、`error-report`、`runs`（9/9）、`packaging`（2/2）全部通过（两批结果分开记录），61/61 项 Python UI 测试及 `test_sync_ui.py`、`skill-schema`（`standard` + `workspace`）5 Skill 零失败；隔离 `CODEX_HOME` 下 Windows 原生 Codex `0.172.0` 通过 `aihub-studio@aihub-marketplace 8.1.0` 安装、5 Skill 发现及 CLI 校验；线上 `https://api.aihubmax.com`（`v2026-12-04.7`）零费用只读校验及经独立账户页（`--page account`）保存 `AIHUB_ACCESS_TOKEN` 后的 PAT 闭环实测通过（`balance-check`、`key-list`、临时 `Auto` 子 Key 创建 → `Auto` 下 `21` 图像 / `42` 视频 / `18` 音频模型发现与 `seedream-5.5` `$0.028`/`$0.03`、`flux-3-video` draft `$0.21`、`kling-4.0/text-to-video` HDR `$1.413` 实时计价、`voices` `15,450` 音色、`aihub-file-upload`、`kling-4.0/preset-elements` 免费交付 → `key-reveal` → `key-delete` 清理完毕，零付费生成调用）；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 待验**（待 `8.1.0` 发布后在配对 Mac 实机验收并发布 `8.1.1`）。
 
 ## 8.0.0 — 2026-12-04
 

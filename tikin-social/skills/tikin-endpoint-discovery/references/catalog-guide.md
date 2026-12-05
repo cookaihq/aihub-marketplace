@@ -39,7 +39,12 @@ The `--describe` output returns `body_mode`, full `parameters` (`name`, `in`, `t
 | `string` / `string?` | Top-level JSON string `"..."` (or `{}` / `null` when optional `string?` is omitted) | Never wrap an optional Cookie string as `{"cookie": "..."}`. Known raw Cookie string bodies are automatically redacted from local evidence. |
 | `query+object` | JSON object `{...}` (`query_keys` may live either in `query` or flat inside `body`) | E.g. `/api/v1/zhihu/web/fetch_scholar_search_v3` (`query_keys`: `keyword`, `offset`, `limit`). |
 
-Before sending any `/api/v1/*` business call, `tikin-config request` validates `body_mode`, required parameters, parameter types, and `enum` constraints locally. On mismatch it exits non-zero with `"status": "invalid_parameters"`, `"sent": false`, missing/invalid details, and `request_example` — spending zero balance.
+Before sending any `/api/v1/*` business call, `tikin-config request` lightly normalizes common input glitches (extracting a clean URL from share copy in `share_text`/`share_url`/`url` and omitting empty-string optional locator keys such as `"note_id": ""` when another non-empty field is supplied) and validates `body_mode`, required parameters, parameter types, and `enum` constraints locally. On mismatch it exits non-zero with `"status": "invalid_parameters"`, `"sent": false`, missing/invalid details, and `request_example` — spending zero balance.
+
+### Retryable Uncharged `HTTP 400` vs. Client Parameter Errors
+
+- **Retryable temporary uncharged `HTTP 400`**: When Tikin returns `HTTP 400` with `error.code == "fetch_failed"` (or `error.retryable: true`) and `error.charged: false` (or the legacy uncharged retryable `detail.message` format), `tikin-config request` classifies it as a temporary service error and applies bounded retries on verified read-only endpoints (`side_effects: false`).
+- **Non-retryable client `HTTP 400`**: Responses with `error.code == "invalid_request"`, `invalid_parameter`, `validation_error`, `charged: true`, or any unrecognized `HTTP 400` stop immediately without automatic replay; fix the parameters or endpoint choice before retrying.
 
 ### Asynchronous Workflows
 
@@ -68,4 +73,5 @@ Before sending any `/api/v1/*` business call, `tikin-config request` validates `
 - **Xiaohongshu PGY**: Strict object bodies; `get_live_blogger_list` carries prior `seed` and `page_num`.
 - **Threads**: Use `search_posts` / `search_profiles_v2` (old top/recent search routes are retired); inspect `--describe` for current pagination behavior.
 - **LinkedIn**: `get_company_posts` pages via `start` (0, 50, ...); `get_user_posts` does not support pagination even if `start`/`pagination_token` appear in optional parameters.
+- **WeChat MP (`wechat_mp/v2/fetch_*`)**: The 11 verified read-only `wechat_mp/v2/fetch_*` endpoints (`fetch_account_articles`, `fetch_account_profile`, `fetch_account_services`, `fetch_article_ad`, `fetch_article_comments`, `fetch_article_detail`, `fetch_article_detail_h5`, `fetch_article_stats`, `fetch_article_stats_h5`, `fetch_comment_replies`, `fetch_related_articles`) are marked read-only (`side_effects: false`) and eligible for bounded retries on temporary `fetch_failed` 400/5xx responses. Prefer `wechat_mp/v2/fetch_article_detail_h5` for article details (same `$0.01` price, more stable during batch runs); if sequential calls on `wechat_mp/v2/fetch_article_detail` (~50+ articles) hit consecutive uncharged `400 (fetch_failed)` errors, switch to `wechat_mp/v2/fetch_article_detail_h5` or cool down **60–90 seconds** before retrying.
 - **TikTok Ads**: `get_location_list`, `get_configure_safety`, and `get_top_ads_filters` use `body_mode: "string?"` (pass `{}` when no Cookie is needed, or a raw JSON Cookie string when authorized). `get_top_contents_list` uses a 10-digit Unix timestamp paired with `period_dimension` (`1`=weekly, `3`=daily, `5`=long period).
