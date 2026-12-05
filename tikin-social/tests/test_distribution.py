@@ -40,7 +40,7 @@ class DistributionTests(unittest.TestCase):
         for result in (native, standalone):
             installed = result['installation']
             self.assertEqual(installed['status'], 'verified')
-            self.assertEqual(installed['index_sha256'], '285a879c2e134a7925a9985feac4f4897d806e59c53062e98076b3fb8ae2bbb7')
+            self.assertEqual(installed['index_sha256'], '46c054ed9ca2b038b6b87587626f9236c8470af908e85a1975be998c4539cdc5')
             self.assertEqual(installed['skill_count'], 17)
             self.assertEqual(result['key_source'], 'environment')
             self.assertNotIn('synthetic-install-key', json.dumps(result))

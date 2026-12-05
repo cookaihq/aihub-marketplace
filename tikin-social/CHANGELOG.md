@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.5.0
+
+2026-12-05
+
+- 接入 Tikin 两层动态能力与参数目录（`https://tikin.net/catalog/index.json` + 按平台懒加载 `platforms/<platform>.json`）及实时计费接口 `https://console.tikin.net/api/pricing`，支持 `ETag` / `If-None-Match`（`304` 零字节命中）、`spec_sha256` 分片完整性校验与原子缓存写入（沿用操作系统默认目录权限），离线或无外网环境自动静默降级至本地缓存或随包内置的两层 `catalog/`（23 个平台、1,029 个接口），并移除旧版 5.2 MB 冻结 `openapi.json` 及历史差异清单。
+- 共享请求入口 `tikin-config request` 新增调用前本地参数校验（覆盖 `none` / `query` / `object` / `query+object` / `array` / `string?` 五种 `body_mode`、必填参数、基础类型与枚举值，失败时在创建任务目录与发出业务请求前返回 `status: "invalid_parameters"`、`sent: false` 并对敏感字段脱敏，在线目录可用时同时拦截未启用的未知路径）以及 `--record` 同任务 `catalog_snapshot` 复用（分页与状态查询零额外元数据网络请求）。
+- 端点检索 CLI `tikin-find-endpoint` 升级至动态两层目录，新增 `--platforms`、`--offline`、`--json`、`--cache-dir` 参数，搜索仅读轻量索引、`--describe <path>` 仅懒加载单平台分片并叠加实时价格；新增维护脚本 `scripts/sync-fallback-catalog.py` 与整合指南 `catalog-guide.md`。
+- 17 个 Skill 文档与示例统一对齐 `/api/v1/*` 的 `POST` + JSON body 规范，继续兼容 4.4.0 `GET` + `query` 写法；`tikin-setup` 升至 `4.5.0`，`tikin-rest-api` 升至 `4.4.0`，`tikin-endpoint-discovery` 升至 `3.4.0`，其余 14 个平台/任务 Skill 升至 `4.3.0`。
+- Windows 原生 154 项自动化行为测试（0 跳过）、68 项 `validate-skills.sh` 结构校验与 17 项官方/工作区 Schema 校验全部通过；Codex `0.172.0` 在隔离 `CODEX_HOME` 原生安装 `4.5.0`（17 Skill、`status: "verified"`）并在 `workspace-write`（`unelevated`）沙箱完成离线兜底、调用前 `invalid_parameters`（缺失必填与枚举拦截）、实网 `https://tikin.net/catalog`（`live_200`→`ETag` `live_304`）、实网 `https://console.tikin.net/api/pricing`（1,029 模型）、单平台分片懒加载（`linkedin.json` `live_200`→`live_304`，其余 22 平台未缓存）、`--dry-run` 统一 `POST` 与 4.4.0 `GET`+`query` 兼容校验及空缓存不可达静默降级验证；同一已安装 `4.5.0` 包另在本机 Windows 运行时通过本机回环桩验证 `--record` `task_snapshot` 分页复用（第 2 页 0 元数据网络请求）与 4.4.0 `GET`+`query`→`POST` 线上传输（注：隔离 `unelevated` 限制令牌拒绝既有 `private_platform.py` 的 `SetFileSecurityW`，真实 `~/.codex` 使用 `elevated` 沙箱，未修改真实配置且 0 付费业务调用）。Claude Code 与 WorkBuddy 按本批确认/规则免实测；macOS 待验。
+
 ## 4.4.0
 
 2026-12-04

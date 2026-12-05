@@ -1,8 +1,8 @@
 ---
 name: tikin-twitter-threads
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
 ---
 
 # Twitter / X & Threads (via tikin)
@@ -25,9 +25,7 @@ Coverage of Twitter/X and Threads (both microblog platforms). Exhaustive endpoin
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform twitter` or
 `--platform threads`.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -58,36 +56,35 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| Tweet detail | `GET /api/v1/twitter/web/fetch_tweet_detail` | `tweet_id` |
-| User profile | `GET /api/v1/twitter/web/fetch_user_profile` | `screen_name` \| `rest_id` |
-| User tweets | `GET /api/v1/twitter/web/fetch_user_post_tweet` | `screen_name`, `cursor` |
-| Search timeline | `GET /api/v1/twitter/web/fetch_search_timeline` | `keyword`, `search_type`, `cursor` |
-| Tweet comments | `GET /api/v1/twitter/web/fetch_post_comments` | `tweet_id`, `cursor` |
-| Trending | `GET /api/v1/twitter/web/fetch_trending` | `country` |
-| Followers | `GET /api/v1/twitter/web/fetch_user_followers` | `screen_name`, `cursor` |
-| Following | `GET /api/v1/twitter/web/fetch_user_followings` | `screen_name`, `cursor` |
+| Tweet detail | `POST /api/v1/twitter/web/fetch_tweet_detail` | `tweet_id` |
+| User profile | `POST /api/v1/twitter/web/fetch_user_profile` | `screen_name` \| `rest_id` |
+| User tweets | `POST /api/v1/twitter/web/fetch_user_post_tweet` | `screen_name`, `cursor` |
+| Search timeline | `POST /api/v1/twitter/web/fetch_search_timeline` | `keyword`, `search_type`, `cursor` |
+| Tweet comments | `POST /api/v1/twitter/web/fetch_post_comments` | `tweet_id`, `cursor` |
+| Trending | `POST /api/v1/twitter/web/fetch_trending` | `country` |
+| Followers | `POST /api/v1/twitter/web/fetch_user_followers` | `screen_name`, `cursor` |
+| Following | `POST /api/v1/twitter/web/fetch_user_followings` | `screen_name`, `cursor` |
 
 ## Threads endpoints
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| User info | `GET /api/v1/threads/web/fetch_user_info` | `username` |
-| User posts | `GET /api/v1/threads/web/fetch_user_posts` | `user_id`, `end_cursor` |
-| Search posts (candidate) | `GET /api/v1/threads/web/search_posts` | `query` |
+| User info | `POST /api/v1/threads/web/fetch_user_info` | `username` |
+| User posts | `POST /api/v1/threads/web/fetch_user_posts` | `user_id`, `end_cursor` |
+| Search posts | `POST /api/v1/threads/web/search_posts` | `query` |
 
-Threads top/recent search and the old post-comments route are retired. The new
-search candidate is not yet verified as response/billing equivalent. Threads user
-post/reply/repost listing currently documents no effective pagination; do not loop
-`end_cursor` merely because it remains in the schema.
+Threads user post/reply/repost listing currently documents no effective pagination; do not loop
+`end_cursor` merely because it remains in the schema. Check `--describe` for the current supported endpoints and parameters.
 
 ## Example
 
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/twitter/web/fetch_search_timeline",
-  "query": {
+  "body": {
     "keyword": "ai",
     "search_type": "Top"
   }

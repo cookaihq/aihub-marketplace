@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Search the tikin endpoint index.
+"""Search and inspect Tikin's two-tier dynamic capability & parameter catalog.
 
 Usage:
-  tikin-find-endpoint "QUERY" [--platform tiktok] [--method GET|POST] [--limit 20]
-
-Matches QUERY terms against the path, summary, and tag; ranks by number of terms matched
-(then by path length). --platform filters by the /{platform}/ path segment.
+  tikin-find-endpoint "QUERY" [--platform tiktok] [--method POST|GET] [--limit 20] [--offline] [--json]
+  tikin-find-endpoint --platforms [--offline] [--json]
+  tikin-find-endpoint --describe /api/v1/tiktok/app/v3/fetch_one_video [--offline]
 """
 # Shared runtime bootstrap; resolve this Skill's own environment on every host.
 import os
 import sys
 from pathlib import Path
+
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, str(Path(SKILL_DIR).parent / 'tikin-setup' / 'scripts'))
 from _runtime_bootstrap import ensure_runtime
@@ -19,65 +19,84 @@ for stream in (sys.stdin, sys.stdout, sys.stderr):
     if hasattr(stream, 'reconfigure'):
         stream.reconfigure(encoding='utf-8')
 
-
 import argparse
 import json
 
-# The script lives in <skill>/scripts/; the index ships beside it in <skill>/references/.
-INDEX = os.path.join(SKILL_DIR, "references", "endpoint-index.json")
+from catalog import describe_endpoint, list_platforms, search_endpoints
 
 
-def score(rec, terms):
-    hay = (rec["path"] + " " + rec["summary"] + " " + rec["tag"]).lower()
-    return sum(1 for t in terms if t in hay)
+def _format_price(price: float) -> str:
+    if price == 0:
+        return '$0'
+    text = f'{price:.6f}'.rstrip('0').rstrip('.')
+    return f'${text}'
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("query", nargs="*", help="search terms")
-    ap.add_argument("--platform")
-    ap.add_argument("--method")
-    ap.add_argument("--limit", type=int, default=20)
-    ap.add_argument("--describe", help="exact /api/... path; print its frozen public contract as JSON")
+def main() -> int:
+    ap = argparse.ArgumentParser(description='Search and inspect Tikin capability & parameter catalog.')
+    ap.add_argument('query', nargs='*', help='search terms (matches path, English/Chinese summary, tag, platform, required params)')
+    ap.add_argument('--platform', help='filter by platform slug (e.g. tiktok, douyin, zhihu, linkedin)')
+    ap.add_argument('--method', help='filter by HTTP method (all /api/v1/* endpoints use POST; GET compatibly filters body_mode=none)')
+    ap.add_argument('--limit', type=int, default=20, help='maximum matching endpoints to print (default: 20)')
+    ap.add_argument('--describe', help='exact /api/v1/... path (or endpoint id); print full parameter contract as JSON')
+    ap.add_argument('--platforms', action='store_true', help='list all supported platforms with counts and price ranges')
+    ap.add_argument('--offline', action='store_true', help='skip remote conditional refresh; read local cache or bundled fallback catalog')
+    ap.add_argument('--json', action='store_true', dest='as_json', help='print structured JSON output for search or --platforms')
+    ap.add_argument('--cache-dir', help='override local public catalog cache directory')
     args = ap.parse_args()
 
     if args.describe:
-        from catalog import describe
-        result = describe(args.describe, (args.method or 'GET').upper())
+        result = describe_endpoint(args.describe, offline=args.offline, cache_dir=args.cache_dir)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if result.get('error') else 0
 
-    if not os.path.exists(INDEX):
-        print("Endpoint index missing — reinstall the tikin plugin.", file=sys.stderr)
-        return 2
-    with open(INDEX, encoding='utf-8') as f:
-        data = json.load(f)
+    if args.platforms:
+        result = list_platforms(offline=args.offline, cache_dir=args.cache_dir)
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        for item in result['platforms']:
+            p_range = (
+                f"{_format_price(item['min_price'])}–{_format_price(item['max_price'])}"
+                if item['min_price'] != item['max_price']
+                else _format_price(item['min_price'])
+            )
+            print(
+                f"{item['id']:16}  {item['name_zh']} ({item['name_en']})  "
+                f"{item['endpoint_count']} endpoints  {p_range}"
+            )
+        return 0
 
-    terms = [t.lower() for t in " ".join(args.query).split() if t]
-    if args.platform:
-        seg = "/" + args.platform.lower() + "/"
-        data = [r for r in data if seg in r["path"].lower()]
-    if args.method:
-        data = [r for r in data if r["method"] == args.method.upper()]
+    terms = [t for t in ' '.join(args.query).split() if t]
+    result = search_endpoints(
+        terms,
+        platform=args.platform,
+        method=args.method,
+        limit=args.limit,
+        offline=args.offline,
+        cache_dir=args.cache_dir,
+    )
+    rows = result['results']
+    if args.as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if rows else 1
 
-    if terms:
-        ranked = [(score(r, terms), r) for r in data]
-        ranked = [(s, r) for s, r in ranked if s > 0]
-        ranked.sort(key=lambda sr: (-sr[0], len(sr[1]["path"])))
-        rows = [r for _, r in ranked]
-    else:
-        rows = sorted(data, key=lambda r: r["path"])
-
-    rows = rows[: args.limit]
     if not rows:
-        print("No matching endpoints.")
+        print('No matching endpoints.')
         return 1
+
     for r in rows:
-        params = ",".join(r["params"][:5])
-        tail = f"  params: {params}" if params else ""
-        print(f"{r['method']:4} {r['path']}  [{r['tag']}]{tail}")
+        req = ','.join(r['required'][:5])
+        req_tail = f'  params: {req}' if req else ''
+        offline_flag = '  [offline-in-pricing]' if r.get('online_enabled') is False else ''
+        summary = r.get('summary_zh') or r.get('summary_en') or ''
+        summary_tail = f'  — {summary}' if summary else ''
+        print(
+            f"{r['method']:4} {r['path']}  [{r['tag']}]  bm={r['body_mode']}  "
+            f"price={_format_price(r['price_usd'])}{req_tail}{offline_flag}{summary_tail}"
+        )
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

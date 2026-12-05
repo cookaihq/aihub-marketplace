@@ -1,0 +1,517 @@
+"""Dynamic two-tier catalog, ETag/304 cache, live pricing overlay, lazy shards,
+task snapshot reuse, pre-call parameter validation, and offline fallback tests.
+
+All tests run strictly against controlled local loopback ThreadingHTTPServer peers
+and isolated temporary cache directories (zero external network traffic).
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SETUP_SCRIPT = ROOT / 'skills/tikin-setup/scripts/tikin-config'
+DISCOVERY_SCRIPT = ROOT / 'skills/tikin-endpoint-discovery/scripts/tikin-find-endpoint'
+BUNDLED_CATALOG = ROOT / 'skills/tikin-endpoint-discovery/references/catalog'
+BUNDLED_INDEX_BYTES = (BUNDLED_CATALOG / 'index.json').read_bytes()
+BUNDLED_INDEX_DOC = json.loads(BUNDLED_INDEX_BYTES.decode('utf-8'))
+
+
+def _free_dead_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+class DynamicCatalogPeer:
+    """Controllable loopback server hosting /catalog/*, /api/pricing, and /api/v1/*."""
+
+    def __init__(self):
+        self.index_bytes: bytes = BUNDLED_INDEX_BYTES
+        self.index_etag: str = '"idx-v1"'
+        self.index_status: int = 200
+        self.shard_etags: dict[str, str] = {}
+        self.shard_overrides: dict[str, bytes] = {}
+        self.shard_statuses: dict[str, int] = {}
+
+        self.pricing_sequence: list[tuple[int, dict[str, str], dict | bytes]] = []
+        self.pricing_overrides: dict[str, float] = {
+            'tiktok/app/v3/fetch_one_video': 0.025,
+            'tiktok/app/v3/fetch_user_post_videos': 0.015,
+        }
+        self.pricing_version: str = 'v-test-1'
+        self.pricing_default_status: int = 200
+
+        self.api_responses: list[tuple[int, dict[str, str], dict]] = [
+            (200, {}, {'code': 200, 'data': {'items': [{'id': '1'}], 'has_more': False}})
+        ]
+        self.catalog_requests: list[tuple[str, str | None]] = []
+        self.pricing_requests: list[str] = []
+        self.api_calls: list[tuple[str, str, bytes]] = []
+
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send_json(self, code: int, payload: bytes | dict, headers: dict[str, str] | None = None):
+                data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == '/catalog/index.json':
+                    inm = self.headers.get('If-None-Match')
+                    owner.catalog_requests.append((self.path, inm))
+                    if owner.index_status != 200:
+                        self._send_json(owner.index_status, {'error': 'index_unavailable'})
+                        return
+                    if inm and inm == owner.index_etag:
+                        self.send_response(304)
+                        self.send_header('ETag', owner.index_etag)
+                        self.end_headers()
+                        return
+                    self._send_json(200, owner.index_bytes, {'ETag': owner.index_etag})
+                    return
+
+                if self.path.startswith('/catalog/platforms/') and self.path.endswith('.json'):
+                    inm = self.headers.get('If-None-Match')
+                    owner.catalog_requests.append((self.path, inm))
+                    platform = self.path.removeprefix('/catalog/platforms/').removesuffix('.json')
+                    forced = owner.shard_statuses.get(platform, 200)
+                    if forced != 200:
+                        self._send_json(forced, {'error': 'shard_unavailable'})
+                        return
+                    etag = owner.shard_etags.get(platform, f'"shard-{platform}-v1"')
+                    if inm and inm == etag:
+                        self.send_response(304)
+                        self.send_header('ETag', etag)
+                        self.end_headers()
+                        return
+                    if platform in owner.shard_overrides:
+                        raw = owner.shard_overrides[platform]
+                    else:
+                        shard_file = BUNDLED_CATALOG / 'platforms' / f'{platform}.json'
+                        if not shard_file.is_file():
+                            self._send_json(404, {'error': 'not_found'})
+                            return
+                        raw = shard_file.read_bytes()
+                    self._send_json(200, raw, {'ETag': etag})
+                    return
+
+                if self.path == '/api/pricing':
+                    owner.pricing_requests.append(self.path)
+                    if owner.pricing_sequence:
+                        code, hdrs, body = owner.pricing_sequence.pop(0)
+                        self._send_json(code, body, hdrs)
+                        return
+                    if owner.pricing_default_status != 200:
+                        self._send_json(owner.pricing_default_status, {'success': False, 'message': 'pricing down'})
+                        return
+                    models = []
+                    for ep in BUNDLED_INDEX_DOC['endpoints']:
+                        ep_id = ep['id']
+                        price = owner.pricing_overrides.get(ep_id, float(ep['c']))
+                        models.append({
+                            'model_name': ep_id,
+                            'model_price': price,
+                            'quota_type': 1,
+                            'enable_groups': ['default'],
+                        })
+                    self._send_json(200, {
+                        'success': True,
+                        'data': models,
+                        'group_ratio': {'default': 1},
+                        'pricing_version': owner.pricing_version,
+                    })
+                    return
+
+                self._send_json(404, {'error': 'unknown_get'})
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', 0))
+                body = self.rfile.read(length)
+                owner.api_calls.append((self.command, self.path, body))
+                idx = min(len(owner.api_calls) - 1, len(owner.api_responses) - 1)
+                code, hdrs, payload = owner.api_responses[idx]
+                self._send_json(code, payload, hdrs)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f'http://127.0.0.1:{self.server.server_port}'
+        self.catalog_url = f'{self.base_url}/catalog'
+        self.pricing_url = f'{self.base_url}/api/pricing'
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class DynamicCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='tikin-dynamic-catalog-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.cache_dir = self.root / 'catalog-cache'
+        self.peer = DynamicCatalogPeer()
+        self.addCleanup(self.peer.close)
+        self.env = {
+            **os.environ,
+            'TIKIN_API_KEY': 'synthetic-dynamic-key',
+            'TIKIN_BASE_URL': self.peer.base_url,
+            'TIKIN_CATALOG_BASE_URL': self.peer.catalog_url,
+            'TIKIN_PRICING_URL': self.peer.pricing_url,
+            'TIKIN_CATALOG_CACHE_DIR': str(self.cache_dir),
+        }
+        self.env.pop('TIKIN_CATALOG_OFFLINE', None)
+
+    def find_cli(self, *args: str, env_override: dict[str, str] | None = None, expected_rc: int = 0) -> dict:
+        env = {**self.env, **(env_override or {})}
+        run = subprocess.run(
+            [sys.executable, str(DISCOVERY_SCRIPT), *args],
+            env=env, cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(run.returncode, expected_rc, run.stderr or run.stdout)
+        return json.loads(run.stdout)
+
+    def request_cli(
+        self,
+        spec: dict,
+        record: str | None = None,
+        env_override: dict[str, str] | None = None,
+        expected_rc: int | None = None,
+    ) -> tuple[int, dict]:
+        req_file = self.root / 'request.json'
+        payload = {'original_request': 'dynamic catalog verification', **spec}
+        req_file.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        cmd = [
+            sys.executable, str(SETUP_SCRIPT),
+            '--skill', 'tikin-rest-api', '--no-global-config',
+            'request', '--request-file', str(req_file),
+        ]
+        if record:
+            cmd += ['--record', record]
+        else:
+            cmd += ['--task-name', 'dynamic-catalog-test']
+        env = {**self.env, **(env_override or {})}
+        run = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
+        if expected_rc is not None:
+            self.assertEqual(run.returncode, expected_rc, run.stderr or run.stdout)
+        self.assertTrue(run.stdout.strip(), run.stderr)
+        return run.returncode, json.loads(run.stdout)
+
+    def test_conditional_index_refresh_etag_304_and_atomic_update(self):
+        first = self.find_cli('--platforms', '--json')
+        self.assertEqual(first['catalog']['index_source'], 'live_200')
+        self.assertEqual(len(first['platforms']), 23)
+        self.assertTrue((self.cache_dir / 'index.json').is_file())
+        self.assertEqual(self.peer.catalog_requests, [('/catalog/index.json', None)])
+
+        second = self.find_cli('--platforms', '--json')
+        self.assertEqual(second['catalog']['index_source'], 'live_304')
+        self.assertEqual(self.peer.catalog_requests[-1], ('/catalog/index.json', '"idx-v1"'))
+
+        updated_doc = json.loads(BUNDLED_INDEX_BYTES.decode('utf-8'))
+        updated_doc['spec_version'] = '2.0.1-test'
+        updated_bytes = (json.dumps(updated_doc, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+        self.peer.index_bytes = updated_bytes
+        self.peer.index_etag = '"idx-v2"'
+
+        third = self.find_cli('--platforms', '--json')
+        self.assertEqual(third['catalog']['index_source'], 'live_200')
+        self.assertEqual(third['catalog']['spec_version'], '2.0.1-test')
+        self.assertEqual(self.peer.catalog_requests[-1], ('/catalog/index.json', '"idx-v1"'))
+        self.assertEqual((self.cache_dir / 'index.json').read_bytes(), updated_bytes)
+
+    def test_live_pricing_overlay_transient_503_retry_and_silent_degradation(self):
+        # 503 with Retry-After: 0 followed by 200 succeeds within ADR 0006 retry budget
+        self.peer.pricing_sequence = [
+            (503, {'Retry-After': '0'}, {'success': False, 'message': 'temporary overload'}),
+        ]
+        desc = self.find_cli('--describe', '/api/v1/tiktok/app/v3/fetch_one_video')
+        self.assertEqual(len(self.peer.pricing_requests), 2)
+        self.assertEqual(desc['price_source'], 'live_pricing')
+        self.assertAlmostEqual(desc['price_usd'], 0.025, places=6)
+        self.assertTrue(desc['online_enabled'])
+        self.assertEqual(desc['catalog']['pricing_source'], 'live')
+        self.assertEqual(desc['catalog']['pricing_version'], 'v-test-1')
+
+        # Request helper also exposes live price in output['catalog']
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_one_video',
+            'body': {'aweme_id': '7372484719365098283'},
+        }, expected_rc=0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(res['status'], 'ok')
+        self.assertAlmostEqual(res['catalog']['price_usd'], 0.025, places=6)
+        self.assertEqual(res['catalog']['pricing_source'], 'live_pricing')
+
+        # When /api/pricing persistently returns 500, discovery & requests degrade silently without failing
+        fresh_cache = self.root / 'fresh-cache-500'
+        self.peer.pricing_default_status = 500
+        self.peer.pricing_sequence = [
+            (500, {'Retry-After': '0'}, {'error': 'down'}),
+            (500, {'Retry-After': '0'}, {'error': 'down'}),
+            (500, {'Retry-After': '0'}, {'error': 'down'}),
+        ]
+        degraded = self.find_cli(
+            '--describe', '/api/v1/tiktok/app/v3/fetch_one_video',
+            env_override={'TIKIN_CATALOG_CACHE_DIR': str(fresh_cache)},
+        )
+        self.assertEqual(degraded['price_source'], 'catalog')
+        self.assertAlmostEqual(degraded['price_usd'], degraded['catalog_price_usd'], places=6)
+        self.assertEqual(degraded['catalog']['pricing_source'], 'catalog')
+
+    def test_lazy_single_platform_shard_loading_and_tamper_rejection(self):
+        # Keyword search must NEVER fetch any /catalog/platforms/*.json shard
+        search = self.find_cli('task status', '--platform', 'linkedin', '--json')
+        self.assertTrue(search['results'])
+        shard_fetches = [path for path, _ in self.peer.catalog_requests if '/platforms/' in path]
+        self.assertEqual(shard_fetches, [])
+        self.assertFalse((self.cache_dir / 'platforms').exists())
+
+        # Describing a LinkedIn endpoint fetches ONLY platforms/linkedin.json
+        desc1 = self.find_cli('--describe', '/api/v1/linkedin/web_v2/async/get_task_status')
+        self.assertEqual(desc1['catalog']['shard_source'], 'live_200')
+        shard_fetches = [path for path, _ in self.peer.catalog_requests if '/platforms/' in path]
+        self.assertEqual(shard_fetches, ['/catalog/platforms/linkedin.json'])
+        cached_shards = sorted(
+            p.name for p in (self.cache_dir / 'platforms').glob('*.json')
+            if not p.name.endswith('.meta.json')
+        )
+        self.assertEqual(cached_shards, ['linkedin.json'])
+        self.assertTrue((self.cache_dir / 'platforms' / 'linkedin.meta.json').is_file())
+
+        # Repeating --describe sends If-None-Match and receives 304
+        desc2 = self.find_cli('--describe', '/api/v1/linkedin/web_v2/async/get_task_status')
+        self.assertEqual(desc2['catalog']['shard_source'], 'live_304')
+        self.assertEqual(self.peer.catalog_requests[-1], ('/catalog/platforms/linkedin.json', '"shard-linkedin-v1"'))
+
+        # Tampered remote shard body failing spec_sha256 must be rejected without overwriting valid cache
+        valid_cached_bytes = (self.cache_dir / 'platforms' / 'linkedin.json').read_bytes()
+        tampered_doc = json.loads(valid_cached_bytes.decode('utf-8'))
+        tampered_doc['endpoints']['/api/v1/linkedin/web_v2/async/get_task_status']['summary_en'] = 'TAMPERED'
+        self.peer.shard_overrides['linkedin'] = json.dumps(tampered_doc).encode('utf-8')
+        self.peer.shard_etags['linkedin'] = '"shard-linkedin-tampered"'
+
+        desc3 = self.find_cli('--describe', '/api/v1/linkedin/web_v2/async/get_task_status')
+        self.assertNotEqual(desc3['summary_en'], 'TAMPERED')
+        self.assertEqual(desc3['catalog']['shard_source'], 'cache')
+        self.assertEqual((self.cache_dir / 'platforms' / 'linkedin.json').read_bytes(), valid_cached_bytes)
+
+    def test_record_same_task_pagination_reuses_snapshot_with_zero_metadata_requests(self):
+        # Page 1 fetches index + pricing + tiktok shard once
+        rc1, page1 = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_user_post_videos',
+            'body': {'sec_user_id': 'MS4wLjAB_synthetic', 'count': 20, 'max_cursor': 0},
+        }, expected_rc=0)
+        self.assertEqual(rc1, 0)
+        self.assertEqual(page1['status'], 'ok')
+        self.assertEqual(page1['catalog']['source'], 'live_200')
+        self.assertEqual(page1['catalog']['shard_source'], 'live_200')
+        self.assertEqual(len(self.peer.api_calls), 1)
+
+        record_path = Path(page1['record'])
+        state = json.loads(record_path.read_text(encoding='utf-8'))
+        self.assertIn('catalog_snapshot', state)
+        self.assertIn('platform_hashes', state['catalog_snapshot'])
+        self.assertIn('tiktok', state['catalog_snapshot']['shards_verified'])
+
+        catalog_count_after_p1 = len(self.peer.catalog_requests)
+        pricing_count_after_p1 = len(self.peer.pricing_requests)
+        self.assertGreater(catalog_count_after_p1, 0)
+        self.assertGreater(pricing_count_after_p1, 0)
+
+        # Page 2 and Page 3 with --record must send ZERO catalog/pricing requests and still validate
+        for page_num, cursor in ((2, 1700000000), (3, 1700000100)):
+            rc, page_res = self.request_cli({
+                'method': 'POST',
+                'side_effects': False,
+                'path': '/api/v1/tiktok/app/v3/fetch_user_post_videos',
+                'body': {'sec_user_id': 'MS4wLjAB_synthetic', 'count': 20, 'max_cursor': cursor},
+            }, record=str(record_path), expected_rc=0)
+            self.assertEqual(rc, 0)
+            self.assertEqual(page_res['status'], 'ok')
+            self.assertEqual(page_res['catalog']['source'], 'task_snapshot')
+            self.assertEqual(len(self.peer.catalog_requests), catalog_count_after_p1, f'page {page_num}')
+            self.assertEqual(len(self.peer.pricing_requests), pricing_count_after_p1, f'page {page_num}')
+
+        self.assertEqual(len(self.peer.api_calls), 3)
+
+        # Invalid parameters on --record are still caught locally with 0 metadata and 0 business calls
+        rc_bad, bad = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_user_post_videos',
+            'body': {'sec_user_id': 'MS4wLjAB_synthetic', 'count': 'not-an-integer'},
+        }, record=str(record_path), expected_rc=1)
+        self.assertEqual(rc_bad, 1)
+        self.assertEqual(bad['status'], 'invalid_parameters')
+        self.assertFalse(bad['sent'])
+        self.assertTrue(any('count' in err for err in bad['errors']))
+        self.assertEqual(len(self.peer.api_calls), 3)
+        self.assertEqual(len(self.peer.catalog_requests), catalog_count_after_p1)
+
+        # Verify diagnostic.json omits bulky platform_hashes when an error report is created
+        self.peer.api_responses = [(422, {}, {'error': {'code': 'invalid_input'}})] * 10
+        rc_err, err_res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_user_post_videos',
+            'body': {'sec_user_id': 'MS4wLjAB_synthetic', 'count': 20, 'max_cursor': 999},
+        }, record=str(record_path))
+        self.assertNotEqual(rc_err, 0)
+        diag_path = Path(err_res['feedback']['diagnostic'])
+        diag_doc = json.loads(diag_path.read_text(encoding='utf-8'))
+        self.assertIn('catalog_snapshot', diag_doc)
+        self.assertNotIn('platform_hashes', diag_doc['catalog_snapshot'])
+
+    def test_precall_parameter_validation_blocks_invalid_requests_locally(self):
+        data_root = self.root / 'data/tikin-social'
+
+        # 1. Missing required parameter (aweme_id)
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_one_video',
+            'body': {},
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+        self.assertIn('aweme_id', res['missing_required'])
+        self.assertEqual(self.peer.api_calls, [])
+        self.assertFalse(data_root.exists())
+
+        # 2. body_mode == 'array' given JSON object instead of array
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_multi_video',
+            'body': {'aweme_ids': ['7372484719365098283']},
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+        self.assertEqual(res['body_mode'], 'array')
+
+        # 3. body_mode == 'string?' given object with secret cookie -> blocked AND secret redacted
+        secret_cookie = 'super-secret-cookie-value-999'
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/douyin/web/fetch_query_user',
+            'body': {'cookie': secret_cookie},
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+        self.assertEqual(res['body_mode'], 'string?')
+        self.assertNotIn(secret_cookie, json.dumps(res, ensure_ascii=False))
+
+        # 4. body_mode == 'none' given array instead of object
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_one_video',
+            'body': ['7372484719365098283'],
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+
+        # 5. Invalid enum value (zhihu/web/fetch_pin_comments order_by: allowed ['score', 'ts'])
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/zhihu/web/fetch_pin_comments',
+            'body': {'pin_id': '123456', 'order_by': 'invalid_sort'},
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+        self.assertTrue(any('order_by' in err and 'score' in err and 'ts' in err for err in res['errors']))
+
+        # 6. Unknown /api/v1/* path while online catalog + live pricing are active
+        rc, res = self.request_cli({
+            'method': 'POST',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/nonexistent_endpoint',
+            'body': {'aweme_id': '123'},
+        }, expected_rc=1)
+        self.assertEqual(res['status'], 'invalid_parameters')
+        self.assertFalse(res['sent'])
+        self.assertEqual(res['error_code'], 'unknown_endpoint')
+
+        # Confirm zero business HTTP calls and zero orphan run directories across all 6 interceptions
+        self.assertEqual(self.peer.api_calls, [])
+        self.assertFalse(data_root.exists())
+
+    def test_legacy_440_get_query_coerces_types_and_sends_unified_post_body(self):
+        rc, res = self.request_cli({
+            'method': 'GET',
+            'side_effects': False,
+            'path': '/api/v1/tiktok/app/v3/fetch_user_post_videos',
+            'query': {'sec_user_id': 'SEC_LEGACY', 'count': '20', 'max_cursor': '0'},
+        }, expected_rc=0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(res['status'], 'ok')
+        self.assertEqual(len(self.peer.api_calls), 1)
+        wire_method, wire_path, wire_body = self.peer.api_calls[0]
+        self.assertEqual(wire_method, 'POST')
+        self.assertEqual(wire_path, '/api/v1/tiktok/app/v3/fetch_user_post_videos')
+        self.assertEqual(json.loads(wire_body), {'sec_user_id': 'SEC_LEGACY', 'count': '20', 'max_cursor': '0'})
+
+    def test_offline_fallback_order_cache_then_bundled_fallback(self):
+        # Populate cache first from peer
+        populated = self.find_cli('--describe', '/api/v1/tiktok/app/v3/fetch_one_video')
+        self.assertEqual(populated['catalog']['index_source'], 'live_200')
+        self.assertEqual(populated['catalog']['shard_source'], 'live_200')
+
+        dead_port = _free_dead_port()
+        dead_env = {
+            'TIKIN_CATALOG_BASE_URL': f'http://127.0.0.1:{dead_port}/catalog',
+            'TIKIN_PRICING_URL': f'http://127.0.0.1:{dead_port}/api/pricing',
+        }
+
+        # Unreachable remote + populated cache -> falls back to cache
+        from_cache = self.find_cli('--describe', '/api/v1/tiktok/app/v3/fetch_one_video', env_override=dead_env)
+        self.assertEqual(from_cache['catalog']['index_source'], 'cache')
+        self.assertEqual(from_cache['catalog']['shard_source'], 'cache')
+
+        # Unreachable remote + empty cache -> falls back to bundled_fallback
+        empty_cache = self.root / 'empty-cache'
+        from_bundled = self.find_cli(
+            '--describe', '/api/v1/tiktok/app/v3/fetch_one_video',
+            env_override={**dead_env, 'TIKIN_CATALOG_CACHE_DIR': str(empty_cache)},
+        )
+        self.assertEqual(from_bundled['catalog']['index_source'], 'bundled_fallback')
+        self.assertEqual(from_bundled['catalog']['shard_source'], 'bundled_fallback')
+
+        # Explicit --offline + empty cache -> bundled_fallback with zero network calls
+        self.peer.catalog_requests.clear()
+        explicit_offline = self.find_cli(
+            '--describe', '/api/v1/tiktok/app/v3/fetch_one_video', '--offline',
+            env_override={'TIKIN_CATALOG_CACHE_DIR': str(self.root / 'empty-cache-2')},
+        )
+        self.assertEqual(explicit_offline['catalog']['index_source'], 'bundled_fallback')
+        self.assertEqual(explicit_offline['catalog']['shard_source'], 'bundled_fallback')
+        self.assertEqual(self.peer.catalog_requests, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

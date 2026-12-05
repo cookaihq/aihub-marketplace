@@ -1,8 +1,8 @@
 ---
 name: tikin-social-media-downloader
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜从一个或多个社交媒体链接下载视频、音频或图片，平台支持时获取无水印素材。适用于用户提供 TikTok、抖音、Instagram、YouTube、Twitter/X、小红书链接并要求下载视频、保存无水印素材或提取音频；调用对应平台的 Tikin 接口。
+  version: "4.3.0"
+description: v4.3.0｜从一个或多个社交媒体链接下载视频、音频或图片，平台支持时获取无水印素材。适用于用户提供 TikTok、抖音、Instagram、YouTube、Twitter/X、小红书链接并要求下载视频、保存无水印素材或提取音频；调用对应平台的 Tikin 接口。
 ---
 
 # Social Media Downloader
@@ -23,6 +23,8 @@ description: v4.2.3｜从一个或多个社交媒体链接下载视频、音频�
 
 Turn a post URL into a saved media file by routing it to the correct platform endpoint, extracting
 the media URL from the response, and downloading it.
+
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` when confirming exact parameters or live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and 4.4.0 `GET` + `query` compatibility).
 
 ## Runtime gate
 
@@ -51,15 +53,15 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Platform | Endpoint | Input | Media field |
 |---|---|---|---|
-| TikTok | `GET /api/v1/tiktok/app/v3/fetch_one_video_by_share_url` | `share_url` | no-watermark `play_addr` / `download_addr` `url_list` |
-| TikTok (by id) | `GET /api/v1/tiktok/app/v3/fetch_one_video` | `aweme_id` | `url_list` |
-| Douyin | `GET /api/v1/douyin/app/v3/fetch_one_video_by_share_url` | `share_url` | video `url_list` |
-| Douyin (by id) | `GET /api/v1/douyin/app/v3/fetch_one_video_v2` | `aweme_id` | video `url_list` |
-| YouTube | `GET /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` | stream URLs (pick resolution) |
-| YouTube V3 (candidate) | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON `video_id`, `proxy_url`, `itags`, `verify_download` | same-proxy streams and headers |
-| Instagram | `GET /api/v1/instagram/v2/fetch_post_info` | `code_or_url` | media URL(s) |
-| Xiaohongshu | `GET /api/v1/xiaohongshu/app_v2/get_video_note_detail` (video) / `get_image_note_detail` (images) | `note_id` | video / image URLs |
-| Twitter/X | `GET /api/v1/twitter/web/fetch_tweet_detail` | `tweet_id` | media `url_list` |
+| TikTok | `POST /api/v1/tiktok/app/v3/fetch_one_video_by_share_url` | `share_url` | no-watermark `play_addr` / `download_addr` `url_list` |
+| TikTok (by id) | `POST /api/v1/tiktok/app/v3/fetch_one_video` | `aweme_id` | `url_list` |
+| Douyin | `POST /api/v1/douyin/app/v3/fetch_one_video_by_share_url` | `share_url` | video `url_list` |
+| Douyin (by id) | `POST /api/v1/douyin/app/v3/fetch_one_video_v2` | `aweme_id` | video `url_list` |
+| YouTube | `POST /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` | stream URLs (pick resolution) |
+| YouTube V3 | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON `video_id`, `proxy_url`, `itags`, `verify_download` | same-proxy streams and headers |
+| Instagram | `POST /api/v1/instagram/v2/fetch_post_info` | `code_or_url` | media URL(s) |
+| Xiaohongshu | `POST /api/v1/xiaohongshu/app_v2/get_video_note_detail` (video) / `get_image_note_detail` (images) | `note_id` | video / image URLs |
+| Twitter/X | `POST /api/v1/twitter/web/fetch_tweet_detail` | `tweet_id` | media `url_list` |
 
 For TikTok/Douyin, the `*_by_share_url` endpoints take the raw URL directly — no need to extract an
 id. For the others, pull the id/code from the URL (or resolve it via the platform skill).
@@ -69,9 +71,10 @@ id. For the others, pull the id/code from the URL (or resolve it via the platfor
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/tiktok/app/v3/fetch_one_video_by_share_url",
-  "query": {
+  "body": {
     "share_url": "$URL"
   }
 }
@@ -80,9 +83,10 @@ id. For the others, pull the id/code from the URL (or resolve it via the platfor
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/youtube/web_v2/get_video_streams_v2",
-  "query": {
+  "body": {
     "video_id": "dQw4w9WgXcQ"
   }
 }
@@ -98,8 +102,7 @@ with the original request file, complete successful CLI response, output directo
 explicit exit-check URL. It validates both default streams, preserves partial files and
 finished work across processes, and refuses changed proxy/exit, expired links, false
 verification and redirects. Do not pass these V3 links to the generic curl example below.
-V3's real proxy/media acceptance is pending in this candidate; confirm service availability
-and the user's proxy before requesting metadata.
+Confirm the user's authorized proxy and exit-check URL before requesting V3 metadata.
 
 For other returned media, parse the response for the highest-quality (no-watermark, for TikTok/Douyin) media URL — usually a
 `url_list` array or a stream URL. Use Python's standard `json` module for structured parsing;

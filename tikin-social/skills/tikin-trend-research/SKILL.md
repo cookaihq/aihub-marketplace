@@ -1,8 +1,8 @@
 ---
 name: tikin-trend-research
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
 ---
 
 # Trend Research
@@ -23,7 +23,7 @@ description: v4.2.3｜通过 Tikin 发现受支持平台的热点趋势，包括
 
 Surface trending content, hashtags, sounds, and rankings, optionally scoped to a region or niche.
 
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
 
 ## Runtime gate
 
@@ -53,7 +53,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Platform | What | Endpoint |
 |---|---|---|
 | TikTok | Trending hashtags | `POST /api/v1/tiktok/ads/get_trends_hashtag_list` |
-| Twitter/X | Trending topics | `GET /api/v1/twitter/web/fetch_trending` (`country`) |
+| Twitter/X | Trending topics | `POST /api/v1/twitter/web/fetch_trending` (`country`) |
 
 For niche trends, also run keyword/hashtag search on the relevant platform skill. For other
 platforms' trend sources, use the `tikin-endpoint-discovery` skill

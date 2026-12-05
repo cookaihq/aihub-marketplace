@@ -1,8 +1,8 @@
 ---
 name: tikin-xiaohongshu
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
 ---
 
 # Xiaohongshu / RedNote / 小红书 (via tikin)
@@ -24,9 +24,7 @@ description: v4.2.3｜通过 Tikin 处理小红书 / RedNote 链接与数据，�
 Coverage via the App-V2 API. Exhaustive endpoints via the `tikin-endpoint-discovery` skill:
 `tikin-find-endpoint "<goal>" --platform xiaohongshu`.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -57,28 +55,28 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| Video note detail | `GET /api/v1/xiaohongshu/app_v2/get_video_note_detail` | `note_id`, `share_text` |
-| Image note detail | `GET /api/v1/xiaohongshu/app_v2/get_image_note_detail` | `note_id`, `share_text` |
-| User info | `GET /api/v1/xiaohongshu/app_v2/get_user_info` | `user_id`, `share_text` |
-| User's notes | `GET /api/v1/xiaohongshu/app_v2/get_user_posted_notes` | `user_id`, `cursor` |
-| Search notes | `GET /api/v1/xiaohongshu/app_v2/search_notes` | `keyword`, `page`, `sort_type`, `note_type` |
-| Search users | `GET /api/v1/xiaohongshu/app_v2/search_users` | `keyword`, `page` |
-| Search products | `GET /api/v1/xiaohongshu/app_v2/search_products` | `keyword`, `page` |
-| Search images | `GET /api/v1/xiaohongshu/app_v2/search_images` | `keyword`, `page` |
-| Note comments | `GET /api/v1/xiaohongshu/app_v2/get_note_comments` | `note_id`, `cursor`, `index` |
-| Note sub-comments | `GET /api/v1/xiaohongshu/app_v2/get_note_sub_comments` | `note_id`, `comment_id`, `cursor` |
+| Video note detail | `POST /api/v1/xiaohongshu/app_v2/get_video_note_detail` | `note_id`, `share_text` |
+| Image note detail | `POST /api/v1/xiaohongshu/app_v2/get_image_note_detail` | `note_id`, `share_text` |
+| User info | `POST /api/v1/xiaohongshu/app_v2/get_user_info` | `user_id`, `share_text` |
+| User's notes | `POST /api/v1/xiaohongshu/app_v2/get_user_posted_notes` | `user_id`, `cursor` |
+| Search notes | `POST /api/v1/xiaohongshu/app_v2/search_notes` | `keyword`, `page`, `sort_type`, `note_type` |
+| Search users | `POST /api/v1/xiaohongshu/app_v2/search_users` | `keyword`, `page` |
+| Search products | `POST /api/v1/xiaohongshu/app_v2/search_products` | `keyword`, `page` |
+| Search images | `POST /api/v1/xiaohongshu/app_v2/search_images` | `keyword`, `page` |
+| Note comments | `POST /api/v1/xiaohongshu/app_v2/get_note_comments` | `note_id`, `cursor`, `index` |
+| Note sub-comments | `POST /api/v1/xiaohongshu/app_v2/get_note_sub_comments` | `note_id`, `comment_id`, `cursor` |
 
 ## Example
 
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
   "side_effects": false,
   "path": "/api/v1/xiaohongshu/app_v2/search_notes",
-  "query": {
+  "body": {
     "keyword": "护肤",
-    "page": "1",
+    "page": 1,
     "sort_type": "general"
   }
 }

@@ -79,7 +79,8 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.base = f'http://127.0.0.1:{self.server.server_port}'
-        self.env = {**os.environ, 'TIKIN_API_KEY': 'synthetic-execution-key', 'TIKIN_BASE_URL': self.base}
+        self.env = {**os.environ, 'TIKIN_API_KEY': 'synthetic-execution-key', 'TIKIN_BASE_URL': self.base,
+                    'TIKIN_CATALOG_CACHE_DIR': str(self.root / 'catalog-cache')}
 
     def command(self, spec, record=None, approval=None):
         path = self.root / 'request.json'
@@ -539,23 +540,39 @@ class ExecutionSafetyTests(unittest.TestCase):
                 self.assertEqual(json.loads(sent), query)
 
     def test_all_thirteen_migrated_post_requests_reach_the_controlled_boundary(self):
-        refs = ROOT / 'skills/tikin-endpoint-discovery/references'
-        document = json.loads((refs / 'openapi.json').read_text())
-        rows = json.loads((refs / 'request-changes.json').read_text())['method_migrations']
-        self.assertEqual(len(rows), 13)
-        for row in rows:
-            schema = document['paths'][row['path']]['post']['requestBody']['content']['application/json']['schema']
-            if '$ref' in schema:
-                target = document
-                for part in schema['$ref'][2:].split('/'):
-                    target = target[part]
-                schema = {**target, **{key: value for key, value in schema.items() if key != '$ref'}}
-            body = ('sessionid=synthetic-cookie' if schema['type'] == 'string'
-                    else {name: 'synthetic-' + name for name in schema.get('required', [])})
-            result = self.request({'method': row['new_method'], 'path': row['path'], 'body': body})
-            self.assertEqual(result['status'], 'ok')
+        scripts_dir = str(ROOT / 'skills/tikin-setup/scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import catalog
+        migrated_paths = [
+            '/api/v1/tiktok/ads/get_ad_interactive_analysis',
+            '/api/v1/tiktok/ads/get_ad_keyframe_analysis',
+            '/api/v1/tiktok/ads/get_ad_percentile',
+            '/api/v1/tiktok/ads/get_ads_detail',
+            '/api/v1/tiktok/ads/get_configure_safety',
+            '/api/v1/tiktok/ads/get_location_list',
+            '/api/v1/tiktok/ads/get_query_suggestions',
+            '/api/v1/tiktok/ads/get_recommended_ads',
+            '/api/v1/tiktok/ads/get_top_ads_spotlight',
+            '/api/v1/tiktok/ads/get_trends_hashtag_detail',
+            '/api/v1/tiktok/ads/get_trends_hashtag_list',
+            '/api/v1/tiktok/ads/search_ads',
+            '/api/v1/douyin/web/fetch_user_collects_videos',
+        ]
+        self.assertEqual(len(migrated_paths), 13)
+        for endpoint_path in migrated_paths:
+            desc = catalog.describe_endpoint(endpoint_path, offline=True)
+            self.assertNotIn('error', desc, endpoint_path)
+            if desc['body_mode'] == 'string?':
+                body = 'sessionid=synthetic-cookie'
+            else:
+                body = dict(desc['request_example'])
+                if 'cookie' in body:
+                    body['cookie'] = 'sessionid=synthetic-cookie'
+            result = self.request({'method': 'POST', 'path': endpoint_path, 'body': body})
+            self.assertEqual(result['status'], 'ok', (endpoint_path, result))
             method, path, sent = self.calls[-1]
-            self.assertEqual((method, path), ('POST', row['path']))
+            self.assertEqual((method, path), ('POST', endpoint_path))
             self.assertEqual(json.loads(sent), body)
         self.assertEqual(len(self.calls), 13)
 

@@ -1,8 +1,8 @@
 ---
 name: tikin-bulk-data-export
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
 ---
 
 # Bulk Data Export
@@ -24,9 +24,7 @@ description: v4.2.3｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜
 Paginate a list endpoint at scale, dedup, and write a clean dataset — safely and with a cost
 estimate up front.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, pagination limits, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request`, which validates parameters locally and reuses the saved `catalog_snapshot` across `--record` pagination calls with zero extra metadata requests.
 
 ## Runtime gate
 

@@ -1,5 +1,15 @@
 # tikin Social
 
+## 4.5.0 动态能力与参数目录及调用前参数校验
+
+端点发现与共享请求工具现已接入 Tikin 两层动态能力与参数目录（轻量索引 `https://tikin.net/catalog/index.json` + 按平台懒加载 `platforms/<platform>.json`）以及实时计费接口 `https://console.tikin.net/api/pricing`，以 `ETag` / `If-None-Match`（`304` 零字节命中）维护用户本地缓存，离线或无外网环境自动静默降级至本地缓存或随包内置的两层 `catalog/`（移除旧版 5.2 MB 冻结 `openapi.json` 及历史差异清单）。
+
+- **调用前本地参数校验**：`tikin-config request` 在创建任务目录和发出业务请求前，按目录契约校验五种 `body_mode`（`none` / `query` / `object` / `query+object` / `array` / `string?`）、必填项、基础类型与枚举值；参数不合法时本地返回 `status: "invalid_parameters"`（`sent: false`），不发送付费请求且对敏感字段脱敏。在线目录可用时同时拦截未启用的未知 `/api/v1/*` 路径。
+- **同任务分页快照复用**：首次任务调用将当前目录快照（`catalog_snapshot`）写入 `run.json`，后续带 `--record` 的分页、状态查询或续跑零额外元数据网络请求，同时继续执行本地参数校验。
+- **统一 POST 与兼容**：17 个 Skill 文档与示例统一对齐 `/api/v1/*` 的 `POST` + JSON body 写法，并保持对 4.4.0 `method: "GET"` + `query` 写法的向后兼容；`GET /api/usage/token/` 保持 `GET`。
+
+Windows 原生 154 项自动化行为测试（0 跳过）、68 项结构校验与 17 项官方/工作区 Schema 校验全部通过；Codex `0.172.0` 在隔离 `CODEX_HOME` 原生安装 `4.5.0`（17 Skill、`status: "verified"`）并在 `workspace-write`（`unelevated`）沙箱通过离线兜底、`invalid_parameters` 预拦截、实网 `https://tikin.net/catalog`（`live_200`→`live_304`）与 `https://console.tikin.net/api/pricing`（1,029 模型）刷新、单平台分片懒加载（仅 `linkedin.json`）、`--dry-run` 统一 `POST` 与 4.4.0 `GET`+`query` 兼容校验及空缓存不可达降级验证；同一已安装包另在本机 Windows 运行时通过本机回环桩验证 `--record` `task_snapshot` 分页复用与 4.4.0 `GET`+`query`→`POST` 线上传输（隔离 `unelevated` 限制令牌拒绝既有私有文件 `SetFileSecurityW`，真实 `~/.codex` 未改动，0 付费业务调用）。Claude Code / WorkBuddy 按规则未实测；macOS 待验。
+
 ## 4.4.0 统一 POST 传输适配
 
 共享请求工具 `tikin-config request` 现对全部 `/api/v1/*` 数据接口统一使用 `POST` + `Content-Type: application/json` 发送：兼容原有发现目录给出的 `method: "GET"` + `query`、无体 `POST` 以及直接 `POST` + `body` 写法（无 `body` 时自动将 `query` 编码为 JSON 对象体、无参补 `{}`），余额查询与在线校验 `GET /api/usage/token/` 保持 `GET`（支持布尔 `code: true` 响应）。目录只读接口及异步状态查询在直接以 `POST` 调用时继续保留 `side_effects: false` 自动退避重试与轮询身份校验，错误报告同时记录 `X-Request-Id` / `X-Oneapi-Request-Id`。
@@ -89,9 +99,9 @@ posts, profiles, comments, search results and trends, download media, and analyz
 TikTok, Douyin, Instagram, YouTube, Twitter/X, Threads, Xiaohongshu and more through
 [tikin](https://tikin.net). The `tikin-social` Plugin includes 17 `tikin-*` Skills.
 
-Plugin version: **4.4.0**. `tikin-setup` is **4.4.0**, `tikin-rest-api` is **4.3.0**, the other 14 business Skills are **4.2.3**, and `tikin-endpoint-discovery` is **3.3.0**. All 17 entries support the configuration shortcut and ship as one Plugin.
+Plugin version: **4.5.0**. `tikin-setup` is **4.5.0**, `tikin-rest-api` is **4.4.0**, the other 14 business Skills are **4.3.0**, and `tikin-endpoint-discovery` is **3.4.0**. All 17 entries support the configuration shortcut and ship as one Plugin.
 
-New API runs require the Agent to supply a concise task name; existing records resume by their saved paths. The retained second-batch catalog contains 1029 operations and the first-batch catalog contains 919. Neither catalog is evidence of live availability.
+New API runs require the Agent to supply a concise task name; existing records resume by their saved paths and reuse the saved `catalog_snapshot` without extra metadata HTTP calls. Endpoint discovery and pre-call validation use Tikin's dynamic two-tier catalog (`https://tikin.net/catalog/index.json` + lazy `platforms/<platform>.json`) overlaid with live `https://console.tikin.net/api/pricing`, falling back silently to local cache or the bundled 23-platform / 1,029-endpoint `catalog/` snapshot when offline.
 
 For the 2.0.0 task-directory update on macOS, 119 automated behavior tests, 68 structural checks
 and all 17 official Skill schemas pass. Codex 0.166.0 loads the native test Plugin and
@@ -294,14 +304,9 @@ Old `~/.config/tikin/.env`, `~/.config/tikin/settings.json`, or files under a cu
 The existing ordinary `~/.config/<skill-name>/.env` fallback needs no migration. Do not combine
 several accounts into one shared file without choosing which account each Skill should use.
 
-## Candidate catalog and request behavior
+## Dynamic capability catalog and request validation
 
-The development candidate carries the frozen second-batch catalog and full
-offline request contracts. Read the [second-batch workflow guide](skills/tikin-endpoint-discovery/references/second-batch.md)
-for platform prerequisites, limits, asynchronous tasks and candidate scope. Read the [migration guide](skills/tikin-endpoint-discovery/references/first-batch.md)
-for method/parameter changes and retired routes. Its `catalog-identity.json` reports
-the actual operation count and hashes. Service-dependent changes are not yet published
-or proven live; native host migration and Windows acceptance remain incomplete.
+`tikin-endpoint-discovery` and `tikin-config request` refresh Tikin's lightweight `index.json` (`ETag` / `304`) and live `/api/pricing` when online, lazily fetch only the requested platform shard (`platforms/<platform>.json`, verified via `spec_sha256`) into the user public cache (`%LOCALAPPDATA%\tikin-social\cache\catalog` on Windows or `${XDG_CACHE_HOME:-~/.cache}/tikin-social/catalog` on POSIX), and degrade silently to local cache or the bundled fallback `skills/tikin-endpoint-discovery/references/catalog/` when offline. Read the [dynamic catalog and workflow guide](skills/tikin-endpoint-discovery/references/catalog-guide.md) for the five `body_mode` formats, pre-call `invalid_parameters` validation, Cookie prerequisites, asynchronous task workflows (YouTube captions and LinkedIn tasks), and platform pagination limits.
 
 For YouTube V3, follow the [same-proxy download guide](skills/tikin-setup/references/downloads.md).
 Provide an existing authorized proxy and an explicit JSON exit-check URL; the helper
@@ -316,11 +321,10 @@ partial files. It does not purchase a proxy, refresh metadata or merge audio and
 
 Start with this offline check in a new session:
 
-> Find the tikin endpoint for retrieving one TikTok video. Search the bundled index without
-> calling the API.
+> Find the tikin endpoint for retrieving one TikTok video. Search the catalog offline without
+> calling the business API.
 
-`tikin-endpoint-discovery` should return `GET /api/v1/tiktok/app/v3/fetch_one_video` and its
-required parameters. This proves local endpoint search, not access to your account.
+`tikin-endpoint-discovery` should return `POST /api/v1/tiktok/app/v3/fetch_one_video` (`body=none`, required `aweme_id`) and its parameter schema via `--describe`. This proves local catalog search, not access to your account.
 
 After API configuration, requests to tikin send the URL, account identifier or query needed for
 your task and can consume prepaid API balance. For a first real request, provide your own post:
@@ -414,7 +418,7 @@ how the Agent supplies these links.
 |-------|--------------|
 | `tikin-setup` | Install or repair tikin, configure a key and routing, and check for updates |
 | `tikin-rest-api` | REST best practices: auth, paths, pagination, rate limits, cost |
-| `tikin-endpoint-discovery` | Search the bundled supported endpoints with `tikin-find-endpoint` |
+| `tikin-endpoint-discovery` | Search Tikin's dynamic/offline capability catalog and inspect schemas with `tikin-find-endpoint` |
 
 ### Platforms
 | Skill | Coverage |

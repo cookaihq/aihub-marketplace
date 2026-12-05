@@ -274,6 +274,8 @@ product_files=(
   skills/*/SKILL.md
   skills/*/scripts/*
   skills/*/references/*
+  skills/*/references/catalog/*.json
+  skills/*/references/catalog/platforms/*.json
 )
 leak="$(grep -Il -i 'tikhub' "${product_files[@]}" 2>/dev/null | tr '\n' ' ')"
 if [ -n "$leak" ]; then

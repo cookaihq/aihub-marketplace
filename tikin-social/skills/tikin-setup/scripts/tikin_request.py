@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import math
 import re
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -20,7 +21,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from request_reporting import atomic_write, existing_feedback, feedback, now, record_lock, redact, secret_values, upstream_fields
 from regression import GateError, GUARD_HEADER, Regression
-from catalog import is_read_operation, side_effects as catalog_side_effects
+from catalog import (
+    is_read_operation,
+    prepare_task_catalog,
+    resolve_from_task_snapshot,
+    side_effects as catalog_side_effects,
+    validate_request_parameters,
+)
 import async_tasks
 import task_info
 
@@ -267,6 +274,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     if not isinstance(side_effects, bool):
         raise ValueError('side_effects must be a boolean')
     canonical_path = urlsplit(path).path
+    is_v1 = canonical_path.startswith('/api/v1/')
     reviewed_effects = catalog_side_effects(canonical_path, method)
     if reviewed_effects is not None:
         side_effects = reviewed_effects
@@ -274,13 +282,12 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     time_budget = spec.get('time_budget_seconds', 90)
     if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or not 0 < time_budget <= 300:
         raise ValueError('time_budget_seconds must be finite and between 0 and 300')
-    deadline = time.monotonic() + time_budget
     url = base + path
     if query:
         url += ('&' if '?' in path else '?') + urlencode(query, doseq=True)
     body = spec.get('body')
     body_present = 'body' in spec
-    if canonical_path.startswith('/api/v1/'):
+    if is_v1:
         wire_method = 'POST'
         if body_present:
             wire_url, wire_body, wire_body_present = url, body, True
@@ -310,11 +317,68 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     binding = hashlib.sha256((base + '\0' + key).encode()).hexdigest()
     legacy_fingerprint = request_fingerprint(method, url, body)
     fingerprint = request_fingerprint(method, url, body, body_present)
+
+    def check_catalog_parameters(cat_info: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not is_v1 or cat_info is None:
+            return None
+        endpoint_spec = cat_info.get('endpoint_spec')
+        if isinstance(endpoint_spec, dict):
+            invalid = validate_request_parameters(endpoint_spec, spec, wire_body, query, secrets=secrets)
+            if invalid is not None:
+                if cat_info.get('endpoint_price') is not None:
+                    invalid['price_usd'] = cat_info['endpoint_price']
+                return invalid
+            return None
+        if cat_info.get('online'):
+            ep_id = canonical_path.removeprefix('/api/v1/')
+            enabled = cat_info.get('live_enabled_models')
+            if enabled is None or ep_id not in enabled:
+                return {
+                    'status': 'invalid_parameters',
+                    'sent': False,
+                    'error_code': 'unknown_endpoint',
+                    'path': canonical_path,
+                    'errors': [f'Endpoint {canonical_path} is not in the active Tikin catalog.'],
+                    'hint': 'Run tikin-find-endpoint to search supported /api/v1/... endpoints.',
+                    'user_notice': f'接口 {canonical_path} 不在当前 Tikin 能力目录中，未发送付费请求。',
+                }
+        return None
+
+    cat_info: dict[str, Any] | None = None
     if dry_run:
-        return {'status': 'ok', 'sent': False, 'request_sha256': fingerprint, 'method': method, 'path': path,
-                'client_base_url': base, 'test_token_sha256': hashlib.sha256(key.encode()).hexdigest(),
-                'side_effects': not replay_safe, 'body_present': body_present}
+        if is_v1:
+            dry_offline = not bool(os.environ.get('TIKIN_CATALOG_BASE_URL', '').strip())
+            cat_info = prepare_task_catalog(canonical_path, api_base_url=base, offline=dry_offline)
+            reviewed_effects = catalog_side_effects(canonical_path, method, cat_info.get('snapshot'))
+            if reviewed_effects is not None:
+                side_effects = reviewed_effects
+            replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
+            invalid = check_catalog_parameters(cat_info)
+            if invalid is not None:
+                return invalid
+        dry_out = {'status': 'ok', 'sent': False, 'request_sha256': fingerprint, 'method': method, 'path': path,
+                   'client_base_url': base, 'test_token_sha256': hashlib.sha256(key.encode()).hexdigest(),
+                   'side_effects': not replay_safe, 'body_present': body_present}
+        if cat_info and isinstance(cat_info.get('endpoint_spec'), dict):
+            dry_out['catalog'] = {'source': cat_info['catalog_source'], 'shard_source': cat_info['shard_source'],
+                                  'price_usd': cat_info['endpoint_price'], 'pricing_source': cat_info['price_source']}
+        return dry_out
+
+    # Validate regression target, identity and ledger offline before any dynamic catalog network IO.
+    initial_replay_safe = replay_safe
     regression = Regression(regression_approval, base, key, fingerprint, not replay_safe) if regression_approval else None
+    if record is None and is_v1:
+        cat_info = prepare_task_catalog(canonical_path, api_base_url=base)
+        reviewed_effects = catalog_side_effects(canonical_path, method, cat_info.get('snapshot'))
+        if reviewed_effects is not None:
+            side_effects = reviewed_effects
+        replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
+        if regression_approval and replay_safe != initial_replay_safe:
+            regression = Regression(regression_approval, base, key, fingerprint, not replay_safe)
+        invalid = check_catalog_parameters(cat_info)
+        if invalid is not None:
+            return invalid
+
     regression_ref = regression.reference if regression else None
     if regression:
         headers[GUARD_HEADER] = regression.binding
@@ -339,16 +403,33 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                     output['feedback_warning'] = '无法保存错误报告；先前写入结果仍然未知，不要因此重新提交。'
                     output['feedback'] = existing_feedback(record, {**state, 'status': 'submission_unknown'}, stale=True)
                 return output
+            if is_v1:
+                if isinstance(state.get('catalog_snapshot'), dict):
+                    cat_info = resolve_from_task_snapshot(canonical_path, state['catalog_snapshot'], api_base_url=base)
+                else:
+                    cat_info = prepare_task_catalog(canonical_path, api_base_url=base)
+                    state['catalog_snapshot'] = cat_info['snapshot']
+                reviewed_effects = catalog_side_effects(canonical_path, method, cat_info.get('snapshot'))
+                if reviewed_effects is not None:
+                    side_effects = reviewed_effects
+                replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, cat_info.get('snapshot')))) and not side_effects
+                invalid = check_catalog_parameters(cat_info)
+                if invalid is not None:
+                    return {**invalid, 'record': str(record)}
         else:
             state = {'schema_version': 1, 'kind': 'tikin-run', 'plugin': 'tikin-social', 'plugin_version': version,
                      'skill': skill, 'task_name': task_name, 'binding': binding, 'created_at': now(), 'updated_at': now(),
                      'original_request': redact(spec['original_request'], secrets), 'status': 'ready', 'events': [], 'exchanges': []}
             state['regression'] = regression_ref
+            if cat_info is not None:
+                state['catalog_snapshot'] = cat_info['snapshot']
 
         def save():
             state['updated_at'] = now()
             atomic_write(record, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
 
+        # Start business invocation time budget after local catalog preparation and record setup.
+        deadline = time.monotonic() + time_budget
         pending = set(state.get('pending_writes', [state.get('pending_write')])) - {None}
         state.pop('pending_write', None)
         task_gate = async_tasks.before_send(state, canonical_path, effective_query, fingerprint)
@@ -360,6 +441,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             deadline = min(deadline, time.monotonic() + max(0, poll_deadline - time.time()))
             save()
         remaining_cooldown = state.get('not_before', 0) - time.time()
+        slept_cooldown = remaining_cooldown > 0
         if remaining_cooldown > 0:
             if remaining_cooldown >= deadline - time.monotonic():
                 return {'status': 'cooldown', 'record': str(record), 'not_before': state['not_before'],
@@ -408,6 +490,14 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             state['status'] = 'in_flight'
             task_info.participate(record, secrets, invalidate_delivery=True)
             save()
+            if attempt == attempts + 1 and not slept_cooldown and not regression:
+                deadline = time.monotonic() + time_budget
+                if poll_deadline is not None:
+                    deadline = min(deadline, time.monotonic() + max(0, poll_deadline - time.time()))
+                remaining_time = deadline - time.monotonic()
+                if remaining_time <= 0:
+                    return {'status': 'time_budget_exhausted', 'record': str(record),
+                            'feedback': existing_feedback(record, {**state, 'status': 'time_budget_exhausted'})}
             start, at = time.monotonic(), now()
             status, response_headers, result_body, error, timeout_stage = exchange(
                 wire_method, wire_url, headers, wire_body, min(timeout, remaining_time), wire_body_present)
@@ -532,5 +622,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             output['feedback'] = latest_feedback
         if warning:
             output['feedback_warning'] = warning
+        if cat_info and isinstance(cat_info.get('endpoint_spec'), dict):
+            output['catalog'] = {'source': cat_info['catalog_source'], 'shard_source': cat_info['shard_source'],
+                                 'price_usd': cat_info['endpoint_price'], 'pricing_source': cat_info['price_source']}
         output['files'] = state.get('outputs', [])
         return output

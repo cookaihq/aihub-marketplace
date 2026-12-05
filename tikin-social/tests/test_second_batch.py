@@ -19,22 +19,44 @@ class SecondBatchTests(unittest.TestCase):
     command = fixture.ExecutionSafetyTests.command
     request = fixture.ExecutionSafetyTests.request
 
-    def test_all_110_added_operations_are_discoverable_with_full_contracts(self):
-        cohorts = json.loads((ROOT / 'skills/tikin-endpoint-discovery/references/catalog-cohorts.json').read_text())['cohorts']
-        self.assertEqual({key: len(rows) for key, rows in cohorts.items()},
-                         {'bilibili_sync': 47, 'other_sync': 57, 'linkedin_async': 5, 'youtube_proxy': 1})
-        for cohort, rows in cohorts.items():
-            for row in rows:
-                method, path = row['operation'].split(' ', 1)
-                with self.subTest(operation=row['operation']):
-                    run = subprocess.run([sys.executable, str(DISCOVERY), '--describe', path, '--method', method],
-                                         text=True, capture_output=True, timeout=10)
-                    self.assertEqual(run.returncode, 0, run.stderr)
-                    output = json.loads(run.stdout)
-                    self.assertEqual(output['cohort'], cohort)
-                    self.assertEqual(float(output['catalog_price']['usd']), row['list_price'])
-                    self.assertIn('responses', output['operation'])
-                    self.assertEqual(output['real_acceptance'], 'pending')
+    def test_representative_platform_operations_are_discoverable_offline(self):
+        cache_dir = str(self.root / 'catalog-cache')
+        search = subprocess.run(
+            [sys.executable, str(DISCOVERY), 'huahuo', '--platform', 'bilibili', '--limit', '100',
+             '--offline', '--json', '--cache-dir', cache_dir],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(search.returncode, 0, search.stderr)
+        huahuo = json.loads(search.stdout)['results']
+        self.assertEqual(sum('/bilibili/huahuo/' in row['path'] for row in huahuo), 45)
+
+        checks = [
+            ('/api/v1/bilibili/huahuo/upper_detail', 'none', False, 0.006),
+            ('/api/v1/xiaohongshu/pgy/get_note_components', 'object', True, 0.0),
+            ('/api/v1/linkedin/web_v2/async/create_company_profile_task', 'none', True, 0.008),
+            ('/api/v1/linkedin/web_v2/async/get_task_status', 'none', False, 0.0),
+            ('/api/v1/linkedin/web_v2/async/get_task_result', 'none', False, 0.0),
+            ('/api/v1/youtube/web_v2/get_video_streams_v3', 'object', True, 0.003),
+            ('/api/v1/threads/web/search_posts', 'none', False, None),
+        ]
+        for path, body_mode, side_effects, expected_price in checks:
+            with self.subTest(path=path):
+                run = subprocess.run(
+                    [sys.executable, str(DISCOVERY), '--describe', path, '--offline', '--cache-dir', cache_dir],
+                    text=True, capture_output=True, timeout=15,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+                output = json.loads(run.stdout)
+                self.assertEqual(output['path'], path)
+                self.assertEqual(output['method'], 'POST')
+                self.assertEqual(output['body_mode'], body_mode)
+                self.assertEqual(output['side_effects'], side_effects)
+                self.assertEqual(output['catalog']['index_source'], 'bundled_fallback')
+                self.assertEqual(output['catalog']['shard_source'], 'bundled_fallback')
+                if expected_price is not None:
+                    self.assertAlmostEqual(output['price_usd'], expected_price, places=6)
+                if path.startswith('/api/v1/linkedin/web_v2/async/'):
+                    self.assertEqual(output.get('workflow', {}).get('family'), 'linkedin-async')
 
     def test_controlled_examples_preserve_each_platforms_request_shape(self):
         examples = [

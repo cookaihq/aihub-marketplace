@@ -1,8 +1,8 @@
 ---
 name: tikin-instagram
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
 ---
 
 # Instagram (via tikin)
@@ -24,9 +24,7 @@ description: v4.2.3｜通过 Tikin 处理 Instagram 链接与数据，获取用�
 Deep coverage of Instagram via the V2 API. Exhaustive endpoints via the
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform instagram`.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -57,19 +55,19 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| User info | `GET /api/v1/instagram/v2/fetch_user_info` | `username` \| `user_id` |
-| User posts | `GET /api/v1/instagram/v2/fetch_user_posts` | `username` \| `user_id`, `pagination_token` |
-| User reels | `GET /api/v1/instagram/v2/fetch_user_reels` | `username` \| `user_id`, `pagination_token` |
-| User stories | `GET /api/v1/instagram/v2/fetch_user_stories` | `username` \| `user_id` |
-| Post info | `GET /api/v1/instagram/v2/fetch_post_info` | `code_or_url` |
-| Search users | `GET /api/v1/instagram/v2/search_users` | `keyword` |
-| General search | `GET /api/v1/instagram/v2/general_search` | `keyword`, `pagination_token` |
-| Search reels | `GET /api/v1/instagram/v2/search_reels` | `keyword`, `pagination_token` |
-| Search hashtags | `GET /api/v1/instagram/v2/search_hashtags` | `keyword` |
-| Hashtag posts | `GET /api/v1/instagram/v2/fetch_hashtag_posts` | `keyword`, `feed_type`, `pagination_token` |
-| Post comments | `GET /api/v1/instagram/v2/fetch_post_comments` | `code_or_url`, `sort_by`, `pagination_token` |
-| Comment replies | `GET /api/v1/instagram/v2/fetch_comment_replies` | `code_or_url`, `comment_id`, `pagination_token` |
-| Shortcode → media id | `GET /api/v1/instagram/v2/shortcode_to_media_id` | `shortcode` |
+| User info | `POST /api/v1/instagram/v2/fetch_user_info` | `username` \| `user_id` |
+| User posts | `POST /api/v1/instagram/v2/fetch_user_posts` | `username` \| `user_id`, `pagination_token` |
+| User reels | `POST /api/v1/instagram/v2/fetch_user_reels` | `username` \| `user_id`, `pagination_token` |
+| User stories | `POST /api/v1/instagram/v2/fetch_user_stories` | `username` \| `user_id` |
+| Post info | `POST /api/v1/instagram/v2/fetch_post_info` | `code_or_url` |
+| Search users | `POST /api/v1/instagram/v2/search_users` | `keyword` |
+| General search | `POST /api/v1/instagram/v2/general_search` | `keyword`, `pagination_token` |
+| Search reels | `POST /api/v1/instagram/v2/search_reels` | `keyword`, `pagination_token` |
+| Search hashtags | `POST /api/v1/instagram/v2/search_hashtags` | `keyword` |
+| Hashtag posts | `POST /api/v1/instagram/v2/fetch_hashtag_posts` | `keyword`, `feed_type`, `pagination_token` |
+| Post comments | `POST /api/v1/instagram/v2/fetch_post_comments` | `code_or_url`, `sort_by`, `pagination_token` |
+| Comment replies | `POST /api/v1/instagram/v2/fetch_comment_replies` | `code_or_url`, `comment_id`, `pagination_token` |
+| Shortcode → media id | `POST /api/v1/instagram/v2/shortcode_to_media_id` | `shortcode` |
 
 ## Changed v3 username lookups
 
@@ -85,9 +83,10 @@ v2 request contract applies to v3.
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/instagram/v2/fetch_user_posts",
-  "query": {
+  "body": {
     "username": "instagram"
   }
 }

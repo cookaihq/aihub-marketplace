@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "4.4.0"
+description: v4.4.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -24,9 +24,7 @@ description: v4.3.0｜通过共享请求工具调用 Tikin REST API，并保存�
 Direct HTTP access to all 1,000+ tikin endpoints. Use `tikin-endpoint-discovery` to find the
 right path, then call it here.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm the current `body_mode`, required parameters, enum constraints, live price, Cookie prerequisites, and async task workflow (YouTube captions / LinkedIn tasks). `tikin-config request` validates parameters locally before sending any business HTTP request and reuses the saved `catalog_snapshot` across `--record` pagination calls with zero extra metadata requests.
 
 ## Runtime gate
 
@@ -56,16 +54,17 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 - **Base URL:** `https://console.tikin.net` (override with `TIKIN_BASE_URL`).
 - **Auth header:** `Authorization: Bearer $TIKIN_API_KEY`.
 - **Path scheme:** `/api/v1/{platform}/{api}/{action}` — e.g. `/api/v1/tiktok/app/v3/fetch_one_video`.
-- **Unified POST wire transport for `/api/v1/*`:** `tikin-config request` sends every `/api/v1/*` data call as `POST` with `Content-Type: application/json`. For query-parameter endpoints returned as logical `GET` by discovery, you may pass either `"method": "POST", "body": {...}` (or `{}` when parameterless) or the discovery `"method": "GET", "query": {...}` form — the helper automatically encodes query-only specs into the JSON object body on the wire while keeping `GET /api/usage/token/` as `GET`.
+- **Unified POST wire transport & local pre-call validation for `/api/v1/*`:** `tikin-config request` validates `body_mode`, required parameters, types, and enums against the dynamic catalog (live `tikin.net/catalog` + `/api/pricing`, cached, or bundled fallback) before sending, returning `status: "invalid_parameters"` (`sent: false`) locally on mismatch. Valid `/api/v1/*` calls are sent as `POST` with `Content-Type: application/json`. Prefer `"method": "POST", "body": {...}` (or `{}` when parameterless); for 4.4.0 compatibility, `"method": "GET", "query": {...}` on `body_mode: "none"` / `"query"` endpoints continues to be encoded as the JSON object body on the wire, while `GET /api/usage/token/` stays `GET`.
 
 ## Action — example request files
 
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/tiktok/app/v3/fetch_one_video",
-  "query": {
+  "body": {
     "aweme_id": "7372484719365098283"
   }
 }
@@ -74,9 +73,10 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/instagram/v2/fetch_user_info",
-  "query": {
+  "body": {
     "username": "instagram"
   }
 }

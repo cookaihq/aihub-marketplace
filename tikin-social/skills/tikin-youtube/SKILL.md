@@ -1,8 +1,8 @@
 ---
 name: tikin-youtube
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理 YouTube 链接与数据，获取视频信息、可下载的媒体流链接、字幕、评论与回复及频道资料，执行综合搜索或 Shorts 搜索。用户提供 YouTube 链接或任务针对该平台时使用；覆盖 YouTube Web-V2 接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理 YouTube 链接与数据，获取视频信息、可下载的媒体流链接、字幕、评论与回复及频道资料，执行综合搜索或 Shorts 搜索。用户提供 YouTube 链接或任务针对该平台时使用；覆盖 YouTube Web-V2 接口。
 ---
 
 # YouTube (via tikin)
@@ -23,6 +23,8 @@ description: v4.2.3｜通过 Tikin 处理 YouTube 链接与数据，获取视频
 
 Deep coverage of YouTube via the Web-V2 API. Exhaustive endpoints via the
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform youtube`.
+
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -53,27 +55,28 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| Video info | `GET /api/v1/youtube/web_v2/get_video_info` | `video_id`, `language_code` |
-| Video info by URL | `GET /api/v1/youtube/web_v2/get_video_info_v2` | `video_url` |
-| Download streams | `GET /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` |
-| Proxy download streams (candidate) | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON: `video_id`, `proxy_url`, optional `itags`, `verify_download` |
-| Captions/subtitles | `GET /api/v1/youtube/web_v2/get_video_captions` | `video_id`, `language_code`, `format` |
-| Caption job result | `GET /api/v1/youtube/web_v2/get_video_captions_result` | `job_id`, `format` |
-| Video comments | `GET /api/v1/youtube/web_v2/get_video_comments` | `video_id`, `sort_by`, `continuation_token` |
-| Comment replies | `GET /api/v1/youtube/web_v2/get_video_comment_replies` | `continuation_token` |
-| Channel id (from URL) | `GET /api/v1/youtube/web_v2/get_channel_id` | `channel_url` |
-| Channel info | `GET /api/v1/youtube/web_v2/get_channel_description` | `channel_id`, `continuation_token` |
-| General search | `GET /api/v1/youtube/web_v2/get_general_search` | `search_query`, `upload_time` |
-| Shorts search | `GET /api/v1/youtube/web_v2/get_shorts_search` | `search_query`, `upload_time` |
+| Video info | `POST /api/v1/youtube/web_v2/get_video_info` | `video_id`, `language_code` |
+| Video info by URL | `POST /api/v1/youtube/web_v2/get_video_info_v2` | `video_url` |
+| Download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` |
+| Proxy download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON: `video_id`, `proxy_url`, optional `itags`, `verify_download` |
+| Captions/subtitles | `POST /api/v1/youtube/web_v2/get_video_captions` | `video_id`, `language_code`, `format` |
+| Caption job result | `POST /api/v1/youtube/web_v2/get_video_captions_result` | `job_id`, `format` |
+| Video comments | `POST /api/v1/youtube/web_v2/get_video_comments` | `video_id`, `sort_by`, `continuation_token` |
+| Comment replies | `POST /api/v1/youtube/web_v2/get_video_comment_replies` | `continuation_token` |
+| Channel id (from URL) | `POST /api/v1/youtube/web_v2/get_channel_id` | `channel_url` |
+| Channel info | `POST /api/v1/youtube/web_v2/get_channel_description` | `channel_id`, `continuation_token` |
+| General search | `POST /api/v1/youtube/web_v2/get_general_search` | `search_query`, `upload_time` |
+| Shorts search | `POST /api/v1/youtube/web_v2/get_shorts_search` | `search_query`, `upload_time` |
 
 ## Example
 
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/youtube/web_v2/get_video_info",
-  "query": {
+  "body": {
     "video_id": "dQw4w9WgXcQ"
   }
 }
@@ -86,12 +89,11 @@ Retain the successful request output and original proxy in private files, then u
 `tikin-config download` with the explicit exit-check URL. Metadata HTTP 200 and sampled
 bytes are not a complete download; verify all selected streams and report any required
 local merge separately. Do not silently use the V2 route or direct downloading to bypass
-missing proxy, verification or candidate-service prerequisites.
+missing proxy or exit-verification prerequisites.
 
 ## Caption workflow
 
-Treat `get_video_captions` as a request that may create a paid job, even though it
-uses GET. The executor enforces side effects for this operation. First omit
+Treat `get_video_captions` as a request that may create a paid job. The executor enforces side effects for this operation regardless of whether you send unified `POST` + `body` or legacy `GET` + `query`. First omit
 `language_code` to obtain available languages; choose an actual returned language
 when requesting content. A synchronous response does not validate the async path.
 
@@ -104,14 +106,14 @@ with the existing job instead of creating another one.
 ```json
 {
   "original_request": "<用户原始字幕需求>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/youtube/web_v2/get_video_captions_result",
-  "query": {"job_id": "<returned job_id>", "format": "srt"}
+  "body": {"job_id": "<returned job_id>", "format": "srt"}
 }
 ```
 
-The result query is explicitly zero-priced in this frozen catalog; real free
-billing still requires current configuration/usage evidence. The shared executor
+The result query is listed as zero-priced in the catalog; confirm live billing through `/api/pricing` or usage evidence when needed. The shared executor
 marks it read-only, spaces waiting queries by at least 2 seconds, and preserves a
 maximum of 10 query attempts / 60 seconds per job in the same record. Retries count
 toward those limits. On `poll_budget_exhausted`, preserve the job and report waiting;
@@ -122,7 +124,7 @@ Only completed/ready output with verified final content is a result. A failed jo
 remains a failure with its original ID and report. A timeout or uncertain creation
 is not permission to resubmit. A completed empty/no-caption response may still be
 charged; do not infer free usage from HTTP 200 or an empty list. This workflow
-is separate from the LinkedIn task workflow in the second-batch guide.
+is separate from the LinkedIn task workflow in the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md).
 
 ## Pagination
 

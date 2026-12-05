@@ -1,8 +1,8 @@
 ---
 name: tikin-tiktok
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理 TikTok 链接与数据，获取视频、用户资料、作品列表，搜索内容，并查询趋势、广告洞察、创作者分析、评论关键词和商店搜索结果。用户提供 TikTok 链接或任务针对该平台时使用；覆盖 App-V3、Ads、Creator、Analytics 与 Shop 接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理 TikTok 链接与数据，获取视频、用户资料、作品列表，搜索内容，并查询趋势、广告洞察、创作者分析、评论关键词和商店搜索结果。用户提供 TikTok 链接或任务针对该平台时使用；覆盖 App-V3、Ads、Creator、Analytics 与 Shop 接口。
 ---
 
 # TikTok (via tikin)
@@ -25,9 +25,7 @@ Deep coverage of TikTok. For exhaustive endpoints use `tikin-endpoint-discovery`
 (`tikin-find-endpoint "<goal>" --platform tiktok`). For outcomes (download, analyze a creator,
 trends), hand off to the task skills noted below.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, enum constraints, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -58,35 +56,34 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| One video | `GET /api/v1/tiktok/app/v3/fetch_one_video` | `aweme_id` |
-| Video by share URL | `GET /api/v1/tiktok/app/v3/fetch_one_video_by_share_url` | `share_url` |
-| User profile | `GET /api/v1/tiktok/app/v3/handler_user_profile` | `sec_user_id` \| `unique_id` |
-| User's videos | `GET /api/v1/tiktok/app/v3/fetch_user_post_videos` | `sec_user_id`, `max_cursor`, `count` |
-| Video search | `GET /api/v1/tiktok/app/v3/fetch_video_search_result` | `keyword`, `offset`, `count`, `sort_type`, `publish_time` |
-| User search | `GET /api/v1/tiktok/app/v3/fetch_user_search_result` | `keyword`, `offset`, `count` |
-| Video comments | `GET /api/v1/tiktok/app/v3/fetch_video_comments` | `aweme_id`, `cursor`, `count` |
-| Hashtag video list | `GET /api/v1/tiktok/app/v3/fetch_hashtag_video_list` | `ch_id`, `cursor`, `count` |
+| One video | `POST /api/v1/tiktok/app/v3/fetch_one_video` | `aweme_id` |
+| Video by share URL | `POST /api/v1/tiktok/app/v3/fetch_one_video_by_share_url` | `share_url` |
+| User profile | `POST /api/v1/tiktok/app/v3/handler_user_profile` | `sec_user_id` \| `unique_id` |
+| User's videos | `POST /api/v1/tiktok/app/v3/fetch_user_post_videos` | `sec_user_id`, `max_cursor`, `count` |
+| Video search | `POST /api/v1/tiktok/app/v3/fetch_video_search_result` | `keyword`, `offset`, `count`, `sort_type`, `publish_time` |
+| User search | `POST /api/v1/tiktok/app/v3/fetch_user_search_result` | `keyword`, `offset`, `count` |
+| Video comments | `POST /api/v1/tiktok/app/v3/fetch_video_comments` | `aweme_id`, `cursor`, `count` |
+| Hashtag video list | `POST /api/v1/tiktok/app/v3/fetch_hashtag_video_list` | `ch_id`, `cursor`, `count` |
 | Trending hashtags | `POST /api/v1/tiktok/ads/get_trends_hashtag_list` | `time_range`, `country_code`, `page` |
 | Hashtag detail | `POST /api/v1/tiktok/ads/get_trends_hashtag_detail` | `hashtag_id`, `country_code` |
 | Creator video analytics | `POST /api/v1/tiktok/creator/get_video_analytics_summary` | JSON body |
-| Comment keywords | `GET /api/v1/tiktok/analytics/fetch_comment_keywords` | `item_id` |
-| Product detail | `GET /api/v1/tiktok/shop/web/fetch_product_detail_v3` | `product_id`, `region` |
+| Comment keywords | `POST /api/v1/tiktok/analytics/fetch_comment_keywords` | `item_id` |
+| Product detail | `POST /api/v1/tiktok/shop/web/fetch_product_detail_v3` | `product_id`, `region` |
 
-The old popular-trends, sound-rank and creator-search paths are retired in this
-batch; no equivalent replacement is asserted. Ads POST parameters belong in the
-JSON body; inspect `--describe` and the migration guide before using them.
+Always inspect `--describe <path>` and the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) before calling Ads, Creator, Analytics, or Shop endpoints — some Ads routes use `body_mode: "string?"` (optional raw string body rather than a JSON object).
 
 ## Example
 
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/tiktok/app/v3/fetch_user_post_videos",
-  "query": {
+  "body": {
     "sec_user_id": "SEC_UID",
-    "count": "20",
-    "max_cursor": "0"
+    "count": 20,
+    "max_cursor": 0
   }
 }
 ```

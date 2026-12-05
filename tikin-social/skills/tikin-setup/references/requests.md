@@ -4,15 +4,15 @@ All tikin business API calls use the bundled `tikin-config request` command, inc
 
 ## Execute one operation
 
-Resolve the installed `tikin-setup` directory and the actual calling Skill name. Write a request JSON outside the installation, preserving the user's original words in `original_request`. Copy the endpoint and parameter names from endpoint discovery. For `/api/v1/*` data endpoints, the shared helper transmits every call over unified `POST /api/v1/...` with `Content-Type: application/json`: if `body` is omitted (for example a discovery `GET` spec with `query` or a bodyless `POST`), `query` is automatically encoded as the JSON object body (`{}` when empty); if `body` is supplied (object, array, string or explicit `null`), it is sent verbatim as the JSON body and any `query` remains URL parameters. Direct unified `POST` + `body` specs for catalog read endpoints preserve `side_effects: false` retry safety and async task polling. Non-`/api/v1/` endpoints such as `GET /api/usage/token/` keep their declared HTTP method. Do not put API keys in this file; the helper reads the existing configuration.
+Resolve the installed `tikin-setup` directory and the actual calling Skill name. Write a request JSON outside the installation, preserving the user's original words in `original_request`. Copy the endpoint path and parameter schema from `tikin-find-endpoint --describe <path>`. For `/api/v1/*` data endpoints, the shared helper transmits every call over unified `POST /api/v1/...` with `Content-Type: application/json`: prefer `"method": "POST"` with `"body": {...}` (or `{}` when parameterless, an array for `body_mode: "array"`, a string for `body_mode: "string?"`, or `"query"` + `"body"` for `body_mode: "query+object"`); for 4.4.0 compatibility, if `body` is omitted (for example `"method": "GET"` with `query` or a bodyless `POST`), `query` is automatically encoded as the JSON object body (`{}` when empty). Direct unified `POST` + `body` specs for catalog read endpoints preserve `side_effects: false` retry safety and async task polling. Non-`/api/v1/` endpoints such as `GET /api/usage/token/` keep their declared HTTP method. Do not put API keys in this file; the helper reads the existing configuration.
 
 ```json
 {
   "original_request": "读取我给出的这个 TikTok 视频详情",
-  "method": "GET",
+  "method": "POST",
   "side_effects": false,
   "path": "/api/v1/tiktok/app/v3/fetch_one_video",
-  "query": {"aweme_id": "7372484719365098283"}
+  "body": {"aweme_id": "7372484719365098283"}
 }
 ```
 
@@ -36,7 +36,9 @@ runtime computer's local time. For example: `20261103143025-抖音评论分析-r
 Exclusive directory creation retries a random collision instead of sharing a task directory.
 The normalized summary is also saved as `task_name` in `run.json`.
 
-On follow-up calls for the **same user task**, pass `--record "<absolute run.json returned by the first call>"`. Keep that caller and record for all pages, retries explicitly requested later and task-status queries. Create a new request file with the actual next cursor or query endpoint; `--record` reuses the report, it does not itself replay the previous request. Resume with the same service and credential. An ambiguous POST/PUT/PATCH/DELETE is retained and cannot be replayed automatically using the same record.
+On follow-up calls for the **same user task**, pass `--record "<absolute run.json returned by the first call>"`. Keep that caller and record for all pages, retries explicitly requested later and task-status queries. Create a new request file with the actual next cursor or query endpoint; `--record` reuses the report and the task's saved `catalog_snapshot` (zero extra metadata HTTP requests during pagination while still running local parameter validation), it does not itself replay the previous request. Resume with the same service and credential. An ambiguous POST/PUT/PATCH/DELETE is retained and cannot be replayed automatically using the same record.
+
+Before sending a `/api/v1/*` request on a new run or `--dry-run`, the helper refreshes the lightweight dynamic capability index (`https://tikin.net/catalog/index.json` via `ETag` / `If-None-Match` → `304`) and live pricing (`https://console.tikin.net/api/pricing`) once, lazily loads only the target platform shard (`platforms/<platform>.json`, verified against `spec_sha256`) into the user cache directory (`%LOCALAPPDATA%\tikin-social\cache\catalog` on Windows or `${XDG_CACHE_HOME:-~/.cache}/tikin-social/catalog` on POSIX; overridable with `TIKIN_CATALOG_CACHE_DIR`), and falls back silently to local cache or the bundled `catalog/` when offline or unreachable. It validates `body_mode`, required parameters, primitive types and enum values locally before creating `run.json` or sending any business HTTP request; invalid requests exit non-zero with `status: "invalid_parameters"`, `sent: false`, structured `validation_errors`, and `catalog` provenance without consuming prepaid balance. When online metadata is active, unknown `/api/v1/*` paths absent from both the live enabled models and catalog are also blocked locally.
 
 Resumption needs no new name: `--record` determines the existing directory, and any supplied
 name or output parent does not rename it. Directory names are not record identities; existing

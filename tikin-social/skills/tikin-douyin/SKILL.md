@@ -1,8 +1,8 @@
 ---
 name: tikin-douyin
 metadata:
-  version: "4.2.3"
-description: v4.2.3｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
+  version: "4.3.0"
+description: v4.3.0｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
 ---
 
 # Douyin / 抖音 (via tikin)
@@ -24,9 +24,7 @@ description: v4.2.3｜通过 Tikin 处理抖音链接与数据，获取视频、
 Deep coverage of Douyin. Exhaustive endpoints via the `tikin-endpoint-discovery` skill:
 `tikin-find-endpoint "<goal>" --platform douyin`.
 
-Before constructing a changed request, read the [first-batch contract and migration guide](../tikin-endpoint-discovery/references/first-batch.md) and use the discovery CLI's `--describe` output for its exact method, body shape and constraints. Candidate catalog content requires the matching service release before live use.
-
-For selected new queries, read the [second-batch workflow guide](../tikin-endpoint-discovery/references/second-batch.md) before constructing a request. It records exact cohort scope, platform-specific inputs, pagination, Cookie prerequisites, prices and candidate limitations; LinkedIn task creation uses its shared asynchronous workflow.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, Cookie prerequisites, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -62,20 +60,20 @@ discovery.)
 
 | Goal | Method + path | Key params |
 |---|---|---|
-| One video | `GET /api/v1/douyin/app/v3/fetch_one_video_v2` | `aweme_id` |
-| Video by share URL | `GET /api/v1/douyin/app/v3/fetch_one_video_by_share_url` | `share_url` |
-| User profile | `GET /api/v1/douyin/app/v3/handler_user_profile` | `sec_user_id` |
-| User's videos | `GET /api/v1/douyin/app/v3/fetch_user_post_videos` | `sec_user_id`, `max_cursor`, `count` |
-| Video comments | `GET /api/v1/douyin/app/v3/fetch_video_comments` | `aweme_id`, `cursor`, `count` |
+| One video | `POST /api/v1/douyin/app/v3/fetch_one_video_v2` | `aweme_id` |
+| Video by share URL | `POST /api/v1/douyin/app/v3/fetch_one_video_by_share_url` | `share_url` |
+| User profile | `POST /api/v1/douyin/app/v3/handler_user_profile` | `sec_user_id` |
+| User's videos | `POST /api/v1/douyin/app/v3/fetch_user_post_videos` | `sec_user_id`, `max_cursor`, `count` |
+| Video comments | `POST /api/v1/douyin/app/v3/fetch_video_comments` | `aweme_id`, `cursor`, `count` |
 | Video search | `POST /api/v1/douyin/search/fetch_video_search_v2` | body: `keyword`, `cursor`, `sort_type`, `publish_time` |
 | User search | `POST /api/v1/douyin/search/fetch_user_search_v2` | body: `keyword`, `cursor` |
 | General search | `POST /api/v1/douyin/search/fetch_general_search_v2` | body: `keyword`, `cursor`, `sort_type` |
 
-The owning-account collection operation is now
+The owning-account collection operation is
 `POST /api/v1/douyin/web/fetch_user_collects_videos`, with `collects_id` and
 `cookie` required in its JSON body. Obtain the authorized account Cookie through
 the existing private configuration workflow; do not echo it or claim a public
-collection ID alone is sufficient. The shared migration guide contains the example.
+collection ID alone is sufficient. See the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and `--describe` for exact schemas (including `body_mode: "string?"` on `douyin/web/fetch_query_user`).
 
 ## Example
 
@@ -83,6 +81,7 @@ collection ID alone is sufficient. The shared migration guide contains the examp
 {
   "original_request": "<用户原始需求原文>",
   "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/douyin/search/fetch_video_search_v2",
   "body": {
     "keyword": "美食"
@@ -93,9 +92,10 @@ collection ID alone is sufficient. The shared migration guide contains the examp
 ```json
 {
   "original_request": "<用户原始需求原文>",
-  "method": "GET",
+  "method": "POST",
+  "side_effects": false,
   "path": "/api/v1/douyin/app/v3/fetch_one_video_v2",
-  "query": {
+  "body": {
     "aweme_id": "7637462264047710705"
   }
 }

@@ -247,7 +247,12 @@ def feedback(record, state):
     for index, event in enumerate(state['events'], 1):
         public += f"| {index} | {event['stage']} | {event['http_status'] if event['http_status'] is not None else '未知'} |\n"
     public += '\n请补充不含私密输入的复现步骤，人工检查后提交：https://github.com/cookaihq/aihub-marketplace/issues/new\n不复制本地报告的原始需求、响应、素材链接或定位 ID。本草稿未自动发送。\n'
-    atomic_write(diagnostic, json.dumps({key: value for key, value in state.items() if key not in ('binding', 'pending_write', 'pending_writes')}, ensure_ascii=False, indent=2) + '\n')
+    diagnostic_state = {key: value for key, value in state.items() if key not in ('binding', 'pending_write', 'pending_writes')}
+    if isinstance(diagnostic_state.get('catalog_snapshot'), dict):
+        diagnostic_state['catalog_snapshot'] = {
+            k: v for k, v in diagnostic_state['catalog_snapshot'].items() if k != 'platform_hashes'
+        }
+    atomic_write(diagnostic, json.dumps(diagnostic_state, ensure_ascii=False, indent=2) + '\n')
     atomic_write(draft, public)
     atomic_write(report, content)
     artifacts = {'error_report': str(report), 'diagnostic': str(diagnostic), 'issue_draft': str(draft), 'record': str(record)}
