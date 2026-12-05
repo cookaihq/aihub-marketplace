@@ -10,7 +10,7 @@ import { generate, resume, failureInfo, TaskPersistenceError } from './workflow.
 import { bindDiagnosticRecord } from './diagnostics.js';
 import { recoverAudioUpload, runTranscription } from './audioRun.js';
 import { createTask, participate } from './taskInfo.js';
-import { diagnoseUnavailableModel, generationModelAvailable } from './models.js';
+import { canAttemptModelExecution, diagnoseUnavailableModel, generationModelAvailable } from './models.js';
 function canonical(value) {
     if (Array.isArray(value))
         return `[${value.map(canonical).join(',')}]`;
@@ -90,6 +90,8 @@ async function available(client, candidate) {
         return undefined;
     try {
         const pricing = await client.getPricing();
+        if (canAttemptModelExecution(live, pricing, candidate.model, candidate.params ?? {}))
+            return undefined;
         const diag = diagnoseUnavailableModel(candidate.model, pricing.models.get(candidate.model), live);
         if (diag)
             return `${diag.reason} ${diag.next_step}`;
