@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "4.4.0"
-description: v4.4.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "4.4.1"
+description: v4.4.1｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -139,11 +139,19 @@ At most 3 attempts are allowed in a transient failure sequence for verified read
 fallback backoff. Set `side_effects: false` when constructing a verified read. Valid numeric/date Retry-After
 is honored in full and persists across processes. A wait beyond the time budget returns
 `cooldown` with the next allowed time. Temporary connection errors, HTTP 429/5xx and
-recognized temporary JSON business errors share this limit. For HTTP 400, the helper requires
-Tikin's JSON `detail.message` to start with `Request failed. Please retry.` and include
-`You won't be charged for this request.` An explicit validation error takes precedence.
-Other HTTP 400 responses, HTTP 422, and parameter, authentication, permission, balance,
-certificate and terminal task errors stop. Unknown operations and
+recognized temporary JSON business errors share this limit. For HTTP 400 on verified reads, the
+helper recognizes both structured temporary uncharged failures (`error.code == "fetch_failed"` or
+`error.retryable: true` with `error.charged` not true) and legacy `detail.message` starting with
+`Request failed. Please retry.` and containing `You won't be charged for this request.`. Explicit
+validation or client parameter errors (`error.code == "invalid_request"`, `invalid_parameter`,
+`validation_error`), charged HTTP 400 responses, other HTTP 400/422 responses, and authentication,
+permission, balance, certificate and terminal task errors stop without retry. The 11 verified
+read-only WeChat MP `wechat_mp/v2/fetch_*` endpoints are eligible for replay-safe retry when
+`side_effects: false`. For WeChat MP article details, prefer `wechat_mp/v2/fetch_article_detail_h5`
+(same `$0.01` per call, more stable during sequential batches); if sequential calls to
+`wechat_mp/v2/fetch_article_detail` (~50+ articles) encounter consecutive uncharged `HTTP 400`
+(`fetch_failed`) responses, switch to `wechat_mp/v2/fetch_article_detail_h5` or cool down
+**60–90 seconds** before retrying. Unknown operations and
 GET calls that may create tasks retain write protection; only DNS failure or connection
 refusal proves nothing was sent. An ambiguous result preserves the original record and
 must not be replayed. Use an existing task's query if available.

@@ -36,6 +36,22 @@ LINKEDIN_CREATES = frozenset(
 LINKEDIN_STATUS = LINKEDIN_PREFIX + 'get_task_status'
 LINKEDIN_RESULT = LINKEDIN_PREFIX + 'get_task_result'
 
+# Explicitly verified read-only endpoints whose underlying wire method is POST.
+# Keep this allowlist narrow; never blanket-mark arbitrary POST endpoints read-only.
+VERIFIED_READ_ENDPOINTS = frozenset((
+    'wechat_mp/v2/fetch_account_articles',
+    'wechat_mp/v2/fetch_account_profile',
+    'wechat_mp/v2/fetch_account_services',
+    'wechat_mp/v2/fetch_article_ad',
+    'wechat_mp/v2/fetch_article_comments',
+    'wechat_mp/v2/fetch_article_detail',
+    'wechat_mp/v2/fetch_article_detail_h5',
+    'wechat_mp/v2/fetch_article_stats',
+    'wechat_mp/v2/fetch_article_stats_h5',
+    'wechat_mp/v2/fetch_comment_replies',
+    'wechat_mp/v2/fetch_related_articles',
+))
+
 # ADR 0006 named network & cache constants:
 # Lightweight (<1 MB) public metadata and pricing GET requests use a 10s per-request timeout
 # and 25s wall-clock budget (up to 3 attempts, 1s/2s backoff) so offline or jittery environments
@@ -47,7 +63,7 @@ CATALOG_BUDGET_SECONDS = 25.0
 CATALOG_MAX_ATTEMPTS = 3
 CATALOG_BACKOFF_SECONDS = (1.0, 2.0)
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
-USER_AGENT = 'tikin-social/4.5.0'
+USER_AGENT = 'tikin-social/4.5.1'
 
 BUNDLED_CATALOG_DIR = Path(__file__).resolve().parents[2] / 'tikin-endpoint-discovery' / 'references' / 'catalog'
 SAFE_PLATFORM_RE = re.compile(r'^[a-z0-9_]{1,40}$')
@@ -582,6 +598,11 @@ def load_platform_shard(
     return None, 'unavailable', None
 
 
+def _is_verified_read_endpoint(path_or_id: str) -> bool:
+    ep_id = path_or_id.strip().removeprefix('/api/v1/').lstrip('/')
+    return ep_id in VERIFIED_READ_ENDPOINTS
+
+
 def _normalize_endpoint_path(path_or_id: str) -> str:
     value = path_or_id.strip()
     if not value.startswith('/'):
@@ -706,7 +727,7 @@ def search_endpoints(
             'online_enabled': online_enabled,
             'required': row.get('req', []),
             'param_count': row.get('pc', 0),
-            'side_effects': bool(row.get('se', True)),
+            'side_effects': False if _is_verified_read_endpoint(ep_id) else bool(row.get('se', True)),
             **({'query_keys': row['qk']} if 'qk' in row else {}),
             **({'workflow': row['wf']} if 'wf' in row else {}),
         })
@@ -727,10 +748,11 @@ def search_endpoints(
 
 
 def _build_request_file_example(endpoint_spec: dict[str, Any]) -> dict[str, Any]:
+    ep_key = str(endpoint_spec.get('path') or endpoint_spec.get('id') or '')
     example: dict[str, Any] = {
         'original_request': '<用户原始需求原文>',
         'method': 'POST',
-        'side_effects': bool(endpoint_spec.get('side_effects', True)),
+        'side_effects': False if _is_verified_read_endpoint(ep_key) else bool(endpoint_spec.get('side_effects', True)),
         'path': endpoint_spec['path'],
         'body': endpoint_spec.get('request_example', {}),
     }
@@ -800,7 +822,7 @@ def describe_endpoint(
         'online_enabled': online_enabled,
         'enable_groups': enable_groups,
         'rate_limit': endpoint_spec.get('rate_limit'),
-        'side_effects': bool(endpoint_spec.get('side_effects', True)),
+        'side_effects': False if _is_verified_read_endpoint(ep_id) else bool(endpoint_spec.get('side_effects', True)),
         'required_parameters': required_params,
         'parameters': params,
         'request_example': endpoint_spec.get('request_example', {}),
@@ -866,6 +888,8 @@ def is_read_operation(path: str, snapshot: dict[str, Any] | None = None) -> bool
         return False
     if path in (CAPTION_RESULT, LINKEDIN_STATUS, LINKEDIN_RESULT):
         return True
+    if _is_verified_read_endpoint(path):
+        return True
     entry = _lookup_index_entry(path, snapshot)
     return bool(entry is not None and entry.get('se') is False)
 
@@ -875,6 +899,8 @@ def side_effects(path: str, method: str, snapshot: dict[str, Any] | None = None)
         return True
     if path in (CAPTION_RESULT, LINKEDIN_STATUS, LINKEDIN_RESULT):
         return False
+    if _is_verified_read_endpoint(path):
+        return None
     entry = _lookup_index_entry(path, snapshot)
     if entry is not None:
         if entry.get('se') is False:

@@ -143,6 +143,49 @@ class CatalogContractTests(unittest.TestCase):
         self.assertNotIn('https://your-api.com/', json.dumps(export_desc))
         self.assertEqual(export_desc['body_mode'], 'object')
 
+    def test_verified_read_endpoints_allowlist_covers_exact_eleven_wechat_mp_endpoints(self):
+        scripts_dir = str(ROOT / 'skills/tikin-setup/scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import catalog
+
+        expected = frozenset((
+            'wechat_mp/v2/fetch_account_articles',
+            'wechat_mp/v2/fetch_account_profile',
+            'wechat_mp/v2/fetch_account_services',
+            'wechat_mp/v2/fetch_article_ad',
+            'wechat_mp/v2/fetch_article_comments',
+            'wechat_mp/v2/fetch_article_detail',
+            'wechat_mp/v2/fetch_article_detail_h5',
+            'wechat_mp/v2/fetch_article_stats',
+            'wechat_mp/v2/fetch_article_stats_h5',
+            'wechat_mp/v2/fetch_comment_replies',
+            'wechat_mp/v2/fetch_related_articles',
+        ))
+        self.assertEqual(catalog.VERIFIED_READ_ENDPOINTS, expected)
+
+        wechat_search = json.loads(self.run_cli('--platform', 'wechat_mp', '--limit', '50', '--json').stdout)
+        self.assertEqual(len(wechat_search['results']), 11)
+        self.assertTrue(all(row['side_effects'] is False for row in wechat_search['results']))
+
+        for ep_id in sorted(expected):
+            path = f'/api/v1/{ep_id}'
+            with self.subTest(path=path):
+                self.assertTrue(catalog.is_read_operation(path))
+                self.assertIsNone(catalog.side_effects(path, 'POST'))
+                desc = self.describe(path)
+                self.assertFalse(desc['side_effects'])
+                self.assertFalse(desc['request_file_example']['side_effects'])
+
+        for write_like in (
+            '/api/v1/xiaohongshu/pgy/get_note_components',
+            '/api/v1/youtube/web_v2/get_video_streams_v3',
+        ):
+            with self.subTest(write_like=write_like):
+                self.assertFalse(catalog.is_read_operation(write_like))
+                self.assertTrue(catalog.side_effects(write_like, 'POST'))
+                self.assertTrue(self.describe(write_like)['side_effects'])
+
 
 if __name__ == '__main__':
     unittest.main()

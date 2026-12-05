@@ -1,8 +1,8 @@
 ---
 name: tikin-xiaohongshu
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
 ---
 
 # Xiaohongshu / RedNote / 小红书 (via tikin)
@@ -107,6 +107,7 @@ Do not add an outer retry loop or resubmit an unknown operation.
 
 ## Red flags
 
-- Many App-V2 endpoints accept a `share_text` (the shared note text/URL) as an alternative to ids
-  — pass whichever you have.
+- **`share_text` 只传纯净 URL**：当用户提供 App 分享文案时，先从中提取纯净 URL（支持 `xiaohongshu.com`、`xhslink.cn`、`xhslink.com` 短链）再填入 `share_text`，不要把整段中文分享文案直接传入（共享请求助手在发送前也会做兜底提取）。
+- **`note_id` 与 `share_text` 二选一，未用字段直接省略**：不要同时发送 `"note_id": ""` 或 `"share_text": ""` 空字符串，否则容易直接触发参数错误。
+- **短链按图文/视频类型回退**：对于 `xhslink.cn` / `xhslink.com` 等无法事先预判图文还是视频类型的短链，先调用 `xiaohongshu/app_v2/get_image_note_detail` 若返回未扣费 `HTTP 400`（`fetch_failed` 或疑似笔记类型不匹配），应回退调用一次 `xiaohongshu/app_v2/get_video_note_detail`（反之亦然），不要仅因首个端点返回 400 就放弃采集。
 - Comment paging needs both `cursor` and `index`.

@@ -104,5 +104,5 @@ Studio 3.0.1 与 Tikin 4.0.1 修复首次配置保存并显示实际字段名，
 | 目标 | 版本 | Release |
 |---|---|---|
 | aihub-studio | 8.0.0 | [aihub-studio/v8.0.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/aihub-studio%2Fv8.0.0) |
-| tikin-social | 4.5.0 | [tikin-social/v4.5.0](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.5.0) |
+| tikin-social | 4.5.1 | [tikin-social/v4.5.1](https://github.com/cookaihq/aihub-marketplace/releases/tag/tikin-social%2Fv4.5.1) |
 <!-- release-table:end -->

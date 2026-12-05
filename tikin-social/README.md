@@ -1,5 +1,13 @@
 # tikin Social
 
+## 4.5.1 临时 400 重试适配与小红书·公众号调用优化
+
+- **新旧可重试未扣费 HTTP 400 兼容与脱敏**：`tikin-config request` 现同时识别新版 `error.code == "fetch_failed"`（或 `error.retryable: true` 且 `charged` 非 `true`）以及旧版未扣费可重试 `HTTP 400`，对已验证只读接口自动执行有限退避重试；参数错误（`invalid_request` 等）与已扣费 `400` 保持立即停止，并持续过滤外部支持群邀请链接。
+- **发送前轻量参数规范化**：对 `/api/v1/*` JSON 对象体自动从混有中文分享文案的 `share_text` / `share_url` / `url` 提取纯净 URL，并在存在其他非空字段时自动省略空字符串可选定位键（如 `"note_id": ""`）。
+- **微信公众号只读白名单与调用指引**：11 个已验证只读的 `wechat_mp/v2/fetch_*` 接口现标为只读查询（`side_effects: false`），可使用有界自动重试；微信公众号文章详情建议优先选用 `wechat_mp/v2/fetch_article_detail_h5`，小红书短链支持图文/视频详情端点回退。
+
+Windows 原生 159 项自动化行为测试（0 跳过）、结构/清单校验与 17 项官方/工作区 Schema 校验全部通过；Codex `0.172.0` 在隔离 `CODEX_HOME` 原生安装 `4.5.1`（17 Skill、`status: "verified"`）并完成 `workspace-write` 离线沙箱与本机回环桩验证（`fetch_failed` 400 重试恢复、外部支持群链接脱敏、小红书分享文案清洗与公众号只读白名单，0 付费业务调用）。Claude Code / WorkBuddy 按规则未实测；macOS 待验。
+
 ## 4.5.0 动态能力与参数目录及调用前参数校验
 
 端点发现与共享请求工具现已接入 Tikin 两层动态能力与参数目录（轻量索引 `https://tikin.net/catalog/index.json` + 按平台懒加载 `platforms/<platform>.json`）以及实时计费接口 `https://console.tikin.net/api/pricing`，以 `ETag` / `If-None-Match`（`304` 零字节命中）维护用户本地缓存，离线或无外网环境自动静默降级至本地缓存或随包内置的两层 `catalog/`（移除旧版 5.2 MB 冻结 `openapi.json` 及历史差异清单）。
