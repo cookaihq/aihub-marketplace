@@ -35,11 +35,11 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 - **三源实时交集**：在线模式融合 `GET /pricing/data/index.json`（含 `workflow` 与 `pricingRules`）、`GET /api/pricing`（实时启用分组与倍率）与 `GET /v1/models`（当前 Key 可见清单）。只有同时满足 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 的模型才可执行。
 - **离线降级链**：本地磁盘缓存 TTL 15 分钟（带 ETag），断网时依次降级为 `fresh_cache → stale_cache → bundled_fallback`（随包 `catalog/fallback-index.json`）；`plan` 默认允许离线缓存，加 `--refresh-catalog` 强制刷新线上数据。
 - **全 7 种计费口径估算（`estimated_cost_usd`）**：
-  1. `per_second`：支持 `output`（Seedance）、`input`（Scribe / Audio Isolation / Dubbing）、`output_plus_reference_video`（MiniMax H3：输出时长 + 全部参考视频输入时长之和）；支持 `tier_override`（如 Seedance 2.5/2.0 传入 `video_urls` 自动切换 `_ref_video` 高档单价）。
-  2. `per_call`：支持 `multiplier`（如 Suno `max_mode: true` × 2）与 2 首部分折算提示；自动对存在按秒与按次双变体的族（`seedance-2.5` vs `seedance-2.5-c`、`minimax-h3` vs `minimax-h3-c`）输出同口径价格对比并标注拐点。
-  3. `per_credit`：按 `creditUnitPriceUsd × (baseCreditsByTier[tier] × (perOutputImage ? n : 1) + sum(surcharges))` 计算（覆盖 Kling 4.0、Midjourney）。
-  4. `per_token` / `per_character` / `per_page` / `free`：按 Unicode 字符数/页数/token 或免费（`$0`）计算。
-- **分组倍率区间与免责声明**：`Auto` Key 同时输出「最低优惠组估算」与「标准/兜底组估算」区间，并固定附带 `is_estimate: true` 与「仅供参考，最终扣费以服务端账单为准，任务失败全额退还」。若检测到当前 Key 绑定即将退役分组（`default`/`Official`/`Enterprise`）或缺少目标模型分组，主动提示使用 `aihub-setting` 迁移至 `Auto`。
+  1. `per_second`：支持 `output`（Seedance / Wan / Gemini Omni / FLUX 视频）、`input`（Scribe / Audio Isolation / Dubbing）、`output_plus_reference_video`（MiniMax H3 & Wan 3.0：输出时长 + 全部参考视频输入时长之和）；支持非下划线及前缀/独立 `tier_override`（如 Seedance `_ref_video`、`flux-3-video` `draft`/`extend_<res>`）。
+  2. `per_call`：支持多图张数叠加、`multiplier`（如 Suno `max_mode: true` × 2）、参考图附加费（`seedream-5.5` 每图每张加 `$0.012`、`grok-imagine-image-2.0` `low`/`medium` 画质与每图 `$0.01`）、`billing_plugin_variants` 多通道独立估价（如 `seedream-5.5` 在 `seedream-cheap` 单张 1.5K/2K/4K PNG 按 `$0.028/次`，`1k`/`jpeg`/`transparent`/多图批量自动回退 `bytedance`），以及 2 首部分折算提示与按秒/-c 按次对比。
+  3. `per_credit`：支持按图积分（Kling 4.0 生图、Midjourney）与按秒视频积分（Kling 4.0 视频 × 时长、`omni-video` 含视频/主体输入 `0.6x` 系数及 `1080p`/`4k` `hdr` 附加费）。
+  4. `per_token` / `per_character` / `per_page` / `free`：按 Unicode 字符数/页数/token（含 `gemini-3*` 与 `mai-image-2.7*`）或免费（`$0`）计算。
+- **分组倍率区间与免责声明**：`Auto` Key 同时输出「最低优惠组估算」与「标准/兜底组估算」区间，并固定附带 `is_estimate: true` 与「仅供参考，最终扣费以服务端账单为准，任务失败全额退还」。若检测到当前 Key 绑定已下线分组（`image`/`seedance` 等）、即将退役分组（`default`/`Official`/`Enterprise`）或缺少目标模型分组，主动提示使用 `aihub-setting` 迁移至 `Auto`。
 
 ### 多步动作链与有状态实体衔接
 
@@ -70,17 +70,18 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 
 | `operation` | 输入与用途 | 默认 V3 / 原生选型与关键契约 |
 | --- | --- | --- |
-| `image-generate` | 提示词，文生图 | 默认 `gpt-image-2.6-flare` / `sunburst`；亦支持 `gemini-nano-banana-2.1`、`gemini-3.1-flash-image-preview` / `3-pro-image-preview`、`kling-4.0/*`、`midjourney/imagine` |
-| `image-edit` | 提示词 + `inputs.images`，可选 `mask` | 默认 `gpt-image-2.6-flare` / `sunburst`（**已开放 2.6 多图/遮罩编辑与 SVG/GIF 输出**），2.5 可作为配置备选；也支持 Gemini / Midjourney / Kling 4.0 编辑 |
-| `video-text` / `video-start-frame` / `video-reference` | 文字 / 固定首帧图 / 多模态参考素材 | 默认扁平 V3 `seedance-2.5`（自动对比 `seedance-2.5-c`；过脸选 `-f` / `-f-c`）；亦支持 MiniMax H3 7 型号、`magi-2`、`midjourney/video` |
+| `image-generate` | 提示词，文生图 | 默认 `gpt-image-2.6-flare` / `sunburst`；亦支持 `seedream-5.5`、`flux-3.1*`/`flux-3-image*`、`mai-image-2.7*`、`grok-imagine-image-2.0`、`gemini-*`、`kling-4.0/*`、`midjourney/imagine` |
+| `image-edit` | 提示词 + `inputs.images`，可选 `mask` | 默认 `gpt-image-2.6-flare` / `sunburst`（**已开放 2.6 多图/遮罩编辑与 SVG/GIF 输出**）；也支持 Seedream / FLUX / Grok / MAI / Gemini / Midjourney / Kling 编辑 |
+| `image-utility` | 图层拆分或反推描述 | `seedream-5.5/layerize`（输出提取 `layers[]`）、`midjourney/describe` |
+| `video-text` / `video-start-frame` / `video-reference` | 文字 / 固定首帧图 / 多模态参考素材 | 默认扁平 V3 `seedance-2.5`（自动对比 `seedance-2.5-c`；过脸选 `-f` / `-f-c`）；亦支持 MiniMax H3 7 型号、`kling-4.0/*video*`、`wan3.0-video*`、`gemini-omni-1.2-flash*`、`flux-3-video*`、`magi-2`、`midjourney/video` |
 | `video-lipsync` | 1 个视频 + 1 个音频 | 默认 `sync-3`（仅可选 `sync_mode`）；另可选 `lipsync-2`、`lipsync-2-pro` |
-| `video-avatar` | 1 张人像 + 1 个音频（≤ 30s） | 默认 `fabric-1.0`（`720p`/`480p`，不接受提示词）；另可选 `fabric-1.0-fast` |
+| `video-avatar` | 1 张人像 + 1 个音频 | 默认 `fabric-1.0`（`720p`/`480p`，≤ 30s，不接受提示词）；另可选 `fabric-1.0-fast`、`omnihuman-2.0`（无 `resolution`，支持可选 `prompt`） |
 | `audio-tts` | `prompt` 待朗读文本 | 默认 `eleven_v4/text-to-speech`（另可选 `eleven_v4_turbo/text-to-speech`）；显式 `voice_id` 优先，否则用已配置 ElevenLabs 默认音色 |
 | `audio-dialogue` | `requirements.inputs` 有序台词数组（每段 `text` + `voice_id`） | 默认 `eleven_v4/text-to-dialogue`；不填 `prompt` |
 | `audio-transcribe` | 原录音路径或 URL 的 `inputs.audios` | 默认 `paraformer-v2` / `paraformer-8k-v2`（FLAC 分片 + V3 批量 `fetch`）；高精度单文件可选 `scribe_v3/speech-to-text` |
 | `audio-sound-effect` / `audio-isolation` / `audio-speech-to-speech` / `audio-dubbing` | 音效描述 / 待分离音频 / 源音频+目标音色 / 待配音音视频 | 对应 `eleven_text_to_sound_v3/sound-generation`、`audio-isolation`、`eleven_multilingual_sts_v2/speech-to-speech`、`dubbing` |
 | `audio-voice-design` | `requirements.voice_description` + 试听文本 | `eleven_ttv_v3/voice-design` → 全部试听选择后用 `voice-create` 保存 |
-| `music-description` / `music-lyrics` / `music-instrumental` | 音乐描述 / 完整原词 / 纯音乐风格 | 默认 `suno/music`（`mv: "chirp-v6"`）；亦支持 34 个 Suno V3 动作链、`music_v2_5/music`（V3）与 `lyria-3-pro-preview`（`gemini-native`） |
+| `music-description` / `music-lyrics` / `music-instrumental` | 音乐描述 / 完整原词 / 纯音乐风格 | 默认 `suno/music`（`mv: "chirp-v6"`）；亦支持 34 个 Suno V3 动作链、`music_v2_5/music`（V3）、`lyria-3.5`（V3）与 `lyria-3-pro-preview`（`gemini-native`） |
 
 ### 执行与继续
 

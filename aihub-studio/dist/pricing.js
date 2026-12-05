@@ -1,5 +1,6 @@
 import { measureLocalMedia } from './download.js';
 export const DEPRECATED_GROUPS = new Set(['default', 'Official', 'Enterprise']);
+export const REMOVED_GROUPS = new Set(['image', 'seedance', 'seedance-cheap', 'seedance-face']);
 const ESTIMATE_DISCLAIMER = '仅供参考，最终扣费以服务端账单为准，任务失败全额退还';
 const AUTO_SWITCH_NOTE = '若低价组不支持当前参数或临时不可用，系统可能自动切换至高一级分组';
 function roundUsd(value) {
@@ -103,12 +104,53 @@ function parseTierCall(expr) {
         return null;
     return { tierKey: m[1], body: m[2].trim() };
 }
+function splitTopLevelBy(expr, delimiter) {
+    const out = [];
+    let depth = 0;
+    let quote = null;
+    let start = 0;
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (quote) {
+            if (ch === '\\') {
+                i++;
+                continue;
+            }
+            if (ch === quote)
+                quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === '(' || ch === '[' || ch === '{')
+            depth++;
+        else if (ch === ')' || ch === ']' || ch === '}')
+            depth--;
+        else if (ch === delimiter && depth === 0) {
+            out.push(expr.slice(start, i).trim());
+            start = i + 1;
+        }
+    }
+    out.push(expr.slice(start).trim());
+    return out.filter(Boolean);
+}
 function parseUsageRate(body) {
     const clean = stripOuterParens(body);
     const fixedMatch = /^fixed\s*\(\s*(\d+(?:\.\d+)?)\s*\)$/.exec(clean);
     if (fixedMatch)
         return { kind: 'call', price: Number(fixedMatch[1]), unit: '次' };
-    const factors = clean.split('*').map(stripOuterParens);
+    const addTerms = splitTopLevelBy(clean, '+');
+    if (addTerms.length > 1) {
+        for (const term of addTerms) {
+            const parsed = parseUsageRate(term);
+            if (parsed)
+                return parsed;
+        }
+        return null;
+    }
+    const factors = splitTopLevelBy(clean, '*').map(stripOuterParens);
     let rate = 1;
     let hasNumber = false;
     const vars = [];
@@ -123,9 +165,20 @@ function parseUsageRate(body) {
             vars.push(um[1]);
             continue;
         }
+        const innerAdd = splitTopLevelBy(f, '+');
+        if (innerAdd.length > 1) {
+            const constTerm = innerAdd.map(stripOuterParens).find(t => /^\d+(?:\.\d+)?$/.test(t));
+            if (constTerm) {
+                rate *= Number(constTerm);
+                hasNumber = true;
+                continue;
+            }
+        }
         return null;
     }
     if (!hasNumber || !vars.length)
+        return null;
+    if (vars.every(v => v === 'input_images'))
         return null;
     if (vars.includes('duration'))
         return { kind: 'time', price: rate, unit: 's' };
@@ -178,7 +231,37 @@ function readParamPath(params, rawPath) {
     }
     return cur;
 }
+function positiveInt(val) {
+    return typeof val === 'number' && Number.isInteger(val) && val > 0 ? val : undefined;
+}
+function positiveNum(val) {
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : undefined;
+}
+function countBracketOrEquality(params, rawPath, tierKey) {
+    const bracket = /^input\.([A-Za-z0-9_]+)\[([A-Za-z0-9_]+)=([^\]]+)\]$/.exec(rawPath);
+    if (bracket) {
+        const [, arrayField, prop, allowedRaw] = bracket;
+        const arr = params[arrayField];
+        if (!Array.isArray(arr))
+            return 0;
+        const allowed = new Set(allowedRaw.split('|'));
+        return arr.filter(item => item && typeof item === 'object' && allowed.has(String(item[prop]))).length;
+    }
+    const cond = /^input\.([A-Za-z0-9_.]+)=([A-Za-z0-9_-]+)(?:\s*\(([^)]+)\))?$/.exec(rawPath);
+    if (cond) {
+        const [, fieldPath, expectedVal, condTier] = cond;
+        if (condTier && (!tierKey || tierKey.toLowerCase() !== condTier.toLowerCase()))
+            return 0;
+        const actual = readParamPath(params, fieldPath);
+        return typeof actual === 'string' && actual.toLowerCase() === expectedVal.toLowerCase() ? 1 : 0;
+    }
+    return null;
+}
 function modifierMatches(modifier, params) {
+    const special = countBracketOrEquality(params, modifier.param);
+    if (special !== null) {
+        return modifier.when === 'present' || modifier.when === 'non_empty' ? special > 0 : Boolean(special);
+    }
     const val = readParamPath(params, modifier.param);
     if (modifier.when === 'present')
         return val !== undefined && val !== null;
@@ -191,22 +274,25 @@ function modifierMatches(modifier, params) {
     }
     return val === modifier.when;
 }
-function countSurchargeItems(surcharge, params) {
-    const match = /^input\.([A-Za-z0-9_]+)\[([A-Za-z0-9_]+)=([^\]]+)\]$/.exec(surcharge.param);
-    if (match) {
-        const [, arrayField, prop, allowedRaw] = match;
-        const arr = params[arrayField];
-        if (!Array.isArray(arr))
-            return 0;
-        const allowed = new Set(allowedRaw.split('|'));
-        return arr.filter(item => item && typeof item === 'object' && allowed.has(String(item[prop]))).length;
-    }
+function countSurchargeItems(surcharge, params, tierKey) {
+    const special = countBracketOrEquality(params, surcharge.param, tierKey);
+    if (special !== null)
+        return special;
     const val = readParamPath(params, surcharge.param);
     if (Array.isArray(val))
         return val.length;
     if (typeof val === 'number' && Number.isFinite(val) && val > 0)
         return val;
+    if (typeof val === 'string')
+        return val.trim() ? 1 : 0;
     return 0;
+}
+function resolveTierOverrideKey(baseTier, rawSuffix, liveTiers) {
+    const s = rawSuffix.replace(/^_+/, '').toLowerCase();
+    const candidates = baseTier
+        ? [`${baseTier}_${s}`, `${s}_${baseTier}`, s, `${baseTier}${rawSuffix.toLowerCase()}`]
+        : [s];
+    return candidates.find(k => liveTiers.has(k)) ?? candidates[0];
 }
 function pickReferenceTier(model, tierValue) {
     const tiers = model.referencePricing ?? [];
@@ -223,11 +309,33 @@ function pickReferenceTier(model, tierValue) {
     const p = priceOf(defaultTier);
     return typeof p === 'number' ? { price: p, label: defaultTier.name } : null;
 }
-function projectGroups(baseUsd, live, groupRatio = {}) {
+function isSeedreamHongniaoEligible(params) {
+    const res = String(params.resolution ?? '2k').toLowerCase();
+    const fmt = String(params.output_format ?? 'png').toLowerCase();
+    const bg = String(params.background ?? 'auto').toLowerCase();
+    const count = positiveInt(params.num_images ?? params.n ?? params.num_outputs) ?? 1;
+    return res !== '1k' && fmt !== 'jpeg' && bg !== 'transparent' && count === 1;
+}
+function seedreamHongniaoPrice(live) {
+    const variant = live?.billing_plugin_variants?.find(v => v?.plugin_key === 'aihub-seedream-hongniao');
+    if (!variant?.billing_expr)
+        return undefined;
+    const tiers = parseLiveBillingTiers({ ...live, billing_mode: variant.billing_mode, billing_expr: variant.billing_expr });
+    return [...tiers.values()][0]?.price;
+}
+function projectGroups(baseUsd, live, groupRatio = {}, params = {}, warnings = []) {
     const rawGroups = live?.enable_groups ?? [];
     const activeGroups = rawGroups.filter(g => !DEPRECATED_GROUPS.has(g));
-    const deprecatedOnly = rawGroups.length > 0 && activeGroups.length === 0;
-    const groupsToProject = activeGroups.length ? activeGroups : rawGroups;
+    const deprecatedOnly = rawGroups.length > 0 && activeGroups.length === 0 && rawGroups.every(g => DEPRECATED_GROUPS.has(g) || REMOVED_GROUPS.has(g));
+    const baseGroups = activeGroups.length ? activeGroups : rawGroups;
+    const hongniaoUnit = seedreamHongniaoPrice(live);
+    let groupsToProject = baseGroups;
+    if (hongniaoUnit !== undefined && baseGroups.includes('seedream-cheap') && !isSeedreamHongniaoEligible(params)) {
+        warnings.push('seedream-cheap（按次特惠 $0.028/次）不支持 1k / jpeg / transparent / num_images>1，将回退至标准分组计费。');
+        if (baseGroups.length > 1) {
+            groupsToProject = baseGroups.filter(g => g !== 'seedream-cheap');
+        }
+    }
     if (!groupsToProject.length) {
         return {
             estimated_cost_usd: roundUsd(baseUsd),
@@ -236,11 +344,14 @@ function projectGroups(baseUsd, live, groupRatio = {}) {
     const projections = groupsToProject
         .map(group => {
         const ratio = typeof groupRatio[group] === 'number' && Number.isFinite(groupRatio[group]) ? groupRatio[group] : 1;
-        return { group, ratio, estimated_cost_usd: roundUsd(baseUsd * ratio) };
+        const unitUsd = group === 'seedream-cheap' && hongniaoUnit !== undefined ? hongniaoUnit : baseUsd;
+        return { group, ratio, estimated_cost_usd: roundUsd(unitUsd * ratio) };
     })
-        .sort((a, b) => a.ratio - b.ratio);
+        .sort((a, b) => a.estimated_cost_usd - b.estimated_cost_usd || a.ratio - b.ratio);
     const minProj = projections[0];
-    const stdProj = projections.find(p => p.ratio >= 1) ?? projections.at(-1);
+    const stdProj = projections.find(p => p.group !== minProj.group && p.ratio >= 1)
+        ?? projections.find(p => p.ratio >= 1)
+        ?? projections.at(-1);
     return {
         estimated_cost_usd: minProj.estimated_cost_usd,
         min_group_estimate: minProj,
@@ -248,7 +359,7 @@ function projectGroups(baseUsd, live, groupRatio = {}) {
         ...(minProj.group !== stdProj.group ? { auto_group_note: AUTO_SWITCH_NOTE } : {}),
         ...(deprecatedOnly ? {
             deprecated_groups_only: true,
-            deprecated_groups_warning: `该模型当前仅在即将退役分组（${rawGroups.join('、')}）开放，请关注平台分组迁移公告。`,
+            deprecated_groups_warning: `该模型当前仅在即将退役/已调整分组（${rawGroups.join('、')}）开放，请关注平台分组迁移公告。`,
         } : {}),
     };
 }
@@ -284,7 +395,7 @@ export async function estimateModelCost(model, ctx = {}) {
             : undefined);
     const warnings = [];
     const finalize = async (mode, baseUsd, ruleSource, extra = {}) => {
-        const projected = baseUsd !== null ? projectGroups(baseUsd, live, groupRatio) : { estimated_cost_usd: null };
+        const projected = baseUsd !== null ? projectGroups(baseUsd, live, groupRatio, params, warnings) : { estimated_cost_usd: null };
         const result = {
             model: model.id,
             mode,
@@ -348,12 +459,14 @@ export async function estimateModelCost(model, ctx = {}) {
         const rawTier = rules.tierDimension ? readParamPath(params, rules.tierDimension) : params.resolution;
         const baseTier = typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim().toLowerCase() : (model.id.startsWith('minimax-h3') ? '2k' : '720p');
         let effectiveTier = baseTier;
+        let overrideNeedle;
         let multiplier = 1;
         for (const mod of rules.modifiers ?? []) {
             if (!modifierMatches(mod, params))
                 continue;
             if (mod.effect === 'tier_override' && mod.tierSuffix) {
-                effectiveTier = `${baseTier}${mod.tierSuffix.toLowerCase()}`;
+                effectiveTier = resolveTierOverrideKey(baseTier, mod.tierSuffix, liveTiers);
+                overrideNeedle = mod.tierSuffix.replace(/^_+/, '').toLowerCase();
                 if (mod.note)
                     warnings.push(mod.note);
             }
@@ -372,7 +485,7 @@ export async function estimateModelCost(model, ctx = {}) {
             ratePerSec = SEEDANCE_REF_VIDEO_FALLBACK_RATES[model.id][effectiveTier];
         }
         else {
-            const ref = pickReferenceTier(model, baseTier);
+            const ref = (overrideNeedle ? pickReferenceTier(model, overrideNeedle) : null) ?? pickReferenceTier(model, baseTier);
             if (ref)
                 ratePerSec = ref.price;
         }
@@ -420,6 +533,7 @@ export async function estimateModelCost(model, ctx = {}) {
         const tierKey = typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim().toLowerCase() : undefined;
         let multiplier = 1;
         let tierFromModifier;
+        let overrideNeedle;
         for (const mod of rules.modifiers ?? []) {
             if (!modifierMatches(mod, params))
                 continue;
@@ -427,15 +541,21 @@ export async function estimateModelCost(model, ctx = {}) {
                 multiplier *= mod.multiplier;
             }
             else if (mod.effect === 'tier_override' && mod.tierSuffix) {
-                tierFromModifier = `${tierKey ?? 'default'}${mod.tierSuffix.toLowerCase()}`;
+                tierFromModifier = resolveTierOverrideKey(tierKey ?? '1k', mod.tierSuffix, liveTiers);
+                overrideNeedle = mod.tierSuffix.replace(/^_+/, '').toLowerCase();
+                if (mod.note)
+                    warnings.push(mod.note);
             }
         }
         let baseCallUsd;
         let ruleSource = 'pricing_rules';
         const lookupKey = tierFromModifier ?? (params.max_mode === true ? 'max' : tierKey);
-        if (lookupKey && liveTiers.has(lookupKey)) {
-            baseCallUsd = liveTiers.get(lookupKey).price;
-            // Live tier price already reflects the tier (e.g. max_mode or speed), so do not double-multiply.
+        const liveCandidate = lookupKey
+            ? (liveTiers.get(lookupKey) ?? (!tierFromModifier && tierKey ? liveTiers.get(`${tierKey}_low`) : undefined))
+            : undefined;
+        if (liveCandidate) {
+            baseCallUsd = liveCandidate.price;
+            // Live tier price already reflects the tier (e.g. max_mode, speed, medium/low), so do not double-multiply.
             multiplier = 1;
             ruleSource = 'live_billing_expr';
         }
@@ -447,10 +567,12 @@ export async function estimateModelCost(model, ctx = {}) {
             }
         }
         if (baseCallUsd === undefined) {
-            const refDefault = pickReferenceTier(model, tierFromModifier ? undefined : undefined);
-            const refTier = tierKey ? pickReferenceTier(model, tierKey) : null;
-            // For Midjourney speed modifiers, referencePricing already stores per-speed prices; avoid double multiplying if matched directly.
-            if (tierKey && refTier && refTier.label.toLowerCase().includes(tierKey)) {
+            const refDefault = pickReferenceTier(model);
+            const refMedium = overrideNeedle && tierKey
+                ? pickReferenceTier(model, `${tierKey} ${overrideNeedle}`) ?? pickReferenceTier(model, overrideNeedle)
+                : null;
+            const refTier = refMedium ?? (tierKey ? pickReferenceTier(model, tierKey) : null);
+            if (tierKey && refTier && (refTier.label.toLowerCase().includes(tierKey) || (tierKey === '1.5k' && refTier.label.includes('1.5K')))) {
                 baseCallUsd = refTier.price;
                 multiplier = 1;
             }
@@ -465,9 +587,29 @@ export async function estimateModelCost(model, ctx = {}) {
             warnings.push('未能读取该按次模型的单次基准价。');
             return finalize('per_call', null, 'unavailable');
         }
-        const baseUsd = baseCallUsd * multiplier;
+        const count = model.category === 'image' && !rules.outputCountPerCall
+            ? positiveInt(params.num_images ?? params.n ?? params.num_outputs) ?? 1
+            : 1;
+        let surchargeUsd = 0;
+        for (const s of rules.surcharges ?? []) {
+            const items = countSurchargeItems(s, params, tierKey);
+            if (items <= 0 || typeof s.usdPerUnit !== 'number')
+                continue;
+            if (s.unit === 'input_image_per_output') {
+                surchargeUsd += items * s.usdPerUnit * count;
+            }
+            else if (s.unit === 'call') {
+                surchargeUsd += s.usdPerUnit;
+            }
+            else {
+                surchargeUsd += items * s.usdPerUnit;
+            }
+            if (s.note)
+                warnings.push(s.note);
+        }
+        const baseUsd = baseCallUsd * multiplier * count + surchargeUsd;
         return finalize('per_call', baseUsd, ruleSource, {
-            billing_unit_summary: `按次 $${roundUsd(baseUsd)}/次${rules.outputCountPerCall ? `（含 ${rules.outputCountPerCall} 条输出${rules.partialSuccessProrated ? '，部分成功按实际条数折算' : ''}）` : ''}`,
+            billing_unit_summary: `按次 $${roundUsd(baseUsd)}/次${count > 1 ? `（${count} 张）` : ''}${rules.outputCountPerCall ? `（含 ${rules.outputCountPerCall} 条输出${rules.partialSuccessProrated ? '，部分成功按实际条数折算' : ''}）` : ''}`,
             ...(rules.outputCountPerCall ? { output_count_per_call: rules.outputCountPerCall } : {}),
             ...(rules.partialSuccessProrated !== undefined ? { partial_success_prorated: rules.partialSuccessProrated } : {}),
         });
@@ -475,35 +617,60 @@ export async function estimateModelCost(model, ctx = {}) {
     // Mode 4: per_credit
     if (rules.mode === 'per_credit') {
         const unitUsd = rules.creditUnitPriceUsd ?? 0.004;
-        const rawTier = rules.tierDimension ? readParamPath(params, rules.tierDimension) : undefined;
-        const tierKey = typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim().toLowerCase() : '2k';
         const baseCreditsMap = rules.baseCreditsByTier ?? {};
+        const isVideoTimed = model.category === 'video' || model.referencePricing?.[0]?.quota_type === 'time';
+        const rawTier = rules.tierDimension ? readParamPath(params, rules.tierDimension) : undefined;
+        const defaultTier = isVideoTimed
+            ? (Object.hasOwn(baseCreditsMap, '1080p') ? '1080p' : Object.keys(baseCreditsMap)[0] ?? '1080p')
+            : '2k';
+        const tierKey = typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim().toLowerCase() : defaultTier;
         const baseCredits = baseCreditsMap[tierKey] ?? Object.values(baseCreditsMap)[0];
+        let creditMultiplier = 1;
+        for (const mod of rules.modifiers ?? []) {
+            if (!modifierMatches(mod, params))
+                continue;
+            if (mod.effect === 'multiplier' && typeof mod.multiplier === 'number') {
+                creditMultiplier *= mod.multiplier;
+                if (mod.note)
+                    warnings.push(mod.note);
+            }
+        }
+        const duration = isVideoTimed
+            ? positiveNum(readParamPath(params, 'input.settings.duration') ?? params.duration) ?? 5
+            : 1;
         const nVal = readParamPath(params, 'input.settings.n') ?? params.n ?? params.num_outputs ?? 1;
-        const count = typeof nVal === 'number' && Number.isInteger(nVal) && nVal > 0 ? nVal : 1;
+        const count = positiveInt(nVal) ?? 1;
         let surchargeCredits = 0;
         let surchargeUsd = 0;
         for (const s of rules.surcharges ?? []) {
-            const items = countSurchargeItems(s, params);
+            const items = countSurchargeItems(s, params, tierKey);
             if (items > 0) {
+                const factor = s.unit === 'second' && isVideoTimed ? duration : 1;
                 if (typeof s.creditsPerUnit === 'number')
-                    surchargeCredits += items * s.creditsPerUnit;
+                    surchargeCredits += items * s.creditsPerUnit * factor;
                 if (typeof s.usdPerUnit === 'number')
-                    surchargeUsd += items * s.usdPerUnit;
+                    surchargeUsd += items * s.usdPerUnit * factor;
+                if (s.note)
+                    warnings.push(s.note);
             }
         }
         if (typeof baseCredits === 'number') {
-            const totalCredits = baseCredits * (rules.perOutputImage ? count : 1) + surchargeCredits;
+            const totalCredits = isVideoTimed
+                ? (baseCredits * creditMultiplier) * duration + surchargeCredits
+                : baseCredits * creditMultiplier * (rules.perOutputImage ? count : 1) + surchargeCredits;
             const baseUsd = totalCredits * unitUsd + surchargeUsd;
             return finalize('per_credit', baseUsd, 'pricing_rules', {
-                billing_unit_summary: `${tierKey} 共 ${roundUsd(totalCredits)} credits × $${unitUsd}/credit`,
+                billing_unit_summary: isVideoTimed
+                    ? `${tierKey} × ${duration}s 共 ${roundUsd(totalCredits)} credits × $${unitUsd}/credit`
+                    : `${tierKey} 共 ${roundUsd(totalCredits)} credits × $${unitUsd}/credit`,
             });
         }
         const ref = pickReferenceTier(model, tierKey);
         if (ref) {
-            const baseUsd = ref.price + surchargeCredits * unitUsd + surchargeUsd;
+            const refBase = isVideoTimed ? ref.price * duration : ref.price;
+            const baseUsd = refBase + surchargeCredits * unitUsd + surchargeUsd;
             return finalize('per_credit', baseUsd, 'reference_fallback', {
-                billing_unit_summary: `参考档位 ${ref.label} + 附加项 $${roundUsd(baseUsd)}`,
+                billing_unit_summary: `参考档位 ${ref.label}${isVideoTimed ? ` × ${duration}s` : ''} + 附加项 $${roundUsd(baseUsd)}`,
             });
         }
         return finalize('per_credit', null, 'unavailable');

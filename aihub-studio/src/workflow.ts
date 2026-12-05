@@ -13,7 +13,7 @@ import { credentialId, sanitized, type LoadedConfig } from './config.js';
 import { findIndexModel, loadBundledFallbackIndex, loadPricingIndex } from './catalog.js';
 import { checkMediaTools, downloadAssets, downloadJsonAssets, validateLocalMedia } from './download.js';
 import { extractProducedEntities } from './entities.js';
-import { generationModelAvailable, validateGeneration } from './models.js';
+import { canAttemptModelExecution, generationModelAvailable, validateGeneration } from './models.js';
 import { createPrivateFile } from './privateFile.js';
 import { speechParameters } from './speech.js';
 import { isSunoModel, sunoParameters } from './suno.js';
@@ -154,6 +154,12 @@ export function extractV3MediaUrls(data: Record<string, unknown> | null | undefi
     if (data.image && typeof data.image === 'object') push((data.image as Record<string, unknown>).url);
     if (Array.isArray(data.images)) {
       for (const item of data.images) {
+        if (typeof item === 'string') push(item);
+        else if (item && typeof item === 'object') push((item as Record<string, unknown>).url ?? (item as Record<string, unknown>).image_url);
+      }
+    }
+    if (Array.isArray(data.layers)) {
+      for (const item of data.layers) {
         if (typeof item === 'string') push(item);
         else if (item && typeof item === 'object') push((item as Record<string, unknown>).url ?? (item as Record<string, unknown>).image_url);
       }
@@ -758,7 +764,14 @@ async function generateJob(cfg: LoadedConfig, options: GenerateOptions) {
   await save(record, job, cfg);
   try {
     const live = await client.listLiveModels();
-    if (!generationModelAvailable(live, options.model, cleanInput)) {
+    let allowed = generationModelAvailable(live, options.model, cleanInput);
+    if (!allowed) {
+      try {
+        const pricing = await client.getPricing();
+        allowed = canAttemptModelExecution(live, pricing, options.model, cleanInput);
+      } catch { /* Offline or legacy mocks without /api/pricing fall back to /v1/models check. */ }
+    }
+    if (!allowed) {
       throw new Error('The model is not visible in the current key /v1/models list. Run models or check key groups via aihub-setting. No generation was submitted.');
     }
   } catch (error) {

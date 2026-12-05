@@ -13,6 +13,7 @@ export const OPERATIONS = {
     'image-edit': 'aihub-image',
     'image-element-setup': 'aihub-image',
     'image-followup': 'aihub-image',
+    'image-utility': 'aihub-image',
     'video-text': 'aihub-video',
     'video-start-frame': 'aihub-video',
     'video-reference': 'aihub-video',
@@ -35,7 +36,7 @@ export const OPERATIONS = {
 };
 const PARAFORMER_MODELS = new Set(['paraformer-v2', 'paraformer-8k-v2']);
 const LIPSYNC_MODELS = new Set(['sync-3', 'lipsync-2', 'lipsync-2-pro']);
-const AVATAR_MODELS = new Set(['fabric-1.0', 'fabric-1.0-fast']);
+const AVATAR_MODELS = new Set(['fabric-1.0', 'fabric-1.0-fast', 'omnihuman-2.0']);
 const GEMINI_NATIVE_IMAGE_MODELS = new Set(['gemini-3.1-flash-image-preview', 'gemini-3-pro-image-preview']);
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -121,7 +122,8 @@ function defaults(request) {
         case 'image-generate': return [IMAGE_DEFAULT_MODELS.generation[request.image_priority === 'detail' ? 1 : 0]];
         case 'image-edit': return [IMAGE_DEFAULT_MODELS.edit[request.image_priority === 'detail' ? 1 : 0]];
         case 'image-element-setup': return ['kling-4.0/elements'];
-        case 'image-followup': return [];
+        case 'image-followup':
+        case 'image-utility': return [];
         case 'video-text':
         case 'video-start-frame':
         case 'video-reference': return ['seedance-2.5'];
@@ -148,7 +150,7 @@ function allowedRolesForOperation(op) {
         return new Set(['setup']);
     if (op === 'image-followup' || op === 'video-followup' || op === 'music-followup')
         return new Set(['followup']);
-    if (op === 'music-utility')
+    if (op === 'image-utility' || op === 'music-utility')
         return new Set(['utility', 'setup']);
     return new Set(['entry']);
 }
@@ -174,6 +176,9 @@ function matchesOperation(entry, op, explicitModel) {
         case 'image-followup':
             return media === 'image' && entry.workflow?.role === 'followup'
                 ? { ok: true } : { ok: false, reason: 'Only image followup workflow models support image-followup.' };
+        case 'image-utility':
+            return media === 'image' && (entry.workflow?.role === 'utility' || entry.workflow?.role === 'setup')
+                ? { ok: true } : { ok: false, reason: 'Only image utility/setup models support image-utility.' };
         case 'video-text':
         case 'video-start-frame':
         case 'video-reference':
@@ -206,7 +211,7 @@ function matchesOperation(entry, op, explicitModel) {
         case 'music-description':
         case 'music-lyrics':
         case 'music-instrumental':
-            return id === SUNO_DEFAULT_MODEL || id === 'suno/image-to-song' || id === 'suno/video-to-song' || id === ELEVEN_MUSIC_MODEL || id === 'lyria-3-pro-preview'
+            return id === SUNO_DEFAULT_MODEL || id === 'suno/image-to-song' || id === 'suno/video-to-song' || id === ELEVEN_MUSIC_MODEL || id === 'lyria-3-pro-preview' || id === 'lyria-3.5'
                 ? { ok: true } : { ok: false, reason: 'Model is not an entry music creation model.' };
         case 'music-followup':
             return isSunoModel(id) && entry.workflow?.role === 'followup'
@@ -277,6 +282,17 @@ async function buildCandidate(request, entry, index, options) {
                 params = { ...req, ...params, ...(request.prompt && !params.prompt ? { prompt: request.prompt } : {}) };
                 if (op === 'music-instrumental')
                     params.force_instrumental = true;
+            }
+            else if (model === 'lyria-3.5') {
+                if (op === 'music-lyrics')
+                    throw new Error('lyria-3.5 does not accept raw supplied lyrics; select suno/music for custom lyrics.');
+                if (op === 'music-instrumental')
+                    throw new Error('lyria-3.5 has no explicit instrumental toggle; select suno/music or music_v2_5/music, or use music-description with an instrumental prompt.');
+                params = { ...req, ...params };
+                if (request.prompt !== undefined && params.prompt === undefined)
+                    params.prompt = request.prompt;
+                if (inputs.images?.[0] && !params.image_url)
+                    params.image_url = inputs.images[0];
             }
             else if (isSunoModel(model)) {
                 params = sunoParameters(model, { ...req, ...params, ...(request.prompt && !params.prompt ? { prompt: request.prompt } : {}) });
@@ -382,6 +398,57 @@ async function buildCandidate(request, entry, index, options) {
                 if (inputs.audios?.length)
                     params.audio_urls = [...inputs.audios];
             }
+            else if (model.startsWith('kling-4.0/') || model.startsWith('kling-4.0-flash/')) {
+                const explicitTop = new Set(Object.keys(request.params ?? {}));
+                const settings = isObject(params.settings) ? { ...params.settings } : {};
+                for (const key of ['resolution', 'duration', 'aspect_ratio', 'dynamic_range']) {
+                    if (params[key] !== undefined && !explicitTop.has(key)) {
+                        settings[key] ??= params[key];
+                        delete params[key];
+                    }
+                }
+                if (Object.keys(settings).length)
+                    params.settings = settings;
+                if (!model.endsWith('/text-to-video') && !Array.isArray(params.contents)) {
+                    const contents = [];
+                    const textVal = typeof params.prompt === 'string' ? params.prompt : request.prompt;
+                    if (typeof textVal === 'string' && textVal.trim()) {
+                        contents.push({ type: 'prompt', text: textVal });
+                        delete params.prompt;
+                    }
+                    if (inputs.images?.length) {
+                        if (op === 'video-start-frame' || model.endsWith('/image-to-video')) {
+                            contents.push({ type: 'first_frame', url: inputs.images[0] });
+                            if (inputs.images[1])
+                                contents.push({ type: 'end_frame', url: inputs.images[1] });
+                        }
+                        else {
+                            for (const [i, url] of inputs.images.entries()) {
+                                contents.push({ type: 'refer_image', url, id: `ref_${i + 1}` });
+                            }
+                        }
+                    }
+                    if (inputs.videos?.length) {
+                        for (const [i, url] of inputs.videos.entries()) {
+                            contents.push({ type: 'feature_video', url, id: `vid_${i + 1}` });
+                        }
+                    }
+                    if (contents.length)
+                        params.contents = contents;
+                }
+            }
+            else if (model.startsWith('wan3.0-')) {
+                if (inputs.images?.length === 1 && op === 'video-start-frame' && !params.image_url)
+                    params.image_url = inputs.images[0];
+                else if (inputs.images?.length && !params.image_urls)
+                    params.image_urls = [...inputs.images];
+                if (inputs.videos?.length && !params.video_urls)
+                    params.video_urls = [...inputs.videos];
+                if (inputs.audios?.length && !params.audio_urls)
+                    params.audio_urls = [...inputs.audios];
+                if (inputs.files?.[0] && !params.file_url)
+                    params.file_url = inputs.files[0];
+            }
             else {
                 if (inputs.images?.[0] && !params.image_url)
                     params.image_url = inputs.images[0];
@@ -401,16 +468,29 @@ async function buildCandidate(request, entry, index, options) {
                 throw new Error('video-lipsync requires inputs.videos[0] and inputs.audios[0].');
         }
         else if (op === 'video-avatar') {
-            if (request.prompt !== undefined)
-                throw new Error('video-avatar does not accept prompt; do not silently discard prompt.');
-            params = { ...req, ...params };
-            if (inputs.images?.[0])
-                params.image_url = inputs.images[0];
-            if (inputs.audios?.[0])
-                params.audio_url = inputs.audios[0];
-            params.resolution ??= '720p';
-            if (!params.image_url || !params.audio_url)
-                throw new Error('video-avatar requires inputs.images[0] and inputs.audios[0].');
+            if (model === 'omnihuman-2.0') {
+                params = { ...req, ...params };
+                if (request.prompt !== undefined && params.prompt === undefined)
+                    params.prompt = request.prompt;
+                if (inputs.images?.[0] && !params.image_url)
+                    params.image_url = inputs.images[0];
+                if (inputs.audios?.[0] && !params.audio_url)
+                    params.audio_url = inputs.audios[0];
+                if (!params.image_url || !params.audio_url)
+                    throw new Error('omnihuman-2.0 requires inputs.images[0] and inputs.audios[0].');
+            }
+            else {
+                if (request.prompt !== undefined)
+                    throw new Error('video-avatar does not accept prompt; do not silently discard prompt.');
+                params = { ...req, ...params };
+                if (inputs.images?.[0])
+                    params.image_url = inputs.images[0];
+                if (inputs.audios?.[0])
+                    params.audio_url = inputs.audios[0];
+                params.resolution ??= '720p';
+                if (!params.image_url || !params.audio_url)
+                    throw new Error('video-avatar requires inputs.images[0] and inputs.audios[0].');
+            }
         }
         else if (op === 'audio-tts') {
             params = { ...req, ...params };
@@ -456,11 +536,19 @@ async function buildCandidate(request, entry, index, options) {
             }
         }
         else {
-            // Followup / setup / utility actions (`image-followup`, `image-element-setup`, `video-followup`, `music-followup`, `music-utility`)
+            // Followup / setup / utility actions (`image-followup`, `image-element-setup`, `image-utility`, `video-followup`, `music-followup`, `music-utility`)
             params = { ...req, ...params };
             if (request.prompt !== undefined && params.prompt === undefined)
                 params.prompt = request.prompt;
-            if (inputs.images?.length && !params.image_urls && !params.image_url) {
+            if (model === 'midjourney/describe') {
+                if (inputs.images?.[0] && !params.image)
+                    params.image = inputs.images[0];
+            }
+            else if (model === 'seedream-5.5/layerize') {
+                if (inputs.images?.[0] && !params.image_url)
+                    params.image_url = inputs.images[0];
+            }
+            else if (inputs.images?.length && !params.image_urls && !params.image_url) {
                 params.image_urls = [...inputs.images];
             }
             if (inputs.audios?.[0] && !params.audio_url)

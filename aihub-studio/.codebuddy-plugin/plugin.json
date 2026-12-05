@@ -1,6 +1,6 @@
 {
   "name": "aihub-studio",
-  "version": "8.0.0",
+  "version": "8.1.0",
   "description": "AIhub image, video, audio, music creation and account API key management workflows for Claude Code, Codex, WorkBuddy and Hermes.",
   "description_zh": "通过 AIhub 提供图片、视频、音频、音乐创作与账户设置（API Key 管理）Skill。",
   "author": {

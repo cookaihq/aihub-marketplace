@@ -1,3 +1,18 @@
+## AIhub Studio Plugin 8.1.0
+
+对齐平台最新 **`v2026-12-04.7`** 模型目录、24 个新增多媒体模型与厂商拆分分组（新增 `bytedance`、`seedream-cheap`、`openai`、`microsoft`、`xai`、`xai-cheap`、`kling`、`alibaba`、`google`、`black-forest-labs`、`flux-official-cheap` 等，并识别已下线旧组 `image`/`seedance`）：
+
+- **新增能力与协议对齐**：
+  - 图像新增 `image-utility` 操作支持 `seedream-5.5/layerize`（自动提取 `layers[]` 多层结果）与 `midjourney/describe`（正确映射 `input.image`）；支持 `seedream-5.5`、`flux-3.1` / `3.1-fast` / `flux-3-image` / `klein`、`mai-image-2.7` / `flash`、`grok-imagine-image-2.0`。
+  - 视频新增 `kling-4.0/*video*` 与 `kling-4.0-flash/*video*`（自动构建 `contents[]`、`settings.*`、`hdr` 附加费与 `omni-video` 0.6x 乘数）、`wan3.0-video` / `-prime`（含参考视频秒数累计）、`gemini-omni-1.2-flash` / `upscale`（持久化 `interaction_id`）、`flux-3-video`（`draft` / `extend` / `draft_cache`）与数字人 `omnihuman-2.0`（支持可选 `prompt`，不发送 `resolution`）。
+  - 音乐新增 V3 `lyria-3.5`（`$0.10/首`，支持可选参考图 `image_url`）；将实时对话模型 `gpt-realtime-2.1` / `-mini` 排除于文件创作任务外。
+- **估价、可见性与分组诊断升级**：支持多插件变体分摊计价（`seedream-5.5` 单张 1.5K/2K/4K PNG 在 `seedream-cheap` 按 `$0.028/次` 估算，`1k`/`jpeg`/`transparent`/多图自动回退 `bytedance`）、非下划线 `tier_override`（`draft` / `extend_<res>` / `<res>_medium`）、条件括号加收（如 HDR）；兼容 New API `/v1/models` 因 `HasModelBillingConfig` 省略仅在 `billing_plugin_variants` 计费的 85 个 V3 模型，基于单分组哨兵推断当前 Key 分组可见性并自动放行执行；识别已下线分组（`image`/`seedance`/`seedance-cheap`/`seedance-face`）`403` 风险与一键迁移引导。
+- **随包兜底刷新**：`catalog/fallback-index.json` 同步升级至 `v2026-12-04.7`（共 `132` 条：覆盖 `v2026-12-04.7` 全部 `131` 个非对话模型并保留 `lyria-3-pro-preview`）。
+- **内置 Skill 版本**：Image `5.1.0`、Video `5.1.0`、Audio `8.0.1`、Music `7.1.0`、Setting `1.0.1`。
+- **验收状态**：Windows 本地离线回归、隔离 `CODEX_HOME` Codex `0.172.0` 安装与线上 `https://api.aihubmax.com`（`v2026-12-04.7`）零费用只读 + 独立账户页（`--page account`）PAT 全生命周期闭环均已通过（按 2026-12-02 规则不使用 WorkBuddy 测试，未调用付费生成服务），**macOS 待验**（待 `8.1.0` 发布后在配对 Mac 实机验收并发布 `8.1.1`）。
+
+以下为 8.0.0 的架构升级与历史说明。
+
 ## AIhub Studio Plugin 8.0.0
 
 全面迁移至 AIhub **V3 统一异步契约**与**路线 C 动态元数据/同口径估价/多步动作链引擎**，正式移除 `aihub-understanding`，新增内置账户管理 Skill **`aihub-setting`（`1.0.0`）** 及与业务创作配置中心分离的**独立账户管理页面（`--page account`）**，并在两页与 CLI 全面接入保存失败三级兜底。

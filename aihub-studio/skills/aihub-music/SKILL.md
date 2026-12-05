@@ -1,8 +1,8 @@
 ---
 name: aihub-music
 metadata:
-  version: "7.0.0"
-description: v7.0.0｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
+  version: "7.1.0"
+description: v7.1.0｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -42,7 +42,7 @@ Windows 原生命令统一使用 [共用 CLI](../../references/cli.md) 中的 `s
 - **退役旧型号**：`suno-v6` / `suno-v6-mini` / `suno-v6-wild` 已隐藏退役，用户显式指定时直接提示迁移至 `suno/music`（搭配 `mv: "chirp-v6"`），绝不静默替换。
 - **备选音乐模型**：
   - **ElevenLabs Music（`music_v2_5/music`）**：V3 协议，支持 `prompt` 或分段 `composition_plan` 与 `force_instrumental`，先读 [ElevenLabs V3 参考](../../references/elevenlabs.md)；已有歌词场景无跨模型精确映射时拒绝，不丢弃歌词。
-  - **Google Lyria（`lyria-3-pro-preview`）**：`gemini-native` 同步协议（自动过滤 `part.thought === true`），无远端可查询任务 ID，提交结果不明时严禁自动重发。
+  - **Google Lyria V3（`lyria-3.5`）** 与 **原生备选（`lyria-3-pro-preview`）**：`lyria-3.5` 走统一 V3 异步契约（`$0.10/首`，支持 `prompt` 与可选参考图 `image_url`，不支持直接填原文歌词或强制纯音乐开关）；`lyria-3-pro-preview` 走 `gemini-native` 同步协议（自动过滤 `part.thought === true`），无远端可查询任务 ID，提交结果不明时严禁自动重发。
 
 ### 执行流程
 
