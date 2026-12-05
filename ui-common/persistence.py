@@ -141,7 +141,13 @@ def parents(path, owner_path=None):
         missing.append(parent)
         parent = parent.parent
     for parent in reversed(missing):
-        parent.mkdir()
+        try:
+            parent.mkdir()
+        except FileExistsError:
+            # Another configuration page can create the parent before taking the lock.
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise
 
 
 def replace(path, content, expected, owner_path=None):

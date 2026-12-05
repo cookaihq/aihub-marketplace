@@ -1,8 +1,8 @@
 ---
 name: aihub-setting
 metadata:
-  version: "1.0.1"
-description: v1.0.1｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
+  version: "1.0.2"
+description: v1.0.2｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, AIhub API access.
 ---
 

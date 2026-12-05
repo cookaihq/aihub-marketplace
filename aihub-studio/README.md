@@ -1,3 +1,11 @@
+## AIhub Studio Plugin 8.1.1
+
+修复 macOS 本地工具取消后立即返回的问题，等待子进程退出后再报告取消。配置中心并发首次保存时，共用事务目录允许由任一页面先创建，两个页面仍通过同一事务锁协调。
+
+在 macOS 26.3（Apple Silicon）使用隔离 Codex CLI 0.173.0 安装并核对五个内置 Skill，验证配置检查、模型说明、规划、默认技能入口及独立配置中心和账户页。线上目录、模型说明和规划查询成功。音色查询返回 HTTP 404。锁屏期间通过测试替身核对编辑器调用参数，默认编辑器窗口未实测。8.1.1 的 Windows 回归待复验。
+
+本版内置 Skill 为 Image 5.1.1、Video 5.1.1、Audio 8.0.2、Music 7.1.1、Setting 1.0.2。
+
 ## AIhub Studio Plugin 8.1.0
 
 对齐平台最新 **`v2026-12-04.7`** 模型目录、24 个新增多媒体模型与厂商拆分分组（新增 `bytedance`、`seedream-cheap`、`openai`、`microsoft`、`xai`、`xai-cheap`、`kling`、`alibaba`、`google`、`black-forest-labs`、`flux-official-cheap` 等，并识别已下线旧组 `image`/`seedance`）：
