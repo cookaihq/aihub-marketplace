@@ -1,12 +1,12 @@
-## AIhub Studio Plugin 8.1.3
+## AIhub Studio Plugin 8.1.4
 
-本补丁修复 `aihub-studio` `8.0.0` 审计发现的边界与安全隐患，并同步升级共用配置/产物 UI 核心至 `3.0.1`：
+本补丁将模型目录基地址收敛至 `https://aihubmax.com/models`（消除 `/pricing/data/*` 301 重定向），同步清理已退役域名与死链：
 
-- **产物目录与配置 UI 安全修复**：收紧产物索引边界（拒绝空/相对 `project_root`、操作记录越界与符号链接输出、任务目录外未校验 `bytes`+`sha256` 的登记文件及 `.env`/辅助记录）；修复非安全 HTTP 来源缺少 `crypto.randomUUID` 时的保存锁死、`settings.json` 字段误显“清空内容”按钮、`public_origin` 端口/用户信息校验、ElevenLabs 音色库弹窗取消回滚与并发锁/异常 JSON 输出。
-- **核心运行与恢复修复**：修复 Windows 路径大小写/符号链接规范化、`adoptTask` 与 `audioRun` 重试恢复防重复计费与空 `model` 误报、本地 `delivery_check` 对音视频/音乐/Seedance `-1` 与非媒体 sidecar 的校验、`models`/`plan` 等未绑定命令不再在 `cwd` 遗留 `diagnostic-*` 目录、`_runtime_bootstrap.py` 优先复用现有有效 `.venv`、`download` 禁止隐式重定向与大 JSON 体积上限、同步协议结构化失败回退，以及 `aihub.mjs` 与 `ui-config.mjs` 的错误隔离与输出一致性。
-- **内置 Skill 版本**：Image `5.1.3`、Video `5.1.3`、Audio `8.0.4`、Music `7.1.3`、Setting `1.0.3`（`aihub-understanding` 已于 `8.0.0` 正式移除）。
-- **平台文档转换说明（`doc2x-v3`）**：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://api.aihubmax.com/pricing/doc2x-v3>）；本插件聚焦多媒体创作与账户设置，未内置文档转换 Skill，Word 转 Markdown 请使用本地工具（如 `pandoc`、`markitdown` 等）。
-- **版本记录与验收状态**：完整历史变更见 [更新记录](CHANGELOG.md)。Windows 本地回归、隔离 Codex 实测与独立浏览器验收随发布同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 与线上实网联调待验**，本批未调用真实线上付费服务。
+- **模型目录域名收敛（零 301 重定向）**：拆分固定 API 网关 `AIHUB_SERVICE_URL`（`https://api.aihubmax.com`）与公开模型目录基地址 `AIHUB_CATALOG_BASE_URL`（`https://aihubmax.com/models`）；`index.json`、单模型 `apiSpec` 与 `detailDoc` 直接拉取 `https://aihubmax.com/models/data/*`，`describe` 返回的 `detail_doc_url` 同步切为斜杠路径 `https://aihubmax.com/models/<model>`（如 `https://aihubmax.com/models/suno/music`）。
+- **死链与旧域名清理**：统一清理配置中心（`form.js`）、`README.md`、参考手册、Skill 说明及兜底目录 `catalog/fallback-index.json` 中残留的 `api.aihubmax.com/pricing/*`、`docs.aihubmax.com/*` 与 `/console` 死链，分别收敛至 `https://aihubmax.com/models/*`、`https://aihubmax.com/docs/api/gemini-native#nano-banana` 与 `https://api.aihubmax.com/keys`。
+- **内置 Skill 版本**：Image `5.1.4`、Video `5.1.4`、Audio `8.0.5`、Music `7.1.4`、Setting `1.0.4`（`aihub-understanding` 已于 `8.0.0` 正式移除）。
+- **平台文档转换说明（`doc2x-v3`）**：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://aihubmax.com/models/doc2x-v3>）；本插件聚焦多媒体创作与账户设置，未内置文档转换 Skill，Word 转 Markdown 请使用本地工具（如 `pandoc`、`markitdown` 等）。
+- **版本记录与验收状态**：完整历史变更见 [更新记录](CHANGELOG.md)。Windows 本地回归、Schema 校验与隔离 Codex 实测随发布同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 待验**，本批未调用真实线上付费服务。
 
 让 Claude Code、Codex、WorkBuddy 或 Hermes 通过 AIhub 帮你生成和编辑图片、制作视频、语音与音乐，并管理 AIhub 账户与 API Key。普通看图和图片问答优先使用当前 Agent 的原生视觉能力。结果会保存到你指定的工作文件夹，Agent 会提供文件链接和本地确定性校验结果。
 
@@ -46,7 +46,7 @@
 | 音乐创作与全套后期制作（Suno 34 个 V3 动作链、ElevenLabs Music、Lyria） | `aihub-music` | 音乐、分轨、MIDI、歌词或 MV 产物 |
 | 管理 AIhub 账户访问令牌与 API Key（个人/团队/Agent 创建、找回保存、修改/迁移退役分组、停用、删除）及主账号余额飞书提醒 | `aihub-setting` | 脱敏操作回执、私有权限 Key 文件或飞书余额通知 |
 
-目前插件未内置文档转换 Skill；AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://api.aihubmax.com/pricing/doc2x-v3>），Word 转 Markdown 请使用本地工具。普通看图和图片问答优先直接使用当前 Agent 的原生视觉能力。
+目前插件未内置文档转换 Skill；AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://aihubmax.com/models/doc2x-v3>），Word 转 Markdown 请使用本地工具。普通看图和图片问答优先直接使用当前 Agent 的原生视觉能力。
 
 你可以本次指定模型，也可以为四个创作 Skill 配置按顺序尝试的模型。没有模型配置时，路线 C 动态引擎结合实时价格、当前 Key 可见分组与能力自动选型：图片默认 GPT Image 2.6（速度优先 Flare、细节优先 Sunburst，均支持文生图与参考图/遮罩编辑及 SVG/GIF）；视频默认扁平 V3 `seedance-2.5`（自动对比 `-c` 按次拐点价，原生过脸用 `-f`），唇形同步默认 `sync-3`，人像数字人默认 `fabric-1.0`；音频 TTS 默认 `eleven_v4/text-to-speech`、对话默认 `eleven_v4/text-to-dialogue`、大录音转写默认 `paraformer-v2`；音乐默认 `suno/music`（`mv: "chirp-v6"`）。候选必须符合输入和输出要求，估价仅供参考、最终以服务端账单为准（任务失败全额退还）。
 
@@ -122,7 +122,7 @@ AIhub 通过 GitHub 与 CNB 来源分发（优先使用 GitHub，遇到网络故
 
 > 请在当前 Hermes Profile 安装完整 aihub-studio Plugin。先读仓库及 aihub-studio 的 README，通过 Hermes 原生安装入口使用 https://github.com/cookaihq/aihub-marketplace.git#aihub-studio；网络故障时换为 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git#aihub-studio 的同一版本。保留已有设置和本地修改，启用后核对五个 Skill。显式加载 aihub-studio:aihub-image，运行本机配置检查，分别报告发现、执行与业务请求结果。缺 Key 时打开本 Plugin 自带配置中心（--page configuration 或 --page account），不单独复制 Skill 文件。
 
-固定版本时，让 Agent 将已发布的 `aihub-studio/v8.1.3` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
+固定版本时，让 Agent 将已发布的 `aihub-studio/v8.1.4` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
 
 ### WorkBuddy：通过原生套件管理安装
 
@@ -152,7 +152,7 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 ## 完成首次配置（业务配置页 & 独立账户管理页）
 
-AIhub Studio 8.1.3 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
+AIhub Studio 8.1.4 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
 
 - **业务创作配置中心（`--page configuration`）**：配置 `AIHUB_API_KEY`、四类模型优先级列表、切换策略与音色库；
 - **独立账户管理页面（`--page account`）**：专供 `aihub-setting` 配置最小权限访问令牌 `AIHUB_ACCESS_TOKEN`（PAT）与可选飞书余额提醒 `AIHUB_FEISHU_WEBHOOK_URL`（页面内含最小权限勾选指引与飞书机器人获取指引，并预留后续 API Key 用量扩展位）。
@@ -167,7 +167,7 @@ AIhub Studio 8.1.3 提供两个运行时隔离的配置页面，共享 `~/.confi
 
 两页均内置 **保存失败三级兜底**：若网页保存受沙箱、权限或连接阻断，页面失败状态栏会立即提供 **L1「复制配置行」** 与 **L2「用记事本打开配置文件」** 按钮，同时展示 **L3 完整绝对路径与填写样例**；你在记事本粘贴保存后回到对话发送「已手动保存配置，请检查」，Agent 即用原加载器回读验证。详细流程见 [配置与双页面说明](references/credential-setup.md) 与 [账户与 API Key 手册](references/account-and-keys.md)。
 
-页面先展示当前生效配置及逐项来源。展开项目／全局与文件只查看，不改变输入或草稿位置；普通修改沿用各项原位置。点击“暂存此项切换”才明确切换目标位置，预览需要清理的高层同项（如有冲突点击“核对切换内容”确认），其他设置保留，最终点击页面底部「保存修改」写入文件。不同内容必须明确选择，再次编辑会使旧决定失效。Key 标题旁有 [AIhub 控制台](https://api.aihubmax.com/console) 获取链接，也可联系团队负责人分配。模型顺序和提醒偏好可在同页调整，服务地址无需展示或填写。
+页面先展示当前生效配置及逐项来源。展开项目／全局与文件只查看，不改变输入或草稿位置；普通修改沿用各项原位置。点击“暂存此项切换”才明确切换目标位置，预览需要清理的高层同项（如有冲突点击“核对切换内容”确认），其他设置保留，最终点击页面底部「保存修改」写入文件。不同内容必须明确选择，再次编辑会使旧决定失效。Key 标题旁有 [AIhub 控制台](https://api.aihubmax.com/keys) 获取链接，也可联系团队负责人分配。模型顺序和提醒偏好可在同页调整，服务地址无需展示或填写。
 
 首次新增默认个人全局 `~/.config/aihub-studio/.env`；新增项目密钥默认使用 `.env.local.aihub-studio`，也可明确选择普通 `.env.local`，已有密钥可修复原文件。所有编辑、切换与删除均先暂存草稿，统一由底栏「保存修改」一次提交；删除需在“删除这项设置”气泡点击「确认暂存」后随底部保存生效。保存结果未知时先回读核对。页面不自动保存草稿，完整 Key 不进入聊天或进度记录；到期仍保留输入供复制。保存校验本机配置，不验证在线鉴权；主动打开音色库时会读取缓存或用音频配置获取线上目录。保存后回到原对话发送“配置已保存，请继续。”，Agent 重新检查原任务及授权后续接。
 

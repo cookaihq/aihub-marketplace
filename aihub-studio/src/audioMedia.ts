@@ -26,7 +26,7 @@ export function audioContract(model: string): AudioContract {
     formats: ['aac', 'amr', 'avi', 'flac', 'flv', 'm4a', 'mkv', 'mov', 'mp3', 'mp4', 'mpeg', 'ogg', 'opus', 'wav', 'webm', 'wma', 'wmv'],
     ...(model === 'paraformer-8k-v2' ? { sample_rate: 8000 } : {}),
     upload: { endpoint: FILE_UPLOAD_ENDPOINT, max_bytes: UPLOAD_MAX_BYTES, basis: 'client-adapter-bound' },
-    source: 'https://docs.aihubmax.com/openapi/zh/paraformer-v2.json' };
+    source: 'https://aihubmax.com/models/data/models/paraformer-v2.json' };
 }
 export function remoteAudio(input: string): boolean { return /^https?:\/\//i.test(input); }
 export async function audioHash(path: string): Promise<string> {

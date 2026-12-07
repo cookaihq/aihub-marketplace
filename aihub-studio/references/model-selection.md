@@ -32,7 +32,7 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
 
 ### 路线 C 动态元数据与同口径估价
 
-- **三源实时交集**：在线模式融合 `GET /pricing/data/index.json`（含 `workflow` 与 `pricingRules`）、`GET /api/pricing`（实时启用分组与倍率）与 `GET /v1/models`（当前 Key 可见清单）。只有同时满足 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 的模型才可执行。
+- **三源实时交集**：在线模式融合 `GET https://aihubmax.com/models/data/index.json`（含 `workflow` 与 `pricingRules`）、`GET /api/pricing`（实时启用分组与倍率）与 `GET /v1/models`（当前 Key 可见清单）。只有同时满足 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 的模型才可执行。
 - **离线降级链**：本地磁盘缓存 TTL 15 分钟（带 ETag），断网时依次降级为 `fresh_cache → stale_cache → bundled_fallback`（随包 `catalog/fallback-index.json`）；`plan` 默认允许离线缓存，加 `--refresh-catalog` 强制刷新线上数据。
 - **全 7 种计费口径估算（`estimated_cost_usd`）**：
   1. `per_second`：支持 `output`（Seedance / Wan / Gemini Omni / FLUX 视频）、`input`（Scribe / Audio Isolation / Dubbing）、`output_plus_reference_video`（MiniMax H3 & Wan 3.0：输出时长 + 全部参考视频输入时长之和）；支持非下划线及前缀/独立 `tier_override`（如 Seedance `_ref_video`、`flux-3-video` `draft`/`extend_<res>`）。

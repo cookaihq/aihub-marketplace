@@ -11,9 +11,13 @@ import {
   findIndexModel,
   loadBundledFallbackIndex,
   loadModelApiSpec,
+  loadModelDetailDoc,
   loadPricingIndex,
+  resolveCatalogBaseUrl,
   type IndexModelEntry,
 } from '../src/catalog.js';
+import { AIHUB_CATALOG_BASE_URL, AIHUB_SERVICE_URL, type LoadedConfig } from '../src/config.js';
+import { describe, modelDetailUrl } from '../src/models.js';
 import { estimateModelCost } from '../src/pricing.js';
 import {
   extractProducedEntities,
@@ -25,7 +29,6 @@ import { selectionPlan } from '../src/selection.js';
 import { generate } from '../src/workflow.js';
 import { downloadAssets } from '../src/download.js';
 import { programChecks } from '../src/deliveryCheck.js';
-import type { LoadedConfig } from '../src/config.js';
 import { writeJob } from '../src/state.js';
 import type { RunRecord } from '../src/runs.js';
 
@@ -38,7 +41,7 @@ test('Route C disk cache supports live ETag 304, fresh_cache, stale_cache and bu
   const server = createServer((req, res) => {
     hits++;
     if (mode === 'fail') { res.writeHead(503).end('down'); return; }
-    if (req.url === '/pricing/data/index.json') {
+    if (req.url === '/models/data/index.json') {
       if (mode === '304' && req.headers['if-none-match'] === '"etag-v1"') {
         res.writeHead(304, { ETag: '"etag-v1"' }).end();
         return;
@@ -46,11 +49,15 @@ test('Route C disk cache supports live ETag 304, fresh_cache, stale_cache and bu
       res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"etag-v1"' }).end(JSON.stringify(sampleIndex));
       return;
     }
-    if (req.url?.startsWith('/pricing/data/models/')) {
+    if (req.url?.startsWith('/models/data/models/')) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         id: 'suno/music',
         upstreams: [{ protocol: 'v3-async-task', endpoint: '/v3/task/submit', params: [] }],
       }));
+      return;
+    }
+    if (req.url?.startsWith('/models/data/docs/')) {
+      res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' }).end('## Suno Music\n\nLive detail doc.\n');
       return;
     }
     res.writeHead(404).end();
@@ -84,6 +91,21 @@ test('Route C disk cache supports live ETag 304, fresh_cache, stale_cache and bu
     const spec2 = await loadModelApiSpec(suno, live.index.version, { client, online: true, cacheDir });
     assert.equal(spec2.spec?.id, 'suno/music');
     assert.equal(hits, 3, 'cached apiSpec must not re-fetch');
+
+    // 4b. Lazy detailDoc fetch + catalog base URL convergence assertions
+    const doc1 = await loadModelDetailDoc(suno, live.index.version, { client, online: true, cacheDir });
+    assert.equal(doc1.source, 'live');
+    assert.match(doc1.doc ?? '', /Live detail doc/);
+    assert.equal(hits, 4);
+    assert.equal(resolveCatalogBaseUrl({ client: new AihubmaxClient({ baseUrl: AIHUB_SERVICE_URL, apiKey: 'k' }) }), AIHUB_CATALOG_BASE_URL);
+    assert.equal(resolveCatalogBaseUrl({ catalogBaseUrl: 'https://custom.example/models/' }), 'https://custom.example/models');
+    assert.equal(modelDetailUrl('suno/music'), 'https://aihubmax.com/models/suno/music');
+    const describedSuno = await describe('suno/music', { online: false, cacheDir });
+    assert.equal(describedSuno.detail_doc_url, 'https://aihubmax.com/models/suno/music');
+    await assert.rejects(() => describe('doc2x-v3', { online: false, cacheDir }), /https:\/\/aihubmax\.com\/models\/doc2x-v3/);
+    const serializedFallback = JSON.stringify(bundled);
+    assert.equal(serializedFallback.includes('docs.aihubmax.com'), false, 'bundled fallback must not contain retired docs.aihubmax.com');
+    assert.equal(serializedFallback.includes('api.aihubmax.com/pricing'), false, 'bundled fallback must not contain retired api.aihubmax.com/pricing');
 
     // 5. Stale cache fallback when TTL expired (>15 min) and network returns 503
     mode = 'fail';

@@ -61,7 +61,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" describe --skill "${AIHUB_CALLER}" 
 ```
 
 - `--media` 仅接受 `image`、`video`、`audio`（`--media understanding` 与 `understand` 命令已在 8.0.0 移除）。
-- **三源交集与缓存**：`models` 在线融合 `GET /pricing/data/index.json`（15 分钟本地磁盘缓存，带 `ETag`/`If-None-Match`，位置在 `%LOCALAPPDATA%/aihub-studio/cache/metadata` 或 `$XDG_CACHE_HOME/aihub-studio/metadata`）、`GET /api/pricing`（实时 `enable_groups`、`group_ratio`、`billing_expr`）与 `GET /v1/models`（当前 Key 实时可见清单），仅将 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 纳入可执行候选；缺项但平台已启用的模型会诊断当前 Key 缺失的分组（如仍绑定退役 `default`/`Official`/`Enterprise` 或未开启 `Auto`）并引导使用 `aihub-setting` 迁移。
+- **三源交集与缓存**：`models` 在线融合 `GET https://aihubmax.com/models/data/index.json`（15 分钟本地磁盘缓存，带 `ETag`/`If-None-Match`，位置在 `%LOCALAPPDATA%/aihub-studio/cache/metadata` 或 `$XDG_CACHE_HOME/aihub-studio/metadata`）、`GET /api/pricing`（实时 `enable_groups`、`group_ratio`、`billing_expr`）与 `GET /v1/models`（当前 Key 实时可见清单），仅将 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 纳入可执行候选；缺项但平台已启用的模型会诊断当前 Key 缺失的分组（如仍绑定退役 `default`/`Official`/`Enterprise` 或未开启 `Auto`）并引导使用 `aihub-setting` 迁移。
 - **按需懒加载规格**：`describe` 按需加载单模型的 `data/models/<slug>.json`（加 `--include-doc` 时再加载 `data/docs/<slug>.md`），离线或网络受阻时按 `在线实时 → 未过期缓存 → 过期缓存(stale_cache) → 随包兜底(bundled_fallback)` 降级。
 - **四类标准协议（彻底移除 `/e/v1`）**：
   1. `v3-async-task`：`POST /v3/task/submit`、`GET /v3/task/{id}`、`POST /v3/task/fetch`（1–50 条批量刷新）；提交、单查和批查中的 `model` 对应提交时选定的模型。收到 `SUBMITTED`、`QUEUED`、`IN_PROGRESS` 时保留原 ID 轮询，`FAILURE` 时读取 `fail_reason`。submit 直接返回 `status: "SUCCESS"` 时立即提取产物落盘。

@@ -1,8 +1,8 @@
 ---
 name: aihub-image
 metadata:
-  version: "5.1.3"
-description: v5.1.3｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
+  version: "5.1.4"
+description: v5.1.4｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -41,7 +41,7 @@ Windows 原生命令统一使用 [共用 CLI](../../references/cli.md) 中的 `s
 | 高性价比生图与风格编辑备选 | `flux-3.1` / `3.1-fast` / `flux-3-image` / `klein`、`mai-image-2.7` / `-flash`、`grok-imagine-image-2.0` | `flux-3-image-klein` `768sq` 起仅 `$0.008/次`；`grok-imagine-image-2.0` 区分 `low`/`medium` 画质档与输入图附加费；`mai-image-2.7*` 按 Token 结算 |
 
 - **协议与实时选型**：所有非原生模型统一走 V3（`POST /v3/task/submit`、`GET /v3/task/{id}`）；同一模型同时支持 `v3-async-task` 与 `gemini-native`（如 `gemini-nano-banana-2.1`）时默认走 `v3-async-task`。
-- **同口径估价与分组诊断**：`plan` 与 `models` 基于三源交集（`/pricing/data/index.json` ∧ `/api/pricing` ∧ `/v1/models`）与实时 `group_ratio` 计算 `estimated_cost_usd`（含积分型模型的按次/按图/附加项估算及 `Auto` 优惠组/标准组区间）。若模型在平台启用但当前 Key 不可见，诊断缺失分组并指引使用 `aihub-setting` 迁移或新建 `Auto` Key。
+- **同口径估价与分组诊断**：`plan` 与 `models` 基于三源交集（`https://aihubmax.com/models/data/index.json` ∧ `/api/pricing` ∧ `/v1/models`）与实时 `group_ratio` 计算 `estimated_cost_usd`（含积分型模型的按次/按图/附加项估算及 `Auto` 优惠组/标准组区间）。若模型在平台启用但当前 Key 不可见，诊断缺失分组并指引使用 `aihub-setting` 迁移或新建 `Auto` Key。
 
 ### 执行流程
 

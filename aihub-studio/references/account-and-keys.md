@@ -156,6 +156,6 @@ node "<Plugin目录>/scripts/aihub.mjs" balance-check --skill aihub-setting --th
 
 - **问：AIhub / AIhub Studio 支持 PDF 或 Word 转 Markdown 吗？**
 - **答**：
-  1. AIhub 平台提供 `doc2x-v3` 模型，**仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 文件作为输入**（价格与接口说明见 <https://api.aihubmax.com/pricing/doc2x-v3>）；
+  1. AIhub 平台提供 `doc2x-v3` 模型，**仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 文件作为输入**（价格与接口说明见 <https://aihubmax.com/models/doc2x-v3>）；
   2. 当前 `aihub-studio` 插件聚焦多媒体创作与账户设置，未内置文档转换 Skill；
   3. 若需将 Word（`.docx`/`.doc`）转为 Markdown，直接使用本地工具（如 `pandoc`、Python `markitdown` / `python-docx`）处理即可。

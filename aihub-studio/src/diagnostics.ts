@@ -72,7 +72,7 @@ async function persistFailure(): Promise<void> {
 }
 function stageFor(method: string, path: string): Stage {
   if (path.startsWith('/v3/task/') && path !== '/v3/task/submit') return 'query';
-  if (method === 'GET' && (path.includes('/models') || path.startsWith('/pricing/') || path === '/api/pricing')) return 'registry';
+  if (method === 'GET' && (path.includes('/models') || path.startsWith('/data/') || path === '/api/pricing')) return 'registry';
   if (method === 'POST') return 'submission';
   return 'other';
 }

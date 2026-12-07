@@ -96,7 +96,7 @@ test('M1: unbound CLI commands (models) do not create diagnostic-* directories i
       res.end(JSON.stringify({ data: [{ model_name: 'gpt-image-2.6-flare', enable_groups: ['default'] }], group_ratio: { default: 1 } }));
       return;
     }
-    if (req.method === 'GET' && url.pathname === '/pricing/data/index.json') {
+    if (req.method === 'GET' && url.pathname === '/models/data/index.json') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(fallbackIndex);
       return;

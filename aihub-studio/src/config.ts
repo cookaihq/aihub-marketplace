@@ -63,6 +63,8 @@ const DELETABLE_CREDENTIAL_KEYS = new Set<string>(['AIHUB_API_KEY', 'AIHUB_ACCES
 export const PLUGIN_NAME = 'aihub-studio';
 // Fixed service identity shared by all Skills; configuration cannot redirect it.
 export const AIHUB_SERVICE_URL = 'https://api.aihubmax.com';
+// Public model catalog base URL hosted on the primary site (zero 301 redirect).
+export const AIHUB_CATALOG_BASE_URL = 'https://aihubmax.com/models';
 export const CREDENTIAL_SETUP_HINT = 'Follow references/credential-setup.md: launch this Plugin\'s bundled configuration center and give the user its clickable link. Preserve caller, cwd, global option, save scope and business submission state; after saving, recheck with the original loader before resuming the authorized task. Local inspection never authorizes a business retry.';
 export const ACCOUNT_SETUP_HINT = 'Launch the standalone account page (`scripts/ui.py start --page account --skill aihub-setting`) or inject AIHUB_ACCESS_TOKEN temporarily in process environment. Create a PAT in AIhub Console → 个人设置 → 访问令牌 with minimum required scopes: `profile:read` for balance checks, plus `api_key:read`, `api_key:write`, `api_key:reveal` for API key management. After saving, recheck via `config-check --skill aihub-setting`.';
 

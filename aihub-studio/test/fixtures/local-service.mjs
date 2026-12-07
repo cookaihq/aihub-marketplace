@@ -7,7 +7,10 @@ if (fixture.protocol !== 'http:' || fixture.hostname !== '127.0.0.1' || !fixture
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
-  if (url.origin === 'https://api.aihubmax.com') {
+  const isCatalogOrigin = url.origin === 'https://aihubmax.com' &&
+    (url.pathname === '/models' || url.pathname.startsWith('/models/') ||
+     url.pathname === '/docs' || url.pathname.startsWith('/docs/'));
+  if (url.origin === 'https://api.aihubmax.com' || isCatalogOrigin) {
     const destination = new URL(url.pathname + url.search, fixture);
     return originalFetch(input instanceof Request ? new Request(destination, input) : destination, init);
   }

@@ -20,7 +20,7 @@
 | `paraformer-v2`（默认） | 单文件 2 GB、12 小时；支持的容器见 `plan.candidates[].transcription.formats` | `channel_id`、`diarization`、`language_hints`、`recognition` |
 | `paraformer-8k-v2` | 同一接口的文件限制；8 kHz、中文 | 不接受 `language_hints`；需要时重采样为 8 kHz，保留声道编号 |
 
-来源：[AIhub Paraformer OpenAPI](https://docs.aihubmax.com/openapi/zh/paraformer-v2.json)，2026-10-28 核对。`cohere-transcribe` 尚无已核实的自动处理映射，本流程明确拒绝；Scribe 按上述独立合同处理，不能借用 Paraformer 的限制。
+来源：[AIhub Paraformer 模型规格](https://aihubmax.com/models/data/models/paraformer-v2.json)，2026-10-28 核对。`cohere-transcribe` 尚无已核实的自动处理映射，本流程明确拒绝；Scribe 按上述独立合同处理，不能借用 Paraformer 的限制。
 
 本地文件通过 `aihub-file-upload`（`POST /v3/task/submit`，`multipart/form-data`，`model=aihub-file-upload`）发送，单文件客户端上限为 **50 MiB**（52,428,800 字节），返回公开直链与默认 24 小时过期时间（`expires_at`）。可以整段提交的 URL 直接传给模型。程序先下载 URL 快照以测量并保留原音频，下载失败时在提交前停止。URL 内容应在整个任务期间保持不变。
 
@@ -66,7 +66,7 @@ $uploadReceipt = '<本机上传回执 JSON 的完整路径>'
 if ($LASTEXITCODE -ne 0) { throw '回执登记未通过。请检查返回原因。' }
 ```
 
-入口核对原 run、凭证和当前尚无转写提交的分片，再匿名回读 URL，核对字节数和 SHA-256。可恢复上传结果不明、上传中断和明确被拒的分片，也可重新打开旧版因 `upload_rejected` 结束的原尝试，同时兼容 6.5/6.6 旧契约记录与回执。返回 `upload_recovery_ready` 后用 `continue` 接续，复用已完成片段和刚登记的上传文件。两份记录的保存之间若中断，使用同一回执再登记一次。`aihub-file-upload` 临时文件默认至少保留 24 小时（`expires_at`），请在有效期内核验并接续。[AIhub File Upload 说明](https://api.aihubmax.com/pricing/aihub-file-upload)
+入口核对原 run、凭证和当前尚无转写提交的分片，再匿名回读 URL，核对字节数和 SHA-256。可恢复上传结果不明、上传中断和明确被拒的分片，也可重新打开旧版因 `upload_rejected` 结束的原尝试，同时兼容 6.5/6.6 旧契约记录与回执。返回 `upload_recovery_ready` 后用 `continue` 接续，复用已完成片段和刚登记的上传文件。两份记录的保存之间若中断，使用同一回执再登记一次。`aihub-file-upload` 临时文件默认至少保留 24 小时（`expires_at`），请在有效期内核验并接续。[AIhub File Upload 说明](https://aihubmax.com/models/aihub-file-upload)
 
 #### 显式重传被拒的当前分片
 

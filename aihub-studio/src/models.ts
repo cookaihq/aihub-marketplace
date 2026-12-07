@@ -1,5 +1,6 @@
 /** Route C model discovery, executable intersection, group diagnostics, describe, and dynamic validation. */
 import { AihubmaxClient, ApiError, type LiveModel, type PricingEntry, type PricingTable } from './apiClient.js';
+import { AIHUB_CATALOG_BASE_URL } from './config.js';
 import {
   findIndexModel,
   loadBundledFallbackIndex,
@@ -295,6 +296,10 @@ export async function models(
   };
 }
 
+export function modelDetailUrl(model: string): string {
+  return `${AIHUB_CATALOG_BASE_URL}/${model.split('/').map(encodeURIComponent).join('/')}`;
+}
+
 /** Lazy-load and describe a single model's live or cached V3/native contract. */
 export async function describe(
   model: string,
@@ -341,7 +346,7 @@ export async function describe(
     ...(entry.pricingRules ? { pricing_rules: entry.pricingRules } : {}),
     ...(entry.referencePricing ? { reference_pricing: entry.referencePricing } : {}),
     ...(entry.pricingNote ? { pricing_note: entry.pricingNote } : {}),
-    ...(entry.detailDoc ? { detail_doc_url: `https://api.aihubmax.com/pricing/${model}` } : {}),
+    ...(entry.detailDoc ? { detail_doc_url: modelDetailUrl(model) } : {}),
     ...(docResult?.doc ? { detail_doc: docResult.doc } : {}),
     note: '参数规格按需从定价元数据加载，不代表当前 Key 已开通对应分组权限；正式提交前请结合 models 与 plan 校验可用性与费用估算。',
   };

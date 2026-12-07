@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AihubmaxClient } from './apiClient.js';
-import { AIHUB_SERVICE_URL } from './config.js';
+import { AIHUB_CATALOG_BASE_URL, AIHUB_SERVICE_URL } from './config.js';
 import { writePrivateRecord, type ExecutionProtocol } from './state.js';
 import { elevenMigration } from './elevenlabs.js';
 import { sunoMigration } from './suno.js';
@@ -109,10 +109,12 @@ export interface IndexModelEntry {
   vendor?: string;
   category: 'image' | 'video' | 'audio' | 'tool' | 'chat';
   description?: string;
+  descriptionEn?: string;
   inputModalities?: string[];
   outputModalities?: string[];
   referencePricing?: ReferencePricingTier[];
   pricingNote?: string;
+  pricingNoteEn?: string;
   featured?: boolean;
   multiUpstream?: boolean;
   detailDoc?: string;
@@ -126,7 +128,7 @@ export interface IndexModelEntry {
 
 export interface PricingIndex {
   version: string;
-  groupMeta: Record<string, { label?: string; note?: string }>;
+  groupMeta: Record<string, { label?: string; labelEn?: string; note?: string; descEn?: string }>;
   hiddenModels: string[];
   models: IndexModelEntry[];
 }
@@ -188,8 +190,19 @@ export interface IndexLoadOptions {
   refresh?: boolean;
   cacheDir?: string;
   baseUrl?: string;
+  catalogBaseUrl?: string;
   client?: AihubmaxClient;
   now?: number;
+}
+
+export function resolveCatalogBaseUrl(opts: IndexLoadOptions = {}): string {
+  if (opts.catalogBaseUrl?.trim()) return opts.catalogBaseUrl.trim().replace(/\/+$/, '');
+  const candidate = opts.baseUrl ?? opts.client?.baseUrl;
+  if (candidate && candidate.replace(/\/+$/, '') !== AIHUB_SERVICE_URL) {
+    const trimmed = candidate.replace(/\/+$/, '');
+    return trimmed.endsWith('/models') ? trimmed : `${trimmed}/models`;
+  }
+  return AIHUB_CATALOG_BASE_URL;
 }
 
 export interface LoadedPricingIndex {
@@ -249,9 +262,9 @@ export async function loadPricingIndex(opts: IndexLoadOptions = {}): Promise<Loa
   }
 
   if (opts.online !== false) {
-    const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+    const catalogClient = new AihubmaxClient({ baseUrl: resolveCatalogBaseUrl(opts), apiKey: '' });
     try {
-      const res = await client.fetchPublicAsset('/pricing/data/index.json', { etag: cached?.etag });
+      const res = await catalogClient.fetchPublicAsset('/data/index.json', { etag: cached?.etag });
       if (res.status === 304 && cached && isValidPricingIndex(cached.data)) {
         const refreshed: CachedEnvelope<PricingIndex> = { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data };
         await writeCachedEnvelope(cachePath, refreshed);
@@ -290,10 +303,10 @@ export async function loadModelApiSpec(
   }
 
   if (opts.online !== false && entry.apiSpec) {
-    const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+    const catalogClient = new AihubmaxClient({ baseUrl: resolveCatalogBaseUrl(opts), apiKey: '' });
     const rel = entry.apiSpec.replace(/^\/+/, '');
     try {
-      const res = await client.fetchPublicAsset(`/pricing/${rel}`, { etag: cached?.etag });
+      const res = await catalogClient.fetchPublicAsset(`/${rel}`, { etag: cached?.etag });
       if (res.status === 304 && cached) {
         await writeCachedEnvelope(specCachePath, { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data });
         return { spec: cached.data, source: 'live' };
@@ -343,10 +356,10 @@ export async function loadModelDetailDoc(
     return { doc: cached.data, source: 'fresh_cache' };
   }
   if (opts.online !== false) {
-    const client = opts.client ?? new AihubmaxClient({ baseUrl: opts.baseUrl ?? AIHUB_SERVICE_URL, apiKey: '' });
+    const catalogClient = new AihubmaxClient({ baseUrl: resolveCatalogBaseUrl(opts), apiKey: '' });
     const rel = entry.detailDoc.replace(/^\/+/, '');
     try {
-      const res = await client.fetchPublicAsset(`/pricing/${rel}`, { etag: cached?.etag });
+      const res = await catalogClient.fetchPublicAsset(`/${rel}`, { etag: cached?.etag });
       if (res.status === 304 && cached) {
         await writeCachedEnvelope(docCachePath, { fetched_at: now, etag: res.etag ?? cached.etag, data: cached.data });
         return { doc: cached.data, source: 'live' };
@@ -402,7 +415,7 @@ const LEGACY_SEEDANCE_MIGRATIONS: Record<string, string> = {
 const RETIRED_OTHER_MODELS: Record<string, string> = {
   'voice-clone': 'AIhub Studio 不支持声音克隆能力（no cloning API is enabled），请改用 ElevenLabs 音色库或音色设计（eleven_ttv_v3/voice-design）。',
   'minimax-voice-clone': 'AIhub Studio 不支持声音克隆能力（no cloning API is enabled），请改用 ElevenLabs 音色库或音色设计（eleven_ttv_v3/voice-design）。',
-  'doc2x-v3': 'AIhub 平台提供 doc2x-v3 模型（仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入，详见 https://api.aihubmax.com/pricing/doc2x-v3），但当前 aihub-studio 插件聚焦多媒体创作与账户设置、未内置文档转换 Skill；若需 Word 转 Markdown 请使用本地工具。',
+  'doc2x-v3': 'AIhub 平台提供 doc2x-v3 模型（仅支持 PDF 解析与转 Markdown / LaTeX / DOCX，不支持 Word 作为输入，详见 https://aihubmax.com/models/doc2x-v3），但当前 aihub-studio 插件聚焦多媒体创作与账户设置、未内置文档转换 Skill；若需 Word 转 Markdown 请使用本地工具。',
 };
 
 /** Return an actionable migration/retirement message for retired or hidden models, never silently substituting. */

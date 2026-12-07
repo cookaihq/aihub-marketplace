@@ -1,5 +1,6 @@
 /** Route C model discovery, executable intersection, group diagnostics, describe, and dynamic validation. */
 import { ApiError } from './apiClient.js';
+import { AIHUB_CATALOG_BASE_URL } from './config.js';
 import { findIndexModel, loadBundledFallbackIndex, loadModelApiSpec, loadModelDetailDoc, loadPricingIndex, resolveExecutionProtocol, retiredOrHiddenModelHint, } from './catalog.js';
 import { DEPRECATED_GROUPS, REMOVED_GROUPS, estimateModelCost } from './pricing.js';
 import { ELEVEN_ALL_V3_MODELS, VOICE_CREATE_MODEL, validateElevenLabsV3 } from './elevenlabs.js';
@@ -257,6 +258,9 @@ export async function models(client, media, keyword, opts = {}) {
         note: '已按三源交集过滤（/api/pricing 启用 ∧ 当前 Key /v1/models 可见 ∧ 非 hiddenModels）。默认仅展示入口创作模型；按关键词查询或显式指定模型可查看 setup/followup/utility 动作链模型。估价仅供参考，最终扣费以服务端账单为准，任务失败全额退还。',
     };
 }
+export function modelDetailUrl(model) {
+    return `${AIHUB_CATALOG_BASE_URL}/${model.split('/').map(encodeURIComponent).join('/')}`;
+}
 /** Lazy-load and describe a single model's live or cached V3/native contract. */
 export async function describe(model, opts = {}) {
     const indexResult = await loadPricingIndex({ ...opts, online: opts.online ?? false });
@@ -298,7 +302,7 @@ export async function describe(model, opts = {}) {
         ...(entry.pricingRules ? { pricing_rules: entry.pricingRules } : {}),
         ...(entry.referencePricing ? { reference_pricing: entry.referencePricing } : {}),
         ...(entry.pricingNote ? { pricing_note: entry.pricingNote } : {}),
-        ...(entry.detailDoc ? { detail_doc_url: `https://api.aihubmax.com/pricing/${model}` } : {}),
+        ...(entry.detailDoc ? { detail_doc_url: modelDetailUrl(model) } : {}),
         ...(docResult?.doc ? { detail_doc: docResult.doc } : {}),
         note: '参数规格按需从定价元数据加载，不代表当前 Key 已开通对应分组权限；正式提交前请结合 models 与 plan 校验可用性与费用估算。',
     };

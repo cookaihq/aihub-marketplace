@@ -249,7 +249,7 @@ test('pricing engine handles Seedream variants/surcharges, Flux tierSuffix, Grok
 test('gpt-realtime-2.1 is excluded from audio discovery and removed legacy groups trigger 403 migration warning', async () => {
   const index = loadBundledFallbackIndex();
   const server = createServer((req, res) => {
-    if (req.url === '/pricing/data/index.json') {
+    if (req.url === '/models/data/index.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(index));
       return;
     }

@@ -83,7 +83,7 @@ async function persistFailure() {
 function stageFor(method, path) {
     if (path.startsWith('/v3/task/') && path !== '/v3/task/submit')
         return 'query';
-    if (method === 'GET' && (path.includes('/models') || path.startsWith('/pricing/') || path === '/api/pricing'))
+    if (method === 'GET' && (path.includes('/models') || path.startsWith('/data/') || path === '/api/pricing'))
         return 'registry';
     if (method === 'POST')
         return 'submission';

@@ -1147,7 +1147,7 @@
       "badges": [],
       "detailDoc": "data/docs/gemini-nano-banana-2.1.md",
       "apiSpec": "data/models/gemini-nano-banana-2.1.json",
-      "officialDocsUrl": "https://docs.aihubmax.com/pages/zh/api-manual/text-series/gemini-format/generate-content",
+      "officialDocsUrl": "https://aihubmax.com/docs/api/gemini-native#nano-banana",
       "upstreams": [
         {
           "id": "aihub-v3-gemini-image",
@@ -1344,7 +1344,7 @@
       "featured": true,
       "badges": [],
       "protocolPreset": "gemini-image",
-      "officialDocsUrl": "https://docs.aihubmax.com/pages/zh/api-manual/text-series/gemini-format/generate-content",
+      "officialDocsUrl": "https://aihubmax.com/docs/api/gemini-native#nano-banana",
       "apiSpec": "data/models/gemini-3.1-flash-image-preview.json",
       "detailDoc": "data/docs/gemini-3.1-flash-image-preview.md",
       "pricingRules": {
@@ -1477,7 +1477,7 @@
       "featured": true,
       "badges": [],
       "protocolPreset": "gemini-image",
-      "officialDocsUrl": "https://docs.aihubmax.com/pages/zh/api-manual/text-series/gemini-format/generate-content",
+      "officialDocsUrl": "https://aihubmax.com/docs/api/gemini-native#nano-banana",
       "apiSpec": "data/models/gemini-3-pro-image-preview.json",
       "detailDoc": "data/docs/gemini-3-pro-image-preview.md",
       "pricingRules": {

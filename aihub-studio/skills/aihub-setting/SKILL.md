@@ -1,8 +1,8 @@
 ---
 name: aihub-setting
 metadata:
-  version: "1.0.3"
-description: v1.0.3｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
+  version: "1.0.4"
+description: v1.0.4｜管理 AIhub 账户访问令牌与 API Key：按默认低价优先分组或自定义分组创建个人/团队/Agent 密钥、找回并安全保存已有密钥、修改分组与额度、停用密钥，以及配置主账号余额飞书提醒和解答平台文档转换能力。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, AIhub API access.
 ---
 
@@ -65,6 +65,6 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" config-open-editor --skill aihub-se
 
 当用户询问「AIhub 或本插件有没有 PDF / Word 转 Markdown 的能力」时，必须如实说明：
 
-1. AIhub 平台提供 **`doc2x-v3`** 模型，**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word（`.docx`/`.doc`）作为输入**，详情见 <https://api.aihubmax.com/pricing/doc2x-v3>；
+1. AIhub 平台提供 **`doc2x-v3`** 模型，**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word（`.docx`/`.doc`）作为输入**，详情见 <https://aihubmax.com/models/doc2x-v3>；
 2. 当前 `aihub-studio` 插件聚焦多媒体创作与账户设置，**未内置文档转换 Skill**；
 3. 若用户需要将 Word 文档转为 Markdown，说明使用本地工具（如 `pandoc`、Python `markitdown` / `python-docx` 等）直接处理即可，不强行转交 AIhub。

@@ -75,7 +75,7 @@ export async function readJob(path) {
         throw new Error('Legacy aihub-understanding records are retired in aihub-studio 8.0.0. Use your host native vision for image Q&A or create a new supported multimedia task; no request was resubmitted.');
     }
     if (raw.media === 'document') {
-        throw new Error('Legacy document records are retired in aihub-studio 8.0.0. For PDF conversion, see doc2x-v3 (https://api.aihubmax.com/pricing/doc2x-v3); no request was resubmitted.');
+        throw new Error('Legacy document records are retired in aihub-studio 8.0.0. For PDF conversion, see doc2x-v3 (https://aihubmax.com/models/doc2x-v3); no request was resubmitted.');
     }
     const sub = raw.submission;
     const subTask = sub?.state === 'known' && sub.task && typeof sub.task === 'object' ? sub.task : undefined;

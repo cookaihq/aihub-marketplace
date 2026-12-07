@@ -268,6 +268,10 @@ export class AihubmaxClient {
   private readonly evidence = new WeakMap<object, HttpEvidence>();
   constructor(private readonly cfg: Config) {}
 
+  get baseUrl(): string {
+    return this.cfg.baseUrl;
+  }
+
   private evidenceFor(value: unknown): HttpEvidence | undefined {
     return value && typeof value === 'object' ? this.evidence.get(value) : undefined;
   }
@@ -389,7 +393,7 @@ export class AihubmaxClient {
     throw new ApiError('请求尝试次数已耗尽。', 0);
   }
 
-  /** Fetch public pricing catalog JSON/Markdown with optional ETag revalidation. */
+  /** Fetch public model catalog JSON/Markdown with optional ETag revalidation. */
   async fetchPublicAsset(path: string, opts: { etag?: string; timeoutMs?: number } = {}): Promise<{ status: 200 | 304; etag?: string; text: string }> {
     const url = `${this.cfg.baseUrl}${path}`;
     const timeoutMs = opts.timeoutMs ?? 15_000;

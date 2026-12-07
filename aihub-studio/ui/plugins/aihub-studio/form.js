@@ -9,7 +9,7 @@ Configuration.prototype.fieldHTML = function(field) {
     const info = document.createElement('div');
     info.className = 'key-heading-info';
     if (help) info.append(help);
-    info.insertAdjacentHTML('beforeend', '<p class="key-guide"><a href="https://api.aihubmax.com/console" target="_blank" rel="noreferrer">获取 API Key ↗</a><span>或通过 aihub-setting 自动创建</span></p>');
+    info.insertAdjacentHTML('beforeend', '<p class="key-guide"><a href="https://api.aihubmax.com/keys" target="_blank" rel="noreferrer">获取 API Key ↗</a><span>或通过 aihub-setting 自动创建</span></p>');
     if (heading) heading.append(info);
   }
   return fragment.innerHTML;

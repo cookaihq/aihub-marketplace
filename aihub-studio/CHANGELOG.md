@@ -1,3 +1,10 @@
+## 8.1.4 — 2026-12-07
+
+- **模型目录域名收敛（零 301 重定向）**：`src/config.ts` 保留业务 API 网关 `AIHUB_SERVICE_URL = 'https://api.aihubmax.com'`，新增公开模型目录基地址 `AIHUB_CATALOG_BASE_URL = 'https://aihubmax.com/models'`；`src/catalog.ts` 的 `loadPricingIndex` / `loadModelApiSpec` / `loadModelDetailDoc` 统一直连 `https://aihubmax.com/models/data/*` 并兼容双语可选字段，`src/models.ts` 的 `detail_doc_url` 改为斜杠路径 `https://aihubmax.com/models/<model>`（如 `https://aihubmax.com/models/suno/music`），`src/diagnostics.ts` 同步更新目录路径阶段判定。
+- **死链与旧域名清理**：将 `ui-common/plugins/aihub-studio/form.js`（同步至 `aihub-studio/ui/`）与 `README.md` 的 `/console` 替换为有效控制台路径 `https://api.aihubmax.com/keys`；将 `catalog/fallback-index.json` 中 3 处 `docs.aihubmax.com` 替换为 `https://aihubmax.com/docs/api/gemini-native#nano-banana`；将 `src/audioMedia.ts`、`src/catalog.ts`、`src/state.ts`、`README.md`、`skills/aihub-image/SKILL.md`、`skills/aihub-setting/SKILL.md` 及 `references/` 中残留的 `api.aihubmax.com/pricing/*` 与 `docs.aihubmax.com/*` 统一收敛至 `https://aihubmax.com/models/*`。
+- **内置 Skill 版本**：Image `5.1.4`、Video `5.1.4`、Audio `8.0.5`、Music `7.1.4`、Setting `1.0.4`。
+- **验收状态**：Windows 原生全量 Node/Python/UI 同步测试、`skill-schema`（`standard` + `workspace`）5 Skill 校验及隔离 `CODEX_HOME` 下 Windows 原生 Codex 实测通过（0 次付费生成调用）；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 实机验收待接续**。
+
 ## 8.1.3 — 2026-12-07
 
 - V3 提交保存服务端已返回的任务 ID 和本次请求的模型。旧节点的初始、暂未知状态可继续轮询。

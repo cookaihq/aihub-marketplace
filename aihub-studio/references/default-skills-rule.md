@@ -18,7 +18,7 @@
 ### 图片理解与文档转换边界
 
 - 普通图片问答、识字、看图分析和截图查看，继续由当前会话的**宿主原生视觉能力**直接完成，无需为此上传图片、检查 AIhub 凭证或调用 AIhub。`aihub-understanding` 已于 `aihub-studio 8.0.0` 正式移除。
-- 若用户询问「有没有 PDF 或 Word 转 Markdown 的能力」，如实告知：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，详情见 <https://api.aihubmax.com/pricing/doc2x-v3>）；当前 `aihub-studio` 插件聚焦多媒体创作与账户设置，未内置文档转换 Skill；若需将 Word 文档转为 Markdown，使用本地工具直接处理即可。
+- 若用户询问「有没有 PDF 或 Word 转 Markdown 的能力」，如实告知：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，详情见 <https://aihubmax.com/models/doc2x-v3>）；当前 `aihub-studio` 插件聚焦多媒体创作与账户设置，未内置文档转换 Skill；若需将 Word 文档转为 Markdown，使用本地工具直接处理即可。
 
 ### 必须实际执行
 

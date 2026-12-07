@@ -142,6 +142,9 @@ export class AihubmaxClient {
     constructor(cfg) {
         this.cfg = cfg;
     }
+    get baseUrl() {
+        return this.cfg.baseUrl;
+    }
     evidenceFor(value) {
         return value && typeof value === 'object' ? this.evidence.get(value) : undefined;
     }
@@ -259,7 +262,7 @@ export class AihubmaxClient {
         }
         throw new ApiError('请求尝试次数已耗尽。', 0);
     }
-    /** Fetch public pricing catalog JSON/Markdown with optional ETag revalidation. */
+    /** Fetch public model catalog JSON/Markdown with optional ETag revalidation. */
     async fetchPublicAsset(path, opts = {}) {
         const url = `${this.cfg.baseUrl}${path}`;
         const timeoutMs = opts.timeoutMs ?? 15_000;
