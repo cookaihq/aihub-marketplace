@@ -1,8 +1,8 @@
 ---
 name: aihub-image
 metadata:
-  version: "5.1.2"
-description: v5.1.2｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
+  version: "5.1.3"
+description: v5.1.3｜通过 AIhub 生成或编辑图片，结合实时价格与能力选择 GPT Image 2.6/2.5、Gemini、Kling 4.0 或 Midjourney 等模型并支持动作链延续、断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 

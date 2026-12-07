@@ -502,7 +502,7 @@ async function queryAndDeliver(client: AihubmaxClient, cfg: LoadedConfig, job: J
       : await client.getTask(id);
     job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };
     delete job.failure;
-    if (task.model) job.model = task.model;
+    if (!job.model && task.model) job.model = task.model;
     await save(record, job, cfg);
   } catch (error) {
     if (error instanceof TaskPersistenceError) throw error;
@@ -1108,9 +1108,10 @@ export async function refreshTaskRecordsBatch(cfg: LoadedConfig, taskRecords: st
       if (!latest) continue;
       await withJobLock(item.record, async () => {
         const job = await readJob(item.record);
-        if (job.submission.state === 'known' && job.submission.task.task_id === item.taskId) {
+        if (job.submission.state === 'known' && job.submission.task.task_id === item.taskId &&
+            job.submission.task.status !== 'SUCCESS' && job.submission.task.status !== 'FAILURE') {
           job.submission = { state: 'known', task: sanitized(latest, [cfg.apiKey]) };
-          if (latest.model) job.model = latest.model;
+          if (!job.model && latest.model) job.model = latest.model;
           await writeJob(item.record, sanitized(job, [cfg.apiKey]));
         }
       });

@@ -1,8 +1,8 @@
 ---
 name: aihub-video
 metadata:
-  version: "5.1.2"
-description: v5.1.2｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
+  version: "5.1.3"
+description: v5.1.3｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 

@@ -160,7 +160,7 @@ test('generic access and payment responses preserve service detail without inven
 });
 
 test('successful HTTP with an unusable V3 submission response preserves ambiguity', async t => {
-  for (const body of ['<html>portal</html>', '', '{}', '{"task_id":"t1","status":"unknown"}']) {
+  for (const body of ['<html>portal</html>', '', '{}', '{"status":"UNKNOWN"}']) {
     await t.test(body || 'empty', async () => {
       let hits = 0;
       await withGateway((_request, response) => {
@@ -323,4 +323,33 @@ test('Route C bundled fallback index covers 100+ non-chat models with zero /e/v1
   const lyria = findIndexModel(loaded.index, 'lyria-3-pro-preview');
   assert.equal(lyria?.protocol, 'gemini-native');
   assert.ok(!JSON.stringify(loaded.index).includes('/e/v1'));
+});
+
+test('a legacy or unrecognized receipt with an ID remains recoverable after exactly one submit', async () => {
+  for (const [raw, expected] of [['NOT_START', 'SUBMITTED'], ['unknown', 'IN_PROGRESS'], ['', 'SUBMITTED'], ['future', 'SUBMITTED']]) {
+    let hits = 0;
+    await withGateway((_req, res) => {
+      hits++;
+      res.end(JSON.stringify({ task_id: 'accepted', model: '', status: raw }));
+    }, async client => {
+      const task = await client.submitV3Task('paraformer-v2', {});
+      assert.deepEqual([task.task_id, task.model, task.status], ['accepted', 'paraformer-v2', expected]);
+      assert.equal(hits, 1);
+    });
+  }
+});
+
+test('query and batch accept legacy statuses and identify incomplete or malformed batches', async () => {
+  const item = (id: string, status: string) => ({ task_id: id, status });
+  const first = item('a', 'NOT_START'), second = item('b', 'UNKNOWN');
+  let rows = [second, first];
+  await withGateway((req, res) => {
+    res.end(JSON.stringify(req.method === 'GET' ? second : { tasks: rows }));
+  }, async client => {
+    assert.equal((await client.getTask('b')).status, 'IN_PROGRESS');
+    assert.deepEqual((await client.fetchTasks(['a', 'b'])).map(t => t.status), ['IN_PROGRESS', 'SUBMITTED']);
+    for (rows of [[first], [first, first], [first, item('x', 'SUCCESS')], [first, item('b', 'future')], [first, second, first]]) {
+      await assert.rejects(client.fetchTasks(['a', 'b']), (e: unknown) => e instanceof ApiError && e.code === 'invalid_response');
+    }
+  });
 });

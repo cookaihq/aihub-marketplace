@@ -516,7 +516,7 @@ async function queryAndDeliver(client, cfg, job, record, waitSeconds) {
             : await client.getTask(id);
         job.submission = { state: 'known', task: sanitized(task, [cfg.apiKey]) };
         delete job.failure;
-        if (task.model)
+        if (!job.model && task.model)
             job.model = task.model;
         await save(record, job, cfg);
     }
@@ -1153,9 +1153,10 @@ export async function refreshTaskRecordsBatch(cfg, taskRecords) {
                 continue;
             await withJobLock(item.record, async () => {
                 const job = await readJob(item.record);
-                if (job.submission.state === 'known' && job.submission.task.task_id === item.taskId) {
+                if (job.submission.state === 'known' && job.submission.task.task_id === item.taskId &&
+                    job.submission.task.status !== 'SUCCESS' && job.submission.task.status !== 'FAILURE') {
                     job.submission = { state: 'known', task: sanitized(latest, [cfg.apiKey]) };
-                    if (latest.model)
+                    if (!job.model && latest.model)
                         job.model = latest.model;
                     await writeJob(item.record, sanitized(job, [cfg.apiKey]));
                 }

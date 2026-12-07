@@ -1,12 +1,14 @@
 ---
 name: aihub-audio
 metadata:
-  version: "8.0.3"
-description: v8.0.3｜通过 AIhub 合成语音、多音色对话、音效、人声分离、变声、配音与大录音分片转写，支持 ElevenLabs 音色库与音色设计及实时价格/能力选型。
+  version: "8.0.4"
+description: v8.0.4｜通过 AIhub 合成语音、多音色对话、音效、人声分离、变声、配音与大录音分片转写，支持 ElevenLabs 音色库与音色设计及实时价格/能力选型。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, FFmpeg and ffprobe on PATH for transcription, AIhub API access.
 ---
 
 ## AIhub 音频与语音任务
+
+转写提交取得 `task_id` 后按原 ID 查询。批查异常时可从已有分片记录单查并接续。[转写恢复说明](../../references/audio-transcription.md)
 
 ### 配置页面快捷入口
 

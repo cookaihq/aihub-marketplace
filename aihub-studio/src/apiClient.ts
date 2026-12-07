@@ -231,8 +231,11 @@ export function normalizeV3Task(raw: unknown): TaskResponse | null {
   const rec = raw as Record<string, unknown>;
   const taskId = typeof rec.task_id === 'string' && rec.task_id.trim() ? rec.task_id.trim() : '';
   const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toUpperCase() : '';
-  if (!taskId || !V3_STATUSES.has(rawStatus as V3TaskStatus)) return null;
-  const status = rawStatus as V3TaskStatus;
+  let normalizedStatus = rawStatus;
+  if (rawStatus === 'NOT_START' || (typeof rec.status === 'string' && !rawStatus)) normalizedStatus = 'SUBMITTED';
+  if (rawStatus === 'UNKNOWN') normalizedStatus = 'IN_PROGRESS';
+  if (!taskId || !V3_STATUSES.has(normalizedStatus as V3TaskStatus)) return null;
+  const status = normalizedStatus as V3TaskStatus;
   const data = rec.data && typeof rec.data === 'object' && !Array.isArray(rec.data)
     ? rec.data as Record<string, unknown>
     : rec.data === null ? null : undefined;
@@ -253,7 +256,7 @@ export function normalizeV3Task(raw: unknown): TaskResponse | null {
     task_id: taskId,
     id: taskId,
     status,
-    ...(typeof rec.model === 'string' && rec.model ? { model: rec.model } : {}),
+    model: typeof rec.model === 'string' && rec.model.trim() ? rec.model.trim() : undefined,
     ...(data !== undefined ? { data } : {}),
     ...(failReason !== undefined ? { fail_reason: failReason } : {}),
     ...(usage ? { usage } : {}),
@@ -474,13 +477,22 @@ export class AihubmaxClient {
       ...(opts?.notify_hook ? { notify_hook: opts.notify_hook } : {}),
     };
     const raw = await this.request<unknown>('POST', '/v3/task/submit', body, { retry: 'non-idempotent', ...opts });
-    const task = normalizeV3Task(raw);
+    let task = normalizeV3Task(raw);
+    if (!task && raw && typeof raw === 'object' && 'task_id' in raw &&
+      typeof raw.task_id === 'string' && raw.task_id.trim()) {
+      const id = raw.task_id.trim();
+      const error = new ApiError('提交已返回任务 ID，状态无法识别，请按原任务 ID 查询。',
+        this.evidenceFor(raw)?.response.http_status ?? 0, 'protocol', 'invalid_response');
+      await observeRequestError(error, 'POST', '/v3/task/submit', this.evidenceFor(raw));
+      task = { task_id: id, id, status: 'SUBMITTED' };
+    }
     if (!task) {
       const error = new ApiError('生成请求未返回有效的 V3 任务 ID 与状态；写入结果不明，请勿自动重新提交。',
         this.evidenceFor(raw)?.response.http_status ?? 0, 'protocol', 'invalid_response', undefined, true);
       await observeRequestError(error, 'POST', '/v3/task/submit', this.evidenceFor(raw));
       throw error;
     }
+    task.model = model;
     await observeTerminalTask(task, this.evidenceFor(raw));
     return task;
   }
@@ -515,11 +527,22 @@ export class AihubmaxClient {
         await observeRequestError(error, 'POST', '/v3/task/fetch', this.evidenceFor(raw), 'query');
         throw error;
       }
+      const remaining = new Set(chunk);
+      const batch: TaskResponse[] = [];
       for (const item of raw.tasks) {
-        const normalized = normalizeV3Task(item);
-        if (!normalized) continue;
-        await observeTerminalTask(normalized, this.evidenceFor(raw));
-        results.push(normalized);
+        const task = normalizeV3Task(item);
+        if (!task || !remaining.delete(task.task_id)) break;
+        batch.push(task);
+      }
+      if (remaining.size || batch.length !== raw.tasks.length) {
+        const error = new ApiError('批量查询返回的任务 ID 或状态与请求不一致，请用原任务 ID 单条查询。',
+          this.evidenceFor(raw)?.response.http_status ?? 0, 'protocol', 'invalid_response');
+        await observeRequestError(error, 'POST', '/v3/task/fetch', this.evidenceFor(raw), 'query');
+        throw error;
+      }
+      for (const task of batch) {
+        await observeTerminalTask(task, this.evidenceFor(raw));
+        results.push(task);
       }
     }
     return results;
