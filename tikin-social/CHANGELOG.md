@@ -1,3 +1,8 @@
+## 4.5.3
+
+- **共用 UI 升级至 `skill_ui` `3.0.2`（修复空字段范围切换阻断）**：修复未填写 `TIKIN_API_KEY` 时点击左侧“项目”范围块或可写文件因发送空 `switches` 而报错“保存后仍无法使用所选位置，请检查覆盖来源。”无法切换的问题；无来源空字段改为本地直接改选保存位置并展开文件详情（标记“已选保存位置”），点击不可写文件仍只查看详情；补充清空输入时清理残留空 `switchIntents`、增量重载保留目标及后端 `ScopePlanner` 三类 `blocked` 精确归因。
+- **内置 Skill 版本**：按 4.5.2 惯例仅行为变化的 `tikin-setup` 升至 `4.5.3`（`catalog.py` User-Agent 同步为 `tikin-social/4.5.3`，`distribution.json` 重新生成）；其余 16 个内置 Skill 版本保持不变（Windows 原生全量回归、真机浏览器交互与隔离 Codex 验收通过，macOS 待验）。
+
 ## 4.5.2
 
 - **共用 UI 升级至 `skill_ui` `3.0.1` 与边界加固**：同步 `ui-common` 产物目录边界收紧（拒绝路径穿越、符号链接及未校验外部登记）、`allow_empty` 字段白名单、非安全 HTTP 来源保存回退、POST 路由体排空、锁作用域写入与 `--preserve-symlinks` 支持。

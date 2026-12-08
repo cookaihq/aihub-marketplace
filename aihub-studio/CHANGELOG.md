@@ -1,3 +1,9 @@
+## 8.1.5 — 2026-12-08
+
+- **配置中心与账户页共用 UI 升级至 `skill_ui` `3.0.2`（修复空字段范围切换阻断与误弹兜底框）**：修复在 `--page configuration` 与 `--page account` 中未填写 `AIHUB_API_KEY` / `AIHUB_ACCESS_TOKEN` 时点击左侧“项目”卡片或可写文件因发起空 `switches` 而报错阻断并连带误触发 L1/L2/L3 保存失败兜底框的问题；无生效来源空字段改为本地直接改选保存位置并展开文件详情（标记“已选保存位置”），点击不可写文件仍只查看详情；补充清空输入时清理残留空 `switchIntents`、增量重载保留目标及后端 `ScopePlanner` 三类 `blocked` 精确归因。
+- **内置 Skill 版本**：Image `5.1.5`、Video `5.1.5`、Audio `8.0.6`、Music `7.1.5`、Setting `1.0.5`。
+- **验收状态**：Windows 原生全量 Node/Python/UI 同步测试、`skill-schema`（`standard` + `workspace`）5 Skill 校验、真机浏览器（`--page configuration` 与 `--page account` 空字段切换无误弹兜底框及项目保存闭环）与隔离 `CODEX_HOME` 下 Windows 原生 Codex 实测通过（0 次付费生成调用）；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 实机验收待接续**。
+
 ## 8.1.4 — 2026-12-07
 
 - **模型目录域名收敛（零 301 重定向）**：`src/config.ts` 保留业务 API 网关 `AIHUB_SERVICE_URL = 'https://api.aihubmax.com'`，新增公开模型目录基地址 `AIHUB_CATALOG_BASE_URL = 'https://aihubmax.com/models'`；`src/catalog.ts` 的 `loadPricingIndex` / `loadModelApiSpec` / `loadModelDetailDoc` 统一直连 `https://aihubmax.com/models/data/*` 并兼容双语可选字段，`src/models.ts` 的 `detail_doc_url` 改为斜杠路径 `https://aihubmax.com/models/<model>`（如 `https://aihubmax.com/models/suno/music`），`src/diagnostics.ts` 同步更新目录路径阶段判定。

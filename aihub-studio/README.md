@@ -1,10 +1,9 @@
-## AIhub Studio Plugin 8.1.4
+## AIhub Studio Plugin 8.1.5
 
-本补丁将模型目录基地址收敛至 `https://aihubmax.com/models`（消除 `/pricing/data/*` 301 重定向），同步清理已退役域名与死链：
+本补丁将共用配置核心升级至 `skill_ui` `3.0.2`，修复未填写字段点击“项目”范围块或可写文件被阻断并误触发保存失败兜底框的问题，并延续 `8.1.4` 的模型目录域名收敛（`https://aihubmax.com/models`）：
 
-- **模型目录域名收敛（零 301 重定向）**：拆分固定 API 网关 `AIHUB_SERVICE_URL`（`https://api.aihubmax.com`）与公开模型目录基地址 `AIHUB_CATALOG_BASE_URL`（`https://aihubmax.com/models`）；`index.json`、单模型 `apiSpec` 与 `detailDoc` 直接拉取 `https://aihubmax.com/models/data/*`，`describe` 返回的 `detail_doc_url` 同步切为斜杠路径 `https://aihubmax.com/models/<model>`（如 `https://aihubmax.com/models/suno/music`）。
-- **死链与旧域名清理**：统一清理配置中心（`form.js`）、`README.md`、参考手册、Skill 说明及兜底目录 `catalog/fallback-index.json` 中残留的 `api.aihubmax.com/pricing/*`、`docs.aihubmax.com/*` 与 `/console` 死链，分别收敛至 `https://aihubmax.com/models/*`、`https://aihubmax.com/docs/api/gemini-native#nano-banana` 与 `https://api.aihubmax.com/keys`。
-- **内置 Skill 版本**：Image `5.1.4`、Video `5.1.4`、Audio `8.0.5`、Music `7.1.4`、Setting `1.0.4`（`aihub-understanding` 已于 `8.0.0` 正式移除）。
+- **修复空字段范围切换与兜底框误触发（`skill_ui` `3.0.2`）**：在业务配置中心（`--page configuration`）与独立账户页（`--page account`）中，未填写的 `AIHUB_API_KEY` / `AIHUB_ACCESS_TOKEN` 等无来源空字段点击“项目”卡片或可写文件时，直接在前端改选保存位置并展开文件详情，不再发出空 `switches` 预览报错或误弹 L1/L2/L3 保存失败兜底框；先填后切再清空不残留僵尸切换意图，后端 `ScopePlanner` `blocked` 报错按空值、低层回退与高层覆盖精确归因。
+- **内置 Skill 版本**：Image `5.1.5`、Video `5.1.5`、Audio `8.0.6`、Music `7.1.5`、Setting `1.0.5`（`aihub-understanding` 已于 `8.0.0` 正式移除）。
 - **平台文档转换说明（`doc2x-v3`）**：AIhub 平台提供 `doc2x-v3` 模型（**仅支持 PDF 解析并转换为 Markdown / LaTeX / DOCX，不支持 Word 作为输入**，见 <https://aihubmax.com/models/doc2x-v3>）；本插件聚焦多媒体创作与账户设置，未内置文档转换 Skill，Word 转 Markdown 请使用本地工具（如 `pandoc`、`markitdown` 等）。
 - **版本记录与验收状态**：完整历史变更见 [更新记录](CHANGELOG.md)。Windows 本地回归、Schema 校验与隔离 Codex 实测随发布同步记录；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 待验**，本批未调用真实线上付费服务。
 
@@ -122,7 +121,7 @@ AIhub 通过 GitHub 与 CNB 来源分发（优先使用 GitHub，遇到网络故
 
 > 请在当前 Hermes Profile 安装完整 aihub-studio Plugin。先读仓库及 aihub-studio 的 README，通过 Hermes 原生安装入口使用 https://github.com/cookaihq/aihub-marketplace.git#aihub-studio；网络故障时换为 https://cnb.cool/zhidateam/tannt/aihub-marketplace.git#aihub-studio 的同一版本。保留已有设置和本地修改，启用后核对五个 Skill。显式加载 aihub-studio:aihub-image，运行本机配置检查，分别报告发现、执行与业务请求结果。缺 Key 时打开本 Plugin 自带配置中心（--page configuration 或 --page account），不单独复制 Skill 文件。
 
-固定版本时，让 Agent 将已发布的 `aihub-studio/v8.1.4` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
+固定版本时，让 Agent 将已发布的 `aihub-studio/v8.1.5` tag 解析为完整 40 位提交 SHA，再传给安装器的 `--ref`；不能直接传 tag 名。未固定版本的安装可先检查 `hermes plugins check-updates`，你要求更新后由原生 `hermes plugins update aihub-studio` 更新完整包。固定版本不会随普通更新移动；更换版本时确认新提交，再由原生安装器使用同一来源、`--force --ref` 替换。当前 Profile 的安装、显式加载与自然请求选择分别核对；[Profile 与默认规则](references/default-skills.md#hermes-入口与-profile)说明实际目录。业务配置仍使用原有 `.config/aihub-studio/`，不会自动搬入 Profile。
 
 ### WorkBuddy：通过原生套件管理安装
 
@@ -152,7 +151,7 @@ WorkBuddy 使用 **专家·技能·连接器 → 顶部“技能” → “套�
 
 ## 完成首次配置（业务配置页 & 独立账户管理页）
 
-AIhub Studio 8.1.4 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
+AIhub Studio 8.1.5 提供两个运行时隔离的配置页面，共享 `~/.config/aihub-studio/.env`（互不覆盖无关项）：
 
 - **业务创作配置中心（`--page configuration`）**：配置 `AIHUB_API_KEY`、四类模型优先级列表、切换策略与音色库；
 - **独立账户管理页面（`--page account`）**：专供 `aihub-setting` 配置最小权限访问令牌 `AIHUB_ACCESS_TOKEN`（PAT）与可选飞书余额提醒 `AIHUB_FEISHU_WEBHOOK_URL`（页面内含最小权限勾选指引与飞书机器人获取指引，并预留后续 API Key 用量扩展位）。

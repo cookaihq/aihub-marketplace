@@ -1,5 +1,10 @@
 # tikin Social
 
+## 4.5.3 修复未填写字段切换项目保存位置被阻断（`skill_ui` `3.0.2`）
+
+- **空字段直接切换项目／全局保存位置**：共用配置核心升级至 `skill_ui` `3.0.2`，修复未填写 `TIKIN_API_KEY` 时点击左侧“项目”卡片误报“保存后仍无法使用所选位置，请检查覆盖来源。”且无法展开文件详情的问题；支持先选“项目”位置再填写并保存至 `.env.local.tikin-social`，点击不可写文件仅查看详情，清空输入不会残留僵尸切换意图，后端 `ScopePlanner` `blocked` 报错按空值、低层回退与高层覆盖精确归因。
+- **内置 Skill 版本**：仅 `tikin-setup` 升至 `4.5.3`（同步 `catalog.py` User-Agent 与 `distribution.json`），其余 16 个内置 Skill 版本保持不变。Windows 原生全量测试、真机浏览器交互与隔离 Codex 验收通过；macOS 待验。
+
 ## 4.5.2 共用 UI 升级与受限环境引导加固
 
 - **共用 UI 升级至 `skill_ui` `3.0.1` 与边界加固**：同步 `ui-common` 产物目录边界收紧（拒绝空/相对 `project_root`、`../`/符号链接逃逸与未校验外部登记）、`allow_empty` 字段白名单、非安全 HTTP 来源保存回退、POST 路由体排空与锁作用域写入。

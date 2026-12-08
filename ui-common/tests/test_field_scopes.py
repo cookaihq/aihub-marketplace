@@ -364,6 +364,27 @@ class FieldScopes(unittest.TestCase):
         self.assertEqual(self.field(self.snapshot(), key)['effective']['value'], 'project-A')
         self.assertFalse(self.adapter.configuration.transaction.journal.exists())
 
+    def test_unset_key_empty_switch_reports_empty_attribution_and_direct_project_save_succeeds(self):
+        project = self.project / '.env.local.aihub-studio'
+        initial = self.snapshot()
+        target = self.target(initial, project)
+        preview = self.request('/api/preview', {
+            'revision': initial['revision'],
+            'changes': {'files': {}, 'switches': {'AIHUB_API_KEY': {'target': target, 'mode': 'input'}}},
+        })['config']
+        self.assertEqual(preview['scope_plans']['AIHUB_API_KEY']['state'], 'blocked')
+        self.assertEqual(
+            preview['scope_plans']['AIHUB_API_KEY']['message'],
+            '请先填写有效内容，空值保存后不会在该位置生效。',
+        )
+        saved = self.request('/api/save', {
+            'revision': initial['revision'],
+            'changes': {'files': {target: {'AIHUB_API_KEY': {'op': 'set', 'value': 'synthetic-project-direct'}}}, 'switches': {}},
+        })['config']
+        self.assertEqual(saved['field_results']['AIHUB_API_KEY']['status'], 'saved')
+        self.assertEqual(self.field(saved, 'AIHUB_API_KEY')['effective']['source'], target)
+        self.assertIn('AIHUB_API_KEY="synthetic-project-direct"', project.read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

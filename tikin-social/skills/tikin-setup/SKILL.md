@@ -1,8 +1,8 @@
 ---
 name: tikin-setup
 metadata:
-  version: "4.5.2"
-description: v4.5.2｜安装、更新或修复 Tikin 套件，管理平台路由和默认 Skill 提醒，通过本套件配置中心填写、更换或修复接口密钥。
+  version: "4.5.3"
+description: v4.5.3｜安装、更新或修复 Tikin 套件，管理平台路由和默认 Skill 提醒，通过本套件配置中心填写、更换或修复接口密钥。
 ---
 
 # tikin Setup
