@@ -21,7 +21,7 @@ description: v4.4.0｜通过 Tikin 处理小红书 / RedNote 链接与数据，�
 
 每次会话首次使用本 Plugin 时，先按[默认 Skill 检查与提醒](../tikin-setup/references/default-skills.md)核对当前 Agent 的实际规则。已有等效默认规则或已关闭提醒时不询问；否则按该流程的固定顺序和推荐项提供选择；选择设为默认后直接设置，完成后展示内容。同一 Plugin 本会话只提示一次，不阻塞当前任务；禁用全局配置时跳过。
 
-Coverage via the App-V2 API. Exhaustive endpoints via the `tikin-endpoint-discovery` skill:
+Use App V2 and Web V3 note details here. Find the full list through `tikin-endpoint-discovery`.
 `tikin-find-endpoint "<goal>" --platform xiaohongshu`.
 
 Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
@@ -49,7 +49,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** Xiaohongshu-App-V2. (Web V1/V2/V3 and App V1 are de-scoped — reach them via discovery.)
+For a known note type, use the corresponding App V2 method. For a share link of unknown type, inspect Web V3 note detail first. Check discovery for other operations.
 
 ## Key endpoints
 
@@ -68,6 +68,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Note sub-comments | `POST /api/v1/xiaohongshu/app_v2/get_note_sub_comments` | `note_id`, `comment_id`, `cursor` |
 
 Web V3 accepts a share link or the original share text. Keep a supplied `xsec_token` with the matching note, and do not publish it. A token alone cannot identify a note. When the result lacks required fields, report that gap before considering a separate paid call.
+
+An HTTP 200 can contain a failed note lookup. On `note_unavailable`, do not export a note or try another method automatically. A request accepted by the gateway may cost $0.01 even when the note is unavailable. Reconcile `billing` against usage first.
 
 ## Example
 
@@ -111,6 +113,6 @@ Do not add an outer retry loop or resubmit an unknown operation.
 ## Red flags
 
 - **`share_text` 只传纯净 URL**：当用户提供 App 分享文案时，先从中提取纯净 URL（支持 `xiaohongshu.com`、`xhslink.cn`、`xhslink.com` 短链）再填入 `share_text`，不要把整段中文分享文案直接传入（共享请求助手在发送前也会做兜底提取）。
-- **`note_id` 与 `share_text` 二选一，未用字段直接省略**：不要同时发送 `"note_id": ""` 或 `"share_text": ""` 空字符串，否则容易直接触发参数错误。
-- **短链按图文/视频类型回退**：对于 `xhslink.cn` / `xhslink.com` 等无法事先预判图文还是视频类型的短链，先调用 `xiaohongshu/app_v2/get_image_note_detail` 若返回未扣费 `HTTP 400`（`fetch_failed` 或疑似笔记类型不匹配），应回退调用一次 `xiaohongshu/app_v2/get_video_note_detail`（反之亦然），不要仅因首个端点返回 400 就放弃采集。
+- 按接口要求提供 `note_id` 或 `share_text`，省略空字段。Web V3 至少需要其中一项。
+- 短链类型未知时先核对可用的定位信息和接口要求。避免为了判断类型而依次付费尝试图文和视频接口。
 - Comment paging needs both `cursor` and `index`.

@@ -12,6 +12,12 @@
 
 `any_of` requires at least one value in each group. `exactly_one` requires one. `requires` maps each supplied field to its dependencies. Read nested `items` and `properties`, including lengths, limits and patterns. Zero and false count as present. Supply real task values for incomplete examples marked by `example_warnings`.
 
+Each `ordered_pairs` entry requires the first value to be at most the second when both are present. Use `maximumDecimal` to read a large integer limit without rounding. A field with `consistentNoteTypes` requires repeated note IDs to use the same type, including the default. Newly listed reads absent from the installed catalog are not automatically replayed after an uncertain submission.
+
+For IDs above `9007199254740991`, use the original decimal string when building a JSON request. Do not convert through a floating-point number. If a previous submission is uncertain, changing between a legacy query and the same POST body cannot make it safe to repeat.
+
+If a batch appears online before the installed version supports its recovery rules, an uncertain submission pauses that operation within the record, including reordered inputs. Keep the record, reconcile the outcome and charges, and check for the client update before continuing. Other operations remain available.
+
 - Bilibili video comments start at `pn=1`. Kuaishou hot-board detail uses the integer `boardId` with default 1.
 - In Douyin Xingtu creator search, `price_type=2` means embedded video and `71` means custom video. The former duration categories 1, 2 (21–60 seconds) and 3 have been removed. Do not convert saved filters. Set the new type when supplying either price bound.
 - Instagram V2 account info takes exactly one of `username` and `user_id`. Xiaohongshu Web V3 note detail takes at least one of `note_id` and `share_text`.

@@ -23,6 +23,7 @@ from request_reporting import DISCORD_LINK_RE, atomic_write, existing_feedback, 
 from regression import GateError, GUARD_HEADER, Regression
 from catalog_contract import CREATOR_SEARCH, PRICE_TYPE_NOTICE, endpoint_error
 from catalog import (
+    is_catalog_only_batch,
     is_read_operation,
     prepare_task_catalog,
     resolve_from_task_snapshot,
@@ -158,8 +159,29 @@ def result_data(value, key, depth=0):
     return value
 
 
+# An online catalog may introduce unified lookup before the installed bundle.
+# Neither name makes an operation available without a verified catalog entry.
+SINGLE_NOTE_PATHS = {'/api/v1/xiaohongshu/web_v3/fetch_note_detail', '/api/v1/xiaohongshu/app_v2/get_note_detail'}
+
+
+def note_unavailable(body, path):
+    """Only inspect known single-note envelopes, never arbitrary posts or batch members."""
+    if path not in SINGLE_NOTE_PATHS:
+        return False
+    for _ in range(2):
+        body = body.get('data') if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            return False
+        if body.get('success') is False or body.get('error') or body.get('code') in (300031, '300031'):
+            return True
+    return False
+
+
 def public_result(body, key, failed, path=''):
     """Project only recognized error positions; business data and signed URLs stay usable."""
+    if failed and note_unavailable(body, path):
+        return {'error': {'code': 'note_unavailable',
+                          'message': 'The note is unavailable. Check the record and charges before another request.'}}
     clean = result_data(body, key)
     if not failed:
         return clean
@@ -229,6 +251,8 @@ def business_error(body, path=''):
         code_ok = code in success_codes or (str(code).isdigit() and 200 <= int(str(code)) < 300)
     if body.get('success') is False or not code_ok:
         return {'code': code, 'message': body.get('message') or body.get('msg')}, None
+    if note_unavailable(body, path):
+        return {'code': 'note_unavailable', 'message': 'The note is unavailable.'}, None
     return None, None
 
 
@@ -241,15 +265,20 @@ def reported_charge(body):
     return False if any(flag is False for flag in flags) else None
 
 
-def billing_estimate(price, status, body, failed, not_sent=False):
+def billing_estimate(price, status, body, failed, not_sent=False, *, path='', catalog_only_batch=False):
     """Estimate list-price spend for one attempt. Never infer a bill from an unknown outcome."""
     charged = reported_charge(body)
     if not_sent or charged is False:
         basis, estimate = 'not_sent' if not_sent else 'uncharged', 0
     elif charged is True or not failed:
         basis, estimate = 'reported_charged' if charged is True else 'success', price
-    elif status in (400, 401, 402, 403, 404, 422, 429) or (status is not None and 200 <= status < 300
-                                                       and business_error(body)[0] is not None):
+    elif (status is not None and 200 <= status < 300 and note_unavailable(body, path)
+          and business_error(body)[0] is None):
+        # The service accepted a single-note request, even if the note was inaccessible.
+        basis, estimate = 'accepted_with_error', price
+    elif status in (400, 401, 402, 403, 404, 422, 429) or (
+            not catalog_only_batch and path not in SINGLE_NOTE_PATHS and status is not None and 200 <= status < 300
+            and business_error(body)[0] is not None):
         basis, estimate = 'rejected', 0
     else:
         basis, estimate = 'unknown', None
@@ -382,7 +411,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     reviewed_effects = catalog_side_effects(canonical_path, method)
     if reviewed_effects is not None:
         side_effects = reviewed_effects
-    replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path))) and not side_effects
+    read_only = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path))) and not side_effects
     time_budget = spec.get('time_budget_seconds', 90)
     if isinstance(time_budget, bool) or not isinstance(time_budget, (int, float)) or not math.isfinite(time_budget) or not 0 < time_budget <= 300:
         raise ValueError('time_budget_seconds must be finite and between 0 and 300')
@@ -422,6 +451,57 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     legacy_fingerprint = request_fingerprint(method, url, body)
     fingerprint = request_fingerprint(method, url, body, body_present)
 
+    def gateway_query():
+        # The gateway appends JSON fields to URL values, skipping nulls.
+        if not cat_info or cat_info['endpoint_spec']['body_mode'] != 'none' or not isinstance(wire_body, dict):
+            return None
+        values = {}
+        for name, value in parse_qsl(urlsplit(wire_url).query, keep_blank_values=True):
+            values.setdefault(name, []).append(value)
+        for name, group in wire_body.items():
+            for value in group if isinstance(group, list) else [group]:
+                if value is None:
+                    continue
+                if isinstance(value, bool):
+                    value = 'true' if value else 'false'
+                elif isinstance(value, float) and value.is_integer():
+                    value = int(value)
+                values.setdefault(name, []).append(str(value))
+        return values
+
+    def transmission_id():
+        # Approvals stay bound to the original request file.
+        values = gateway_query()
+        if values is not None:
+            return request_fingerprint(wire_method, base + canonical_path, values, True)
+        return request_fingerprint(wire_method, wire_url, wire_body, wire_body_present)
+
+    def unresolved(state):
+        if transmission_id() in state.get('pending_transmissions', {}):
+            return True
+        pending = set(state.get('pending_writes', [state.get('pending_write')])) - {None}
+        if not pending:
+            return False
+        # Older records retained the input fingerprint. Compare known request
+        # forms without changing the actual request or issuing a second call.
+        aliases = {fingerprint, legacy_fingerprint}
+        values = gateway_query()
+        for verb in ('GET', 'POST'):
+            aliases.add(request_fingerprint(verb, wire_url, wire_body, wire_body_present))
+            if values is not None:
+                plain = base + canonical_path
+                fields = {k: v[0] if len(v) == 1 else v for k, v in values.items()}
+                aliases.add(request_fingerprint(verb, plain, fields, True))
+                address = plain + ('?' + urlencode(values, doseq=True) if values else '')
+                aliases.add(request_fingerprint(verb, address, None))
+                aliases.add(request_fingerprint(verb, address, {}, True))
+            elif isinstance(wire_body, dict):
+                address = wire_url
+                if wire_body:
+                    address += ('&' if '?' in address else '?') + urlencode(wire_body, doseq=True)
+                aliases.add(request_fingerprint(verb, address, None))
+        return not aliases.isdisjoint(pending)
+
     def apply_v1_normalization(cat_info: dict[str, Any] | None) -> None:
         nonlocal wire_body, effective_query
         if not is_v1 or not isinstance(wire_body, dict):
@@ -445,13 +525,15 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             raise ValueError('record belongs to another Skill, service or credential')
         return state
 
+    catalog_only_batch = False
+
     def check_catalog_parameters(cat_info: dict[str, Any], state=None) -> dict[str, Any] | None:
-        nonlocal side_effects, replay_safe
+        nonlocal catalog_only_batch
+        nonlocal side_effects, read_only
         snapshot = cat_info['snapshot']
         reviewed = catalog_side_effects(canonical_path, method, snapshot)
-        if reviewed is not None:
-            side_effects = reviewed
-        replay_safe = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, snapshot))) and not side_effects
+        side_effects = reviewed if reviewed is not None else spec.get('side_effects', True)
+        read_only = (method in READ_METHODS or (method == 'POST' and is_read_operation(canonical_path, snapshot))) and not side_effects
         apply_v1_normalization(cat_info)
         endpoint_spec = cat_info.get('endpoint_spec')
         if isinstance(endpoint_spec, dict):
@@ -461,6 +543,13 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                     invalid['price_usd'] = cat_info['endpoint_price']
                 invalid['catalog'] = catalog_summary(cat_info)
                 return invalid
+            catalog_only_batch = is_catalog_only_batch(endpoint_spec)
+            if state and catalog_only_batch and canonical_path in state.get('pending_transmissions', {}).values():
+                return {'status': 'submission_unknown', 'record': str(record), 'sent': False,
+                        'user_notice': '在线目录新增的批量操作有未决记录。请先核对结果和费用，勿改序重发。'}
+            if state and unresolved(state):
+                return {'status': 'submission_unknown', 'record': str(record), 'sent': False,
+                        'error': 'Previous submission outcome is unknown. Check the record before continuing.'}
             if canonical_path == CREATOR_SEARCH:
                 # A new POST body can select the new type 2. A saved 4.x task or
                 # a legacy query cannot express consent to reinterpret a duration.
@@ -506,21 +595,20 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 return invalid
         dry_out = {'status': 'ok', 'sent': False, 'request_sha256': fingerprint, 'method': method, 'path': path,
                    'client_base_url': base, 'test_token_sha256': hashlib.sha256(key.encode()).hexdigest(),
-                   'side_effects': not replay_safe, 'body_present': body_present}
+                   'side_effects': not read_only, 'body_present': body_present}
         if cat_info and isinstance(cat_info.get('endpoint_spec'), dict):
             dry_out['catalog'] = catalog_summary(cat_info)
         return dry_out
 
     # Validate regression target, identity and ledger offline before any dynamic catalog network IO.
-    initial_replay_safe = replay_safe
-    regression = Regression(regression_approval, base, key, fingerprint, not replay_safe) if regression_approval else None
+    regression = Regression(regression_approval, base, key, fingerprint) if regression_approval else None
     if record is None and is_v1:
         cat_info = prepare_task_catalog(canonical_path, api_base_url=base)
         invalid = check_catalog_parameters(cat_info)
         if invalid is not None:
             return invalid
-        if regression_approval and replay_safe != initial_replay_safe:
-            regression = Regression(regression_approval, base, key, fingerprint, not replay_safe)
+    if regression and (record is None or not is_v1):
+        regression.verify_side_effects(not read_only)
 
     regression_ref = regression.reference if regression else None
     if regression:
@@ -535,8 +623,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if state.get('regression') != regression_ref:
                 raise GateError('record_regression_mismatch')
             if {fingerprint, legacy_fingerprint}.intersection(state.get('pending_writes', [state.get('pending_write')])):
-                output: dict[str, Any] = {'status': 'submission_unknown', 'record': str(record),
-                          'error': 'Previous write outcome is unknown; do not replay automatically'}
+                output: dict[str, Any] = {'status': 'submission_unknown', 'record': str(record), 'sent': False,
+                          'error': 'Previous submission outcome is unknown. Check the record before continuing.'}
                 try:
                     output['feedback'] = (feedback(record, {**state, 'status': 'submission_unknown'})
                                           or existing_feedback(record, {**state, 'status': 'submission_unknown'}))
@@ -552,9 +640,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 invalid = check_catalog_parameters(cat_info, state)
                 if invalid is not None:
                     return {**invalid, 'record': str(record)}
-                if regression_approval and replay_safe != initial_replay_safe:
-                    regression = Regression(regression_approval, base, key, fingerprint, not replay_safe)
-                    headers[GUARD_HEADER] = regression.binding
+                if regression:
+                    regression.verify_side_effects(not read_only)
                 state['catalog_snapshot'] = cat_info['snapshot']
         else:
             state = {'schema_version': 1, 'kind': 'tikin-run', 'plugin': 'tikin-social', 'plugin_version': version,
@@ -568,6 +655,10 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             state['updated_at'] = now()
             atomic_write(record, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
 
+        # An operation introduced by the live catalog can be read-only but
+        # still charge per batch. Keep approval separate from automatic replay.
+        new_read = is_v1 and read_only and not is_read_operation(canonical_path)
+        replay_safe = read_only and not new_read
         # Start business invocation time budget after local catalog preparation and record setup.
         deadline = time.monotonic() + time_budget
         pending = set(state.get('pending_writes', [state.get('pending_write')])) - {None}
@@ -626,6 +717,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if not replay_safe:
                 pending.add(fingerprint)
                 state['pending_writes'] = sorted(pending)
+            if is_v1 and (not replay_safe or regression):
+                state.setdefault('pending_transmissions', {})[transmission_id()] = canonical_path
             state['retry_attempts'][fingerprint] = attempt
             async_tasks.reserve_query(state, canonical_path, effective_query)
             state['status'] = 'in_flight'
@@ -658,6 +751,11 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             transient = (kind in ('timeout', 'connection', 'network', 'rate_limited', 'service')
                          and (status != 400 or replay_safe))
             ambiguous = not replay_safe and not not_sent and (error is not None or transient or (status is not None and status >= 500))
+            if (catalog_only_batch and failed and not not_sent and
+                    (reported_charge(result_body) is True or (status is not None and 200 <= status < 300))):
+                ambiguous = True
+            if (new_read or catalog_only_batch) and failed and error is None and reported_charge(result_body) is False:
+                ambiguous = False
             if regression and not not_sent and error is not None:
                 ambiguous = True
             retry = transient and attempt < MAX_ATTEMPTS and (replay_safe or not_sent)
@@ -674,7 +772,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             evidence = redact({'id': str(uuid.uuid4()), 'at': at, 'method': method, 'url': url,
                                'wire_method': wire_method, 'wire_url': wire_url,
                                'elapsed_ms': elapsed_ms, 'attempt': attempt, 'max_attempts': MAX_ATTEMPTS,
-                               'retry_policy': 'read-only' if replay_safe else 'may-have-side-effects',
+                               'retry_policy': 'new-read-no-replay' if new_read else 'read-only' if replay_safe else 'may-have-side-effects',
                                'retry_scheduled': retry, 'retry_delay_ms': delay * 1000 if delay is not None else None,
                                'timeout_ms': min(timeout, remaining_time) * 1000, 'timeout_stage': timeout_stage,
                                'error_type': type(error).__name__ if error else None, 'failure_kind': kind,
@@ -684,16 +782,21 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                                'response': {'http_status': status, 'headers': response_headers, 'body': result_body}}, secrets)
             if cat_info:
                 evidence['catalog'] = catalog_summary(cat_info)
-                evidence['billing'] = billing_estimate(cat_info['endpoint_price'], status, result_body, failed, not_sent)
+                evidence['billing'] = billing_estimate(
+                    cat_info['endpoint_price'], status, result_body, failed, not_sent, path=canonical_path,
+                    catalog_only_batch=catalog_only_batch)
                 billing_attempts.append(evidence['billing'])
             state['exchanges'].append(evidence)
             state['status'] = 'submission_unknown' if ambiguous else 'remote_failed' if remote_failed else 'failed' if failed else 'ok'
             task = (async_tasks.observe(state, canonical_path, fingerprint, result_data(result_body, secrets))
                     if error is None else None)
-            # A later GET or another write must not erase an earlier uncertain submission.
-            if not replay_safe and not ambiguous and not retry:
-                pending.discard(fingerprint)
-                state['pending_writes'] = sorted(pending)
+            # Release this attempt only. A planned retry may be cancelled by
+            # the time budget. Each actual send will reserve its own attempt.
+            if not ambiguous:
+                if not replay_safe:
+                    pending.discard(fingerprint)
+                    state['pending_writes'] = sorted(pending)
+                state.get('pending_transmissions', {}).pop(transmission_id(), None)
             if failed:
                 detail = business if isinstance(business, dict) else {'message': business}
                 request_id = response_headers.get('x-request-id') or response_headers.get('x-oneapi-request-id')

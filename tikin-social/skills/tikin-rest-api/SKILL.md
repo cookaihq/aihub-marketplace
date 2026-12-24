@@ -194,6 +194,8 @@ Sum planned calls × `price_usd` for each operation, including reply pages and f
 
 `billing.estimated_usd` estimates the current invocation at list rates. After retries, read `attempts`, `known_estimate_usd` and `unknown_attempts` together. Explicitly charged responses stop retries even on a temporary error. Use the usage ledger for actual charges and account multipliers. A missing response or ambiguous failure can leave the estimate null. Preserve the record and reconcile before another paid attempt.
 
+On Xiaohongshu Web V3 single-note lookups the gateway can accept a request but the note can remain unavailable. Treat `note_unavailable` as a failure even with HTTP 200. The `accepted_with_error` estimate covers one call unless the service reports an explicit charge decision. Check usage before any further attempt.
+
 ## Verification gate
 
 Before claiming success:

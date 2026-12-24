@@ -93,6 +93,14 @@ def _valid_field(field: Any) -> bool:
     for key in ('minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'):
         if key in field and (type(field[key]) not in (int, float) or not valid_price(abs(field[key]))):
             return False
+    if 'maximumDecimal' in field:
+        # The decimal spelling is authoritative for clients with limited JSON
+        # precision. Python must see the same exact integer in the raw shard.
+        limit = field['maximumDecimal']
+        if (field['type'] != 'integer' or not isinstance(limit, str)
+                or not re.fullmatch(r'-?(?:0|[1-9][0-9]*)', limit)
+                or type(field.get('maximum')) is not int or str(field['maximum']) != limit):
+            return False
     if 'enum' in field and not isinstance(field['enum'], list):
         return False
     if 'pattern' in field:
@@ -102,25 +110,41 @@ def _valid_field(field: Any) -> bool:
             return False
     if 'items' in field and not _valid_field(field['items']):
         return False
+    if 'consistentNoteTypes' in field:
+        if type(field['consistentNoteTypes']) is not bool:
+            return False
+        if field['consistentNoteTypes']:
+            item = field.get('items', {})
+            rules = item.get('properties', {})
+            if (field['type'] != 'array<object>' or item.get('type') != 'object'
+                    or rules.get('note_id', {}).get('type') != 'string'
+                    or not rules.get('note_id', {}).get('required')
+                    or rules.get('type', {}).get('type') != 'string'):
+                return False
     properties = field.get('properties', {})
     return isinstance(properties, dict) and all(_valid_field(value) for value in properties.values())
 
 
-def _valid_constraints(rules: Any, names: set[str]) -> bool:
-    if not isinstance(rules, dict) or rules.keys() - {'any_of', 'exactly_one', 'requires'}:
+def _valid_constraints(rules: Any, types: dict[str, str]) -> bool:
+    if not isinstance(rules, dict) or rules.keys() - {'any_of', 'exactly_one', 'requires', 'ordered_pairs'}:
         return False
 
     def group_ok(group):
         return (isinstance(group, list) and bool(group)
-                and all(isinstance(key, str) and key in names for key in group)
+                and all(isinstance(key, str) and key in types for key in group)
                 and len(set(group)) == len(group))
 
     for key in ('any_of', 'exactly_one'):
         groups = rules.get(key, [])
         if not isinstance(groups, list) or not all(group_ok(group) for group in groups):
             return False
+    pairs = rules.get('ordered_pairs', [])
+    if not isinstance(pairs, list) or any(
+            not group_ok(pair) or len(pair) != 2 or any(types[k] not in ('integer', 'number') for k in pair)
+            for pair in pairs):
+        return False
     requires = rules.get('requires', {})
-    return isinstance(requires, dict) and all(k in names and group_ok(v) for k, v in requires.items())
+    return isinstance(requires, dict) and all(k in types and group_ok(v) for k, v in requires.items())
 
 
 def shard_matches_index(shard: Any, platform: str, rows: dict[str, dict]) -> bool:
@@ -136,8 +160,9 @@ def shard_matches_index(shard: Any, platform: str, rows: dict[str, dict]) -> boo
         if not isinstance(spec, dict) or not isinstance(spec.get('parameters'), list):
             return False
         params = spec['parameters']
-        if (any(not _valid_field(p) or not isinstance(p.get('name'), str) for p in params)
-                or not _valid_constraints(spec.get('constraints', {}), {p['name'] for p in params})
+        if (any(not _valid_field(p) or not isinstance(p.get('name'), str) or not p['name'] for p in params)
+                or len({p['name'] for p in params}) != len(params)
+                or not _valid_constraints(spec.get('constraints', {}), {p['name']: p['type'] for p in params})
                 or spec.get('path') != path or spec.get('platform') != platform or spec.get('id') != row['id']
                 or spec.get('method') != row['m'] or spec.get('body_mode') != row['bm']
                 or not valid_price(spec.get('price_usd')) or spec['price_usd'] != row['c']

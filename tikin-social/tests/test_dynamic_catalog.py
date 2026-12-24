@@ -157,6 +157,28 @@ class DynamicCatalogPeer:
         self.catalog_url = f'{self.base_url}/catalog'
         self.pricing_url = f'{self.base_url}/api/pricing'
 
+    def add_range_read(self, *, batch=False):
+        index = json.loads(BUNDLED_INDEX_BYTES)
+        meta = next(item for item in index['platforms'] if item['id'] == 'bilibili')
+        shard = json.loads((BUNDLED_CATALOG / meta['spec_path']).read_bytes())
+        original = '/api/v1/bilibili/app/fetch_home_feed'
+        path = '/api/v1/bilibili/app/example_range'
+        ident = path.removeprefix('/api/v1/')
+        pair = {'ordered_pairs': [['idx', 'flush']]}
+        shard['endpoints'][path] = {**shard['endpoints'][original], 'path': path, 'id': ident, 'constraints': pair}
+        row = next(item for item in index['endpoints'] if item['e'] == original)
+        index['endpoints'].append({**row, 'id': ident, 'e': path})
+        if batch:
+            fields = [{'name': 'ids', 'type': 'string', 'required': True, 'maxCsvItems': 5}]
+            shard['endpoints'][path].update(parameters=fields, constraints={}, request_example={'ids': 'one,two'})
+            index['endpoints'][-1].update(pc=1, req=['ids'])
+        meta['endpoint_count'] += 1
+        raw = json.dumps(shard).encode()
+        meta['spec_sha256'] = hashlib.sha256(raw).hexdigest()
+        self.index_bytes = json.dumps(index).encode()
+        self.shard_overrides['bilibili'] = raw
+        return path, pair
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -224,6 +246,88 @@ class DynamicCatalogTests(unittest.TestCase):
         self.peer.index_bytes = json.dumps(doc).encode()
         self.peer.index_etag = f'"index-{mode}"'
         return doc
+
+    def test_new_read_with_ordered_fields_uses_current_shard_without_automatic_replay(self):
+        path, pair = self.peer.add_range_read()
+        self.assertEqual(self.find_cli('--describe', path)['constraints'], pair)
+        for method in ('GET', 'POST'):
+            spec = {'method': method, 'path': path, 'side_effects': False}
+            _, invalid = self.request_cli({**spec, 'body': {'idx': 11, 'flush': '9'}}, expected_rc=1)
+            self.assertFalse(invalid['sent'])
+            self.assertEqual(invalid['constraints'], pair)
+            self.peer.api_calls.clear()
+            spec['body'] = {'idx': 0, 'flush': '1'}
+            _, dry = self.request_cli(spec, dry_run=True, expected_rc=0)
+            self.assertFalse(dry['side_effects'])
+            self.peer.api_responses = [(503, {'Retry-After': '0'}, {}), (200, {}, {'data': []})]
+            _, failure = self.request_cli(spec, expected_rc=1)
+            self.assertEqual(failure['status'], 'submission_unknown')
+            self.assertEqual(len(self.peer.api_calls), 1)
+            self.assertIsNone(failure['billing']['estimated_usd'])
+            prior = Path(failure['record']).read_bytes()
+            for alternate in [
+                {**spec, 'method': 'GET' if method == 'POST' else 'POST'},
+                {'method': 'GET', 'path': path, 'query': spec['body'], 'side_effects': False},
+                {**spec, 'body': {}, 'query': {'flush': 1, 'idx': 0}},
+                {**spec, 'path': path + '?idx=0&flush=1', 'body': {}},
+            ]:
+                for dry_run in (False, True):
+                    _, blocked = self.request_cli(alternate, record=failure['record'], expected_rc=1, dry_run=dry_run)
+                    self.assertEqual(blocked['status'], 'submission_unknown')
+                    self.assertFalse(blocked['sent'])
+            self.assertEqual(len(self.peer.api_calls), 1)
+            self.assertEqual(prior, Path(failure['record']).read_bytes())
+            _, other = self.request_cli({**spec, 'body': {'idx': 1, 'flush': 1}}, record=failure['record'], expected_rc=0)
+            self.assertEqual(other['status'], 'ok')
+            self.assertEqual(len(self.peer.api_calls), 2)
+            _, blocked = self.request_cli(alternate, record=failure['record'], expected_rc=1)
+            self.assertFalse(blocked['sent'])
+            self.assertEqual(len(self.peer.api_calls), 2)
+            old = json.loads(prior)
+            old.pop('pending_transmissions')
+            Path(failure['record']).write_text(json.dumps(old), encoding='utf-8')
+            _, blocked = self.request_cli({'method': 'GET', 'path': path, 'query': spec['body']},
+                                          record=failure['record'], expected_rc=1)
+            self.assertEqual(blocked['status'], 'submission_unknown')
+            self.assertEqual(len(self.peer.api_calls), 2)
+
+    def test_online_only_batch_keeps_uncertain_operation_across_reordering(self):
+        path, _ = self.peer.add_range_read(batch=True)
+        spec = {'method': 'POST', 'path': path, 'side_effects': False, 'body': {'ids': 'one,two'}}
+        self.peer.api_responses = [(503, {}, {}), (200, {}, {'success': False}), (200, {}, {'data': []})]
+        for expected_count in [1, 2]:
+            _, out = self.request_cli(spec, expected_rc=1)
+            self.assertIsNone(out['billing']['estimated_usd'])
+            self.assertEqual(out['status'], 'submission_unknown')
+            reordered = {**spec, 'body': {'ids': 'two,one,one'}}
+            for dry in (False, True):
+                _, blocked = self.request_cli(reordered, record=out['record'], expected_rc=1, dry_run=dry)
+                self.assertFalse(blocked['sent'])
+                self.assertEqual(blocked['status'], 'submission_unknown')
+            self.assertEqual(len(self.peer.api_calls), expected_count)
+        self.peer.api_responses[2] = (503, {}, {'charged': False})
+        self.peer.api_responses.append((200, {}, {'data': []}))
+        _, free = self.request_cli(spec, expected_rc=1)
+        self.assertEqual(free['billing']['estimated_usd'], 0)
+        self.request_cli(spec, record=free['record'], expected_rc=0)
+        self.assertEqual(len(self.peer.api_calls), 4)
+
+    def test_accepted_but_unavailable_web_note_is_not_exported_or_retried(self):
+        path = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
+        failure = {'success': False, 'code': 300031, 'msg': 'example-internal-message'}
+        self.peer.api_responses = [(200, {}, {'code': 200, 'data': failure}), (200, {}, {'data': []})]
+        spec = {'method': 'POST', 'path': path, 'side_effects': False,
+                'body': {'share_text': 'https://xhslink.com/o/example'}}
+        _, out = self.request_cli(spec, expected_rc=1)
+        self.assertEqual(len(self.peer.api_calls), 1)
+        self.assertEqual((out['status'], out['http_status']), ('failed', 200))
+        self.assertEqual(out['response']['error']['code'], 'note_unavailable')
+        self.assertNotIn('example-internal-message', json.dumps(out))
+        self.assertEqual(out['files'], [])
+        self.assertEqual(out['billing'], {'estimated_usd': 0.01, 'basis': 'accepted_with_error', 'unit': 'request'})
+        record = json.loads(Path(out['record']).read_bytes())
+        self.assertEqual(record['exchanges'][0]['response']['body']['data']['code'], 300031)
+        self.assertEqual(record['events'][0]['code'], 'note_unavailable')
 
     def test_static_catalog_never_contacts_pricing_or_uses_an_older_price(self):
         path = '/api/v1/tiktok/app/v3/fetch_one_video'

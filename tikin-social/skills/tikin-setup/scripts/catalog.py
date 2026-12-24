@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
@@ -866,6 +867,12 @@ def _lookup_index_entry(path: str, snapshot: dict[str, Any] | None = None) -> di
     return _offline_index_by_path().get(path)
 
 
+def is_catalog_only_batch(spec: dict[str, Any]) -> bool:
+    """An online list operation may appear before its client-side recovery rules ship."""
+    return (spec['path'] not in _offline_index_by_path()
+            and any(p.get('maxCsvItems') or p.get('maxItems') for p in spec['parameters']))
+
+
 def is_read_operation(path: str, snapshot: dict[str, Any] | None = None) -> bool:
     if path in LINKEDIN_CREATES or path == CAPTION_CREATE:
         return False
@@ -1097,7 +1104,7 @@ def _value_matches_single_type(value: Any, single_type: str, query_coercible: bo
             return True
         return False
     if t == 'number':
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
             return True
         if query_coercible and isinstance(value, str) and bool(FLOAT_STRING_RE.fullmatch(value.strip())):
             return True
@@ -1105,7 +1112,7 @@ def _value_matches_single_type(value: Any, single_type: str, query_coercible: bo
     if t == 'string':
         if isinstance(value, str):
             return True
-        if query_coercible and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        if query_coercible and (type(value) is int or (type(value) is float and math.isfinite(value))):
             return True
         return False
     return True
@@ -1184,18 +1191,30 @@ def _validate_value(
             errors.append(f'{label} exceeds max{suffix}={high}.')
             return
     if isinstance(value, str):
-        if 'pattern' in rule and not re.search(rule['pattern'], value):
-            errors.append(f'{label} does not match the required pattern.')
+        if 'pattern' in rule:
+            # The JSON catalog uses ECMA-262 anchors. A trailing newline
+            # cannot be skipped by a final $ as it can with Python re.search.
+            pattern = rule['pattern']
+            match = re.fullmatch if pattern.startswith('^') and pattern.endswith('$') else re.search
+            if not match(pattern, value):
+                errors.append(f'{label} does not match the required pattern.')
         if 'maxCsvItems' in rule:
             parts = value.split(',')
             if len(parts) > rule['maxCsvItems'] or any(not item.strip() for item in parts):
                 errors.append(f"{label} needs 1–{rule['maxCsvItems']} non-empty comma-separated values.")
     if isinstance(value, list) and 'items' in rule:
+        note_types = {}
         for i, item in enumerate(value):
             if item is None or (isinstance(item, str) and not item.strip()):
                 errors.append(f"{label} item [{i}] cannot be empty.")
             else:
                 _validate_value(f'{name}[{i}]', item, rule['items'], coercible, errors)
+                if rule.get('consistentNoteTypes') and isinstance(item, dict) and isinstance(item.get('note_id'), str):
+                    ident = item['note_id'].strip()
+                    default = rule['items']['properties']['type'].get('default', 'normal')
+                    kind = item.get('type', default)
+                    if note_types.setdefault(ident, kind) != kind:
+                        errors.append(f"{label} item [{i}] must use the same type for a repeated note_id.")
     if isinstance(value, dict):
         for key, nested in rule.get('properties', {}).items():
             item = value.get(key)
@@ -1206,6 +1225,13 @@ def _validate_value(
 
 
 def _validate_relations(values: Mapping[str, Any], constraints: dict, errors: list[str]) -> None:
+    for lower, upper in constraints.get('ordered_pairs', []):
+        if _supplied(values.get(lower)) and _supplied(values.get(upper)):
+            try:
+                if Decimal(str(values[lower])) > Decimal(str(values[upper])):
+                    errors.append(f"Parameter '{upper}' must be >= '{lower}'.")
+            except (InvalidOperation, ValueError):
+                errors.append(f"Parameters '{lower}' and '{upper}' must be numbers.")
     for rule, qualifier in [('any_of', 'at least one'), ('exactly_one', 'exactly one')]:
         for group in constraints.get(rule, []):
             count = sum(_supplied(values.get(name)) for name in group)
@@ -1339,7 +1365,9 @@ def validate_request_parameters(
                     continue
             else:
                 scope = wire_body
-                query_coercible = not body_present
+                # A legacy query becomes a JSON object. Array members retain
+                # their JSON types even if the top-level body was implicit.
+                query_coercible = not body_present and not isinstance(scope.get(pname), list)
 
             is_present = pname in scope and scope[pname] is not None
             if param.get('required') and not _supplied(scope.get(pname)):
@@ -1352,6 +1380,14 @@ def validate_request_parameters(
             if not is_present:
                 continue
 
+            # A JSON number passes through a JavaScript Number before it
+            # becomes a query value. URL parameters already retain the digits.
+            raw = wire_body.get(pname)
+            if (body_mode == 'none' and type(raw) in (int, float)
+                    and (param.get('type') == 'integer' or re.search(r'(?:^id$|_ids?$|Ids?$)', pname))
+                    and (not -(2**53 - 1) <= raw <= 2**53 - 1 or (type(raw) is float and not raw.is_integer()))):
+                errors.append(f"Parameter '{pname}' requires a safe integer or an exact decimal string.")
+                continue
             _validate_value(pname, scope[pname], param, query_coercible, errors)
 
         values = wire_body if body_mode == 'object' else merged_query_and_body

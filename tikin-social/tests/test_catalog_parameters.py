@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills/tikin-setup/scripts'))
 import catalog
 import tikin_request
-from catalog_contract import RETIRED, shard_matches_index, valid_index
+from catalog_contract import RETIRED, _valid_constraints, _valid_field, shard_matches_index, valid_index
 
 BUNDLE = ROOT / 'skills/tikin-endpoint-discovery/references/catalog'
 INDEX = json.loads((BUNDLE / 'index.json').read_bytes())
@@ -58,6 +58,94 @@ class CatalogParameters(unittest.TestCase):
             {'name': 'ids', 'type': 'array', 'items': {'type': 'integer'}},
         ]}
         self.assertFalse(check(strict, {'ids': ['101']})['sent'])
+        self.assertFalse(check(strict, {'ids': ['101']}, legacy=True)['sent'])
+
+    def test_ordered_pairs_and_exact_integer_limits(self):
+        maximum = (1 << 63) - 1
+        field = {'name': 'hi', 'type': 'integer', 'maximum': maximum, 'maximumDecimal': str(maximum)}
+        self.assertTrue(_valid_field(field))
+        for bad in [maximum, '0' + str(maximum), str(maximum + 1), '1e9', None]:
+            self.assertFalse(_valid_field({**field, 'maximumDecimal': bad}))
+        self.assertFalse(_valid_field({**field, 'maximum': float(maximum)}))
+        spec = {'body_mode': 'none', 'parameters': [{'name': 'lo', 'type': 'integer'}, field],
+                'constraints': {'ordered_pairs': [['lo', 'hi']]}}
+        for body in [{}, {'lo': 1}, {'hi': 0}, {'lo': '0', 'hi': 0}, {'lo': '9', 'hi': '10'},
+                     {'lo': str(maximum), 'hi': str(maximum)}]:
+            self.assertIsNone(check(spec, body))
+        for body in [{'lo': 1, 'hi': '0'}, {'lo': '11', 'hi': '9'}, {'lo': str(maximum), 'hi': str(maximum - 1)},
+                     {'lo': 'bad', 'hi': 1}, {'lo': True, 'hi': 1}, {'hi': str(maximum + 1)}]:
+            self.assertFalse(check(spec, body)['sent'])
+        kinds = {'lo': 'integer', 'hi': 'number', 'id': 'string'}
+        self.assertTrue(_valid_constraints(spec['constraints'], kinds))
+        for pairs in [True, ['lo', 'hi'], [[]], [['lo']], [['lo', 'lo']], [['lo', 'id']],
+                      [['lo', 'hi', 'hi']], [['lo', 'unknown']], [[{}, 'hi']]]:
+            self.assertFalse(_valid_constraints({'ordered_pairs': pairs}, kinds))
+        self.assertFalse(_valid_constraints({'unknown': []}, kinds))
+
+    def test_unsafe_numeric_identifiers_require_exact_text_only_on_the_json_wire(self):
+        params = [{'name': name, 'type': kind} for name, kind in (
+            ('page', 'integer'), ('id', 'string'), ('entry_ids', 'string'), ('userId', 'string'))]
+        spec = {'body_mode': 'none', 'parameters': params}
+        for param in params:
+            key = param['name']
+            for legacy in (False, True):
+                for n in (1 << 53, (1 << 63) - 1, -(1 << 53), 1.5):
+                    out = check(spec, {key: n}, legacy=legacy)
+                    self.assertFalse(out['sent'])
+                    self.assertIn('decimal string', out['errors'][0])
+                for n in ((1 << 53) - 1, str((1 << 63) - 1)):
+                    self.assertIsNone(check(spec, {key: n}, legacy=legacy))
+            query = {key: (1 << 63) - 1}
+            req = {'path': '/test', 'query': query, 'body': {}}
+            self.assertIsNone(catalog.validate_request_parameters(spec, req, {}, query))
+
+    def test_typed_note_arrays_are_not_coerced_or_reordered(self):
+        field = {'name': 'notes', 'type': 'array<object>', 'consistentNoteTypes': True,
+                 'items': {'type': 'object', 'properties': {
+                     'note_id': {'type': 'string', 'required': True},
+                     'type': {'type': 'string', 'default': 'normal', 'enum': ['normal', 'video']}}}}
+        self.assertTrue(_valid_field(field))
+        for bad in [{'type': 'string'}, {'consistentNoteTypes': 1}, {'items': {'type': 'object'}},
+                    {'items': {'type': 'object', 'properties': {'note_id': []}}}]:
+            self.assertFalse(_valid_field({**field, **bad}))
+        spec = {'body_mode': 'object', 'parameters': [field]}
+        a = {'note_id': 'a'}
+        for legacy in (False, True):
+            notes = [a, {'note_id': 'b', 'type': 'video'}, {**a, 'type': 'normal'}]
+            before = json.dumps(notes)
+            self.assertIsNone(check(spec, {'notes': notes}, legacy=legacy))
+            self.assertEqual(json.dumps(notes), before)
+            for entry in [{'note_id': 1}, {'note_id': ' a ', 'type': 'video'}, {**a, 'type': 'other'}]:
+                self.assertFalse(check(spec, {'notes': [a, entry]}, legacy=legacy)['sent'])
+
+    def test_numeric_and_pattern_limits_do_not_truncate_inputs(self):
+        spec = {'body_mode': 'none', 'parameters': [
+            {'name': 'price', 'type': 'number', 'maximum': 10},
+            {'name': 'id', 'type': 'string', 'pattern': '^[0-9]+$', 'maxLength': 10},
+            {'name': 'prefix', 'type': 'string', 'pattern': '^prefix:'}]}
+        self.assertIsNone(check(spec, {'id': '123', 'prefix': 'prefix:text'}))
+        for key, value in [('price', 10**500), ('price', float('inf')), ('id', 10**500), ('id', '12\n')]:
+            self.assertFalse(check(spec, {key: value})['sent'])
+
+    def test_note_error_is_scoped_to_a_recognized_single_note_envelope(self):
+        path = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
+        error = {'success': False, 'code': 300031, 'msg': 'internal'}
+        for payload in [error, {'data': error}, {'code': '300031'}, {'error': 'internal'}]:
+            body = {'code': 200, 'data': payload}
+            self.assertEqual(tikin_request.business_error(body, path)[0]['code'], 'note_unavailable')
+            self.assertIsNone(tikin_request.business_error(body, '/api/v1/other')[0])
+            self.assertNotIn('internal', str(tikin_request.public_result(body, [], True, path)))
+            for flags, expected in [({}, (0.01, 'accepted_with_error')), ({'charged': False}, (0, 'uncharged')),
+                                    ({'charged': True}, (0.01, 'reported_charged'))]:
+                fee = tikin_request.billing_estimate(0.01, 200, {**body, **flags}, True, path=path)
+                self.assertEqual((fee['estimated_usd'], fee['basis']), expected)
+        for payload in [{'success': True, 'error': None}, {'items': [error]}, {'data': {'data': error}}]:
+            self.assertIsNone(tikin_request.business_error({'data': payload}, path)[0])
+        rejected = {'success': False, 'data': error}
+        self.assertIsNone(tikin_request.billing_estimate(0.01, 200, rejected, True, path=path)['estimated_usd'])
+        dynamic = '/api/v1/xiaohongshu/app_v2/get_note_detail'
+        self.assertNotIn(dynamic, SPECS)
+        self.assertTrue(tikin_request.note_unavailable({'data': {'data': error}}, dynamic))
 
     def test_offline_examples_restore_every_wire_body(self):
         for path, spec in SPECS.items():

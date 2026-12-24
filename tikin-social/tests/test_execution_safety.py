@@ -101,7 +101,7 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertTrue(run.stdout.strip(), run.stderr)
         return json.loads(run.stdout)
 
-    def approval(self, price='0.30', category='paid', side_effects=False):
+    def approval(self, price='0.30', category='paid', side_effects=False, fingerprint=None):
         digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         targets = {'schema': 'tikin.regression-binding.v1', 'environment': 'test',
                    'client_base_url': self.base, 'new_api_base': 'http://127.0.0.1:5010',
@@ -123,7 +123,7 @@ class ExecutionSafetyTests(unittest.TestCase):
         value = {'schema_version': 1, 'campaign_id': 'synthetic-spec6', 'ledger_path': str(ledger),
                  'binding_path': str(binding), 'binding_sha256': self.guard_binding, 'expires_at': time.time() + 600, 'limits': limits,
                  'proof_path': str(proof), 'proof_sha256': hashlib.sha256(proof.read_bytes()).hexdigest(),
-                 'requests': {digest(['GET', self.base + '/api/v1/bilibili/app/fetch_bangumi_tab', None]):
+                 'requests': {fingerprint or digest(['GET', self.base + '/api/v1/bilibili/app/fetch_bangumi_tab', None]):
                               {'category': category, 'price_usd': price, 'max_units': 1, 'upstream_attempts': 1,
                                'side_effects': side_effects, 'price_evidence_sha256': 'a' * 64}}}
         approval.write_text(json.dumps(value))
@@ -132,6 +132,39 @@ class ExecutionSafetyTests(unittest.TestCase):
                                       'limits': limits, 'approval_sha256s': [hashlib.sha256(approval.read_bytes()).hexdigest()],
                                       'reservations': [], 'not_before': 0}))
         return approval, ledger
+
+    def test_approved_new_read_uses_the_verified_catalog_before_proof_or_reservation(self):
+        from test_dynamic_catalog import DynamicCatalogPeer
+        peer = DynamicCatalogPeer()
+        self.addCleanup(peer.close)
+        path, _ = peer.add_range_read()
+        self.env['TIKIN_CATALOG_BASE_URL'] = peer.catalog_url
+        self.env.pop('TIKIN_CATALOG_OFFLINE', None)
+        spec = {'method': 'POST', 'path': path, 'body': {'idx': 1, 'flush': 1}, 'side_effects': False}
+        dry = subprocess.run(self.command(spec) + ['--dry-run'], cwd=self.root, env=self.env,
+                             text=True, capture_output=True, check=True, timeout=15)
+        info = json.loads(dry.stdout)
+        self.assertFalse(info['side_effects'])
+        peer.catalog_requests.clear()
+        approval, ledger = self.approval(price='0.001', fingerprint=info['request_sha256'])
+        key = self.env['TIKIN_API_KEY']
+        self.env['TIKIN_API_KEY'] = 'different-synthetic-key'
+        self.assertEqual(self.request(spec, approval=approval)['reason'], 'wrong_identity')
+        self.assertEqual(peer.catalog_requests, [])
+        self.env['TIKIN_API_KEY'] = key
+        self.assertEqual(self.request({**spec, 'side_effects': True}, approval=approval)['reason'],
+                         'unverified_side_effects')
+        self.assertEqual(json.loads(ledger.read_bytes())['reservations'], [])
+        self.assertEqual(self.calls, [])
+        out = self.request(spec, approval=approval)
+        self.assertEqual(out['status'], 'ok', out)
+        self.assertEqual(len(self.calls), 1)
+        evidence = json.loads(Path(out['record']).read_bytes())['exchanges'][0]
+        self.assertEqual(evidence['retry_policy'], 'new-read-no-replay')
+        again = self.request({**spec, 'side_effects': True}, record=out['record'], approval=approval)
+        self.assertEqual(again['reason'], 'unverified_side_effects')
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(json.loads(ledger.read_bytes())['reservations']), 1)
 
     def test_side_effecting_get_keeps_unknown_submission_even_if_relabelled_as_read(self):
         self.responses = [(503, {}, {'error': {'code': 'unavailable'}})]
@@ -461,6 +494,18 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(entries[0]['reserved_usd'], '0.001')
         self.assertEqual(entries[0]['outcome'], 'unknown')
         self.assertEqual(len(self.calls), 1)
+
+    def test_explicitly_uncharged_regression_read_can_resume_after_cooldown(self):
+        approval, ledger = self.approval(price='0.001')
+        self.responses = [(429, {'Retry-After': '1'}, {'error': {'charged': False}}), (200, {}, {'data': []})]
+        first = self.request({'side_effects': False, 'time_budget_seconds': 0.35}, approval=approval)
+        self.assertEqual(first['status'], 'cooldown')
+        self.assertEqual(first['billing']['basis'], 'uncharged')
+        self.assertFalse(json.loads(Path(first['record']).read_bytes())['pending_transmissions'])
+        resumed = self.request({'side_effects': False}, record=first['record'], approval=approval)
+        self.assertEqual(resumed['status'], 'ok', resumed)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(json.loads(ledger.read_bytes())['reservations']), 2)
 
     def test_every_automatic_retry_reserves_and_stops_at_dollar_limit(self):
         approval, ledger = self.approval(price='0.20')
