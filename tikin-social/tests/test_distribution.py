@@ -1,4 +1,5 @@
 """Inspect real Plugin and whole-suite Skills-only installations through the CLI."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,8 @@ class DistributionTests(unittest.TestCase):
         for result in (native, standalone):
             installed = result['installation']
             self.assertEqual(installed['status'], 'verified')
-            self.assertEqual(installed['index_sha256'], '46c054ed9ca2b038b6b87587626f9236c8470af908e85a1975be998c4539cdc5')
+            index = ROOT / 'skills/tikin-endpoint-discovery/references/catalog/index.json'
+            self.assertEqual(installed['index_sha256'], hashlib.sha256(index.read_bytes()).hexdigest())
             self.assertEqual(installed['skill_count'], 17)
             self.assertEqual(result['key_source'], 'environment')
             self.assertNotIn('synthetic-install-key', json.dumps(result))

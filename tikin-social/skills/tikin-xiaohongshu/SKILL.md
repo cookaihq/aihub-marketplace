@@ -1,8 +1,8 @@
 ---
 name: tikin-xiaohongshu
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 处理小红书 / RedNote 链接与数据，获取图文或视频笔记详情、用户资料、已发布笔记，搜索笔记、用户、商品和图片，查询评论及子评论。用户提供小红书链接、分享文本或任务针对小红书时使用；覆盖 Xiaohongshu App-V2 接口。
 ---
 
 # Xiaohongshu / RedNote / 小红书 (via tikin)
@@ -24,7 +24,7 @@ description: v4.3.1｜通过 Tikin 处理小红书 / RedNote 链接与数据，�
 Coverage via the App-V2 API. Exhaustive endpoints via the `tikin-endpoint-discovery` skill:
 `tikin-find-endpoint "<goal>" --platform xiaohongshu`.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -55,6 +55,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 | Goal | Method + path | Key params |
 |---|---|---|
+| Web V3 note detail | `POST /api/v1/xiaohongshu/web_v3/fetch_note_detail` | At least one of `note_id` and `share_text`, optional `xsec_token` |
 | Video note detail | `POST /api/v1/xiaohongshu/app_v2/get_video_note_detail` | `note_id`, `share_text` |
 | Image note detail | `POST /api/v1/xiaohongshu/app_v2/get_image_note_detail` | `note_id`, `share_text` |
 | User info | `POST /api/v1/xiaohongshu/app_v2/get_user_info` | `user_id`, `share_text` |
@@ -65,6 +66,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Search images | `POST /api/v1/xiaohongshu/app_v2/search_images` | `keyword`, `page` |
 | Note comments | `POST /api/v1/xiaohongshu/app_v2/get_note_comments` | `note_id`, `cursor`, `index` |
 | Note sub-comments | `POST /api/v1/xiaohongshu/app_v2/get_note_sub_comments` | `note_id`, `comment_id`, `cursor` |
+
+Web V3 accepts a share link or the original share text. Keep a supplied `xsec_token` with the matching note, and do not publish it. A token alone cannot identify a note. When the result lacks required fields, report that gap before considering a separate paid call.
 
 ## Example
 

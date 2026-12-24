@@ -1,8 +1,8 @@
 ---
 name: tikin-competitor-analysis
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 对比多个社交媒体账号的粉丝数、互动率、发布频率、热门内容和增长迹象。适用于账号对比，或用户提供受支持平台的账号主页链接进行竞品分析。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 对比多个社交媒体账号的粉丝数、互动率、发布频率、热门内容和增长迹象。适用于账号对比，或用户提供受支持平台的账号主页链接进行竞品分析。
 ---
 
 # Competitor Analysis
@@ -23,7 +23,7 @@ description: v4.3.0｜通过 Tikin 对比多个社交媒体账号的粉丝数、
 
 Compare several accounts head-to-head. For a single account, use `tikin-creator-analytics`.
 
-Before constructing requests, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and use `tikin-find-endpoint --describe <path>` when checking platform-specific schemas or live pricing. All `/api/v1/*` calls transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
+Before constructing requests, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and use `tikin-find-endpoint --describe <path>` when checking platform-specific schemas or the catalog price per successful request. All `/api/v1/*` calls transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
 
 ## Runtime gate
 
@@ -60,8 +60,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 ## Cost awareness
 
-Cost ≈ (1 profile + N post-pages) × number of accounts. Multiply it out and state the total before
-running. Check balance/usage with
+For each account add the profile price, post pages × page price and planned detail calls. Sum across accounts and state the total before running. A LinkedIn profile lists at $0.008 and each posts call at $0.05. Check balance/usage with
 the shared request helper with `method=GET` and `path=/api/usage/token/`.
 
 **Budget both dimensions.** With user-stated numbers, those are the budget; with no target, the

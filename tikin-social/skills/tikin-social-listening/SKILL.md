@@ -1,8 +1,8 @@
 ---
 name: tikin-social-listening
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 查询受支持社交平台上的品牌或关键词提及，收集帖子、分析情绪、归纳主题并生成附来源的摘要。适用于品牌舆情、关键词监测、社交聆听，或以受支持链接作为查询线索。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 查询受支持社交平台上的品牌或关键词提及，收集帖子、分析情绪、归纳主题并生成附来源的摘要。适用于品牌舆情、关键词监测、社交聆听，或以受支持链接作为查询线索。
 ---
 
 # Social Listening
@@ -23,7 +23,7 @@ description: v4.3.0｜通过 Tikin 查询受支持社交平台上的品牌或关
 
 Collect mentions of a brand/keyword across platforms, then analyze sentiment and themes.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
 
 ## Runtime gate
 
@@ -65,9 +65,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 
 ## Cost awareness — IMPORTANT
 
-This is the most call-heavy skill: every search page on every platform is a billed call.
-**State an estimated call count before running** (pages × platforms) and check your balance/usage
-first:
+Sum planned pages × the matching search price for each platform. Include separate profile or detail lookups. For example, ten X Web timeline pages at $0.003 total $0.03. State the call count, cost and coverage limits before running and check balance and usage.
 
 ```json
 {

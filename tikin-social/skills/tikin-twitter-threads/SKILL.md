@@ -1,8 +1,8 @@
 ---
 name: tikin-twitter-threads
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
 ---
 
 # Twitter / X & Threads (via tikin)
@@ -25,7 +25,7 @@ Coverage of Twitter/X and Threads (both microblog platforms). Exhaustive endpoin
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform twitter` or
 `--platform threads`.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -72,6 +72,9 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | User info | `POST /api/v1/threads/web/fetch_user_info` | `username` |
 | User posts | `POST /api/v1/threads/web/fetch_user_posts` | `user_id`, `end_cursor` |
 | Search posts | `POST /api/v1/threads/web/search_posts` | `query` |
+| Search profiles | `POST /api/v1/threads/web/search_profiles_v2` | `query`, `end_cursor` |
+
+Profile search requires a non-blank `query` of 1–512 characters. Omit the cursor on page one. While `has_more=true`, keep `query` unchanged and copy response `next_cursor` to request `end_cursor`. Stop on a missing or repeated cursor. Deduplicate by `pk` across pages of up to 20 users. Pages cover only the initial search set, which expires after one hour. Budget a fresh search if the session expires. Budget $0.004 per successful profile search page and $0.003 for an X Web search timeline page. Recheck the selected price before a bulk pull.
 
 Threads user post/reply/repost listing currently documents no effective pagination; do not loop
 `end_cursor` merely because it remains in the schema. Check `--describe` for the current supported endpoints and parameters.
@@ -93,8 +96,7 @@ Threads user post/reply/repost listing currently documents no effective paginati
 
 ## Pagination
 
-Twitter/X uses `cursor`; Threads uses `end_cursor`. Pass the value returned by the previous
-response; stop when none is returned.
+For X use the returned `cursor`. For Threads follow the operation-specific continuation above and stop on a missing or repeated cursor.
 
 **Each page is billed — every loop needs a budget.** With a user target, that target is the budget;
 with no target, stop at the default 50 pages / 5,000 items from `tikin-rest-api`'s **Reliability**

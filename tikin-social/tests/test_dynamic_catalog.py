@@ -195,6 +195,7 @@ class DynamicCatalogTests(unittest.TestCase):
         record: str | None = None,
         env_override: dict[str, str] | None = None,
         expected_rc: int | None = None,
+        dry_run: bool = False,
     ) -> tuple[int, dict]:
         req_file = self.root / 'request.json'
         payload = {'original_request': 'dynamic catalog verification', **spec}
@@ -204,6 +205,8 @@ class DynamicCatalogTests(unittest.TestCase):
             '--skill', 'tikin-rest-api', '--no-global-config',
             'request', '--request-file', str(req_file),
         ]
+        if dry_run:
+            cmd.append('--dry-run')
         if record:
             cmd += ['--record', record]
         else:
@@ -214,6 +217,170 @@ class DynamicCatalogTests(unittest.TestCase):
             self.assertEqual(run.returncode, expected_rc, run.stderr or run.stdout)
         self.assertTrue(run.stdout.strip(), run.stderr)
         return run.returncode, json.loads(run.stdout)
+
+    def serve_index(self, mode='static'):
+        doc = json.loads(BUNDLED_INDEX_BYTES)
+        doc['service']['pricing_mode'] = mode
+        self.peer.index_bytes = json.dumps(doc).encode()
+        self.peer.index_etag = f'"index-{mode}"'
+        return doc
+
+    def test_static_catalog_never_contacts_pricing_or_uses_an_older_price(self):
+        path = '/api/v1/tiktok/app/v3/fetch_one_video'
+        self.serve_index('live')
+        self.assertEqual(self.find_cli('--describe', path)['price_source'], 'live_pricing')
+        self.peer.pricing_requests.clear()
+        self.serve_index()
+        for flags in [(), ('--offline',)]:
+            desc = self.find_cli('--describe', path, *flags)
+            self.assertEqual(desc['price_usd'], desc['catalog_price_usd'])
+            self.assertEqual(desc['price_source'], 'catalog')
+            self.assertEqual(desc['catalog']['pricing_mode'], 'static')
+        self.assertEqual(self.peer.pricing_requests, [])
+
+    def test_stale_index_and_cross_source_cache_must_not_supply_an_etag(self):
+        self.serve_index()
+        self.find_cli('--platforms', '--json')
+        meta = self.cache_dir / 'index.meta.json'
+        for bad in [{}, {'sha256': '0' * 64}, {'bundle_sha256': '1' * 64}, {'source_sha256': '2' * 64}]:
+            previous = json.loads(meta.read_bytes())
+            meta.write_text(json.dumps({**previous, **bad} if bad else {'etag': previous['etag']}))
+            offline = self.find_cli('--platforms', '--json', '--offline')
+            self.assertEqual(offline['catalog']['index_source'], 'bundled_fallback')
+            self.find_cli('--platforms', '--json')
+            self.assertEqual(self.peer.catalog_requests[-1], ('/catalog/index.json', None))
+        self.assertEqual(self.find_cli('--platforms', '--json', '--offline', env_override={
+            'TIKIN_CATALOG_BASE_URL': 'http://127.0.0.1:1/other'
+        })['catalog']['index_source'], 'bundled_fallback')
+
+    def test_bad_shard_hash_or_index_price_never_falls_through_to_an_old_shard(self):
+        path = '/api/v1/tiktok/app/v3/fetch_one_video'
+        self.find_cli('--describe', path)
+        for change in ['hash', 'price']:
+            doc = self.serve_index()
+            if change == 'hash':
+                next(p for p in doc['platforms'] if p['id'] == 'tiktok')['spec_sha256'] = '0' * 64
+            else:
+                next(e for e in doc['endpoints'] if e['e'] == path)['c'] = 9.99
+            self.peer.index_etag = f'"changed-{change}"'
+            self.peer.index_bytes = json.dumps(doc).encode()
+            _, out = self.request_cli({'path': path, 'body': {'aweme_id': '123'}}, expected_rc=1)
+            self.assertEqual(out['error_code'], 'catalog_mismatch')
+            self.assertFalse(out['sent'])
+            self.assertEqual(self.find_cli('--describe', path, expected_rc=1)['error'], 'catalog_mismatch')
+        self.assertEqual(self.peer.api_calls, [])
+        self.assertFalse((self.root / 'data').exists())
+
+    def test_unknown_or_retired_endpoint_is_blocked_even_offline_or_in_old_record(self):
+        retired = '/api/v1/tiktok/web/fetch_search_user'
+        never = '/api/v1/not_active/any'
+        offline = {'TIKIN_CATALOG_OFFLINE': '1'}
+        for path in [never, retired]:
+            for dry in [False, True]:
+                _, out = self.request_cli({'path': path, 'body': {'keyword': 'Cat'}},
+                                          env_override=offline, expected_rc=1, dry_run=dry)
+                self.assertFalse(out['sent'])
+                if path == retired:
+                    self.assertIn('app/v3/fetch_user_search_result', out['hint'])
+        self.assertEqual(self.peer.api_calls, [])
+        self.assertFalse((self.root / 'data').exists())
+        _, created = self.request_cli({'path': '/api/v1/bilibili/app/fetch_bangumi_tab'},
+                                     env_override=offline, expected_rc=0)
+        record = Path(created['record'])
+        state = json.loads(record.read_bytes())
+        state['catalog_snapshot'] = {'endpoints': {retired: {'path': retired, 'parameters': []}}}
+        record.write_text(json.dumps(state), encoding='utf-8')
+        previous = record.read_bytes()
+        _, out = self.request_cli({'path': retired, 'body': {'keyword': 'Cat'}},
+                                  record=str(record), env_override=offline, expected_rc=1)
+        self.assertFalse(out['sent'])
+        self.assertEqual(record.read_bytes(), previous)
+        self.assertEqual(len(self.peer.api_calls), 1)
+
+    def test_legacy_record_does_not_reinterpret_a_duration_or_reuse_stale_prices(self):
+        path = '/api/v1/douyin/xingtu_v2/search_creator'
+        spec = {'method': 'POST', 'path': path, 'body': {'price_type': 2}}
+        _, new = self.request_cli(spec, expected_rc=0)
+        self.assertIn('21～60', new['catalog']['migration_notice'])
+        self.assertEqual(new['billing']['estimated_usd'], 0.002)
+        record = Path(new['record'])
+        state = json.loads(record.read_bytes())
+        state['plugin_version'] = '4.5.3'
+        state['catalog_snapshot'].pop('bundle_sha256')
+        state['catalog_snapshot']['live_prices'][path.removeprefix('/api/v1/')] = 42
+        record.write_text(json.dumps(state), encoding='utf-8')
+        _, old = self.request_cli(spec, record=str(record), expected_rc=1)
+        self.assertEqual(old['error_code'], 'price_type_changed')
+        self.assertFalse(old['sent'])
+        self.assertEqual(len(self.peer.api_calls), 1)
+        self.request_cli({'path': '/api/v1/bilibili/app/fetch_bangumi_tab'}, record=str(record), expected_rc=0)
+        for old_spec in [spec, {'path': path + '?price_type=2', 'body': {}}, {'path': path, 'query': {'price_type': '2'}}]:
+            for dry in [True, False]:
+                _, out = self.request_cli(old_spec, record=str(record), dry_run=dry, expected_rc=1)
+                self.assertEqual(out['error_code'], 'price_type_changed')
+        _, legacy = self.request_cli({'path': path, 'query': {'price_type': '2'}}, expected_rc=1)
+        self.assertEqual(legacy['error_code'], 'price_type_changed')
+        self.assertEqual(len(self.peer.api_calls), 2)
+        _, ok = self.request_cli({**spec, 'body': {'price_type': 71}}, record=str(record), expected_rc=0)
+        self.assertEqual(ok['catalog']['price_usd'], 0.002)
+        self.assertEqual(json.loads(self.peer.api_calls[-1][2]), {'price_type': 71})
+
+    def test_nulls_cannot_mask_url_or_query_values(self):
+        creator = '/api/v1/douyin/xingtu_v2/search_creator'
+        comments = '/api/v1/bilibili/web/fetch_video_comments'
+        for dry in [False, True]:
+            for path, name, value, body in [(creator, 'price_type', 2, {}), (comments, 'pn', 0, {'bv_id': 'bv'})]:
+                for fields in [{'path': path + f'?{name}={value}'}, {'path': path, 'query': {name: value}}]:
+                    spec = {**fields, 'method': 'POST', 'body': {**body, name: None}}
+                    _, invalid = self.request_cli(spec, expected_rc=1, dry_run=dry)
+                    self.assertFalse(invalid['sent'])
+                    if path == creator:
+                        self.assertEqual(invalid['error_code'], 'price_type_changed')
+                    else:
+                        self.assertIn('>= 1', invalid['errors'][0])
+        self.assertEqual(self.peer.api_calls, [])
+
+    def test_explicit_query_cannot_encode_null_as_an_identifier(self):
+        for key in ('unique_id', 'sec_user_id'):
+            path = '/api/v1/douyin/xingtu_v2/get_xingtu_kolid_by_' + key
+            for value in (None, [None], {'id': 'x'}, [['x']]):
+                _, invalid = self.request_cli({'method': 'POST', 'path': path, 'body': {}, 'query': {key: value}},
+                                              expected_rc=1)
+                self.assertFalse(invalid['sent'])
+                self.assertIn('non-null scalars', invalid['errors'][0])
+        self.assertEqual(self.peer.api_calls, [])
+
+    def test_duplicate_scalars_are_not_silently_overwritten(self):
+        for spec in [
+            {'path': '/api/v1/bilibili/web/fetch_video_comments', 'query': {'pn': 0}, 'body': {'pn': 1, 'bv_id': 'bv'}},
+            {'path': '/api/v1/bilibili/web/fetch_video_comments?pn=0', 'query': {'pn': 1, 'bv_id': 'bv'}},
+            {'path': '/api/v1/bilibili/web/fetch_video_comments?pn=0', 'query': {'pn': 1}, 'body': {'bv_id': 'bv'}},
+            {'path': '/api/v1/douyin/xingtu_v2/search_creator', 'query': {'price_type': 3}, 'body': {'price_type': 2}},
+        ]:
+            _, invalid = self.request_cli(spec, expected_rc=1)
+            self.assertFalse(invalid['sent'])
+            self.assertIn('only once', invalid['errors'][0])
+        self.assertEqual(self.peer.api_calls, [])
+
+    def test_explicit_charge_stops_retries_and_unconfirmed_attempts_stay_visible(self):
+        spec = {'path': '/api/v1/bilibili/app/fetch_bangumi_tab', 'side_effects': False}
+        for status, payload in [
+            (400, {'charged': True, 'error': {'retryable': True}}),
+            (503, {'detail': {'charged': True}}),
+            (503, {'error': {'charged': True}}),
+        ]:
+            self.peer.api_calls.clear()
+            self.peer.api_responses = [(status, {'Retry-After': '0'}, payload), (200, {}, {'data': []})]
+            _, out = self.request_cli(spec, expected_rc=1)
+            self.assertEqual(len(self.peer.api_calls), 1)
+            self.assertEqual(out['billing']['basis'], 'reported_charged')
+        self.peer.api_calls.clear()
+        self.peer.api_responses = [(503, {'Retry-After': '0'}, {}), (200, {}, {'data': []})]
+        _, out = self.request_cli(spec, expected_rc=0)
+        self.assertEqual(len(self.peer.api_calls), 2)
+        self.assertIsNone(out['billing']['estimated_usd'])
+        self.assertEqual(out['billing']['known_estimate_usd'], 0.001)
+        self.assertEqual(out['billing']['unknown_attempts'], 1)
 
     def test_conditional_index_refresh_etag_304_and_atomic_update(self):
         first = self.find_cli('--platforms', '--json')
@@ -239,6 +406,7 @@ class DynamicCatalogTests(unittest.TestCase):
         self.assertEqual((self.cache_dir / 'index.json').read_bytes(), updated_bytes)
 
     def test_live_pricing_overlay_transient_503_retry_and_silent_degradation(self):
+        self.serve_index('live')
         # 503 with Retry-After: 0 followed by 200 succeeds within ADR 0006 retry budget
         self.peer.pricing_sequence = [
             (503, {'Retry-After': '0'}, {'success': False, 'message': 'temporary overload'}),
@@ -317,6 +485,7 @@ class DynamicCatalogTests(unittest.TestCase):
         self.assertEqual((self.cache_dir / 'platforms' / 'linkedin.json').read_bytes(), valid_cached_bytes)
 
     def test_record_same_task_pagination_reuses_snapshot_with_zero_metadata_requests(self):
+        self.serve_index('live')
         # Page 1 fetches index + pricing + tiktok shard once
         rc1, page1 = self.request_cli({
             'method': 'POST',
@@ -489,7 +658,10 @@ class DynamicCatalogTests(unittest.TestCase):
         }
 
         # Unreachable remote + populated cache -> falls back to cache
-        from_cache = self.find_cli('--describe', '/api/v1/tiktok/app/v3/fetch_one_video', env_override=dead_env)
+        # A fallback cache is scoped to the catalog URL. Simulate an outage of the same source.
+        self.peer.index_status = 404
+        self.peer.shard_statuses['tiktok'] = 404
+        from_cache = self.find_cli('--describe', '/api/v1/tiktok/app/v3/fetch_one_video')
         self.assertEqual(from_cache['catalog']['index_source'], 'cache')
         self.assertEqual(from_cache['catalog']['shard_source'], 'cache')
 

@@ -1,8 +1,8 @@
 ---
 name: tikin-trend-research
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
 ---
 
 # Trend Research
@@ -23,7 +23,7 @@ description: v4.3.0｜通过 Tikin 发现受支持平台的热点趋势，包括
 
 Surface trending content, hashtags, sounds, and rankings, optionally scoped to a region or niche.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (with local pre-call validation and `--record` pagination snapshot reuse).
 
 ## Runtime gate
 
@@ -68,9 +68,7 @@ platforms' trend sources, use the `tikin-endpoint-discovery` skill
 
 ## Cost awareness
 
-Each board is 1 call. A multi-platform report is a handful of calls — cheap. Drilling into many
-hashtags/posts multiplies calls; warn before deep dives. Every call carries `--max-time 30` (see
-the **Reliability** section in `tikin-rest-api`).
+Count each trend board once at its catalog price. Estimate extra pages and detail lookups for each trend separately. Warn before deep dives. The shared helper enforces the request timeout.
 
 **Budget the drill-downs.** The trend boards themselves are one call each and need no budget. Once
 you start pulling content under a trend, the user's target is the budget; with no target, stop

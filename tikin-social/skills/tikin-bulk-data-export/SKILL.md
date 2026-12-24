@@ -1,8 +1,8 @@
 ---
 name: tikin-bulk-data-export
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
 ---
 
 # Bulk Data Export
@@ -24,7 +24,7 @@ description: v4.3.0｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜
 Paginate a list endpoint at scale, dedup, and write a clean dataset — safely and with a cost
 estimate up front.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, pagination limits, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request`, which validates parameters locally and reuses the saved `catalog_snapshot` across `--record` pagination calls with zero extra metadata requests.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm current `body_mode`, required parameters, pagination limits, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request`, which validates parameters locally and reuses the saved `catalog_snapshot` across `--record` pagination calls with zero extra metadata requests.
 
 ## Runtime gate
 
@@ -62,7 +62,7 @@ balance:
 }
 ```
 
-State the estimated calls and get the user's go-ahead before running.
+For each operation multiply its planned successful calls by its own `price_usd`. Include pages, replies and detail lookups. A LinkedIn company or user post request is $0.05 in the current catalog. State the estimated calls, total list price and assumptions and get the user's go-ahead before running. Keep unknown outcomes separate until billing is reconciled.
 
 ## Step 2 — Paginate safely
 

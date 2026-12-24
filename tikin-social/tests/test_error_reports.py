@@ -41,7 +41,9 @@ class ErrorReportTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(owner.payload).encode())
 
-            do_POST = do_GET
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                self.do_GET()
 
             def log_message(self, *args):
                 pass
@@ -57,7 +59,7 @@ class ErrorReportTests(unittest.TestCase):
     def request(self, record=None, method='GET', task_name='抖音评论分析'):
         request = self.root / 'request.json'
         request.write_text(json.dumps({'original_request': 'synthetic private user requirement',
-                                      'method': method, 'path': '/api/v1/tiktok/test',
+                                      'method': method, 'path': '/api/v1/tiktok/app/v3/fetch_general_search_result',
                                       'query': {'keyword': 'private query', 'blank': '', 'api_key': 'nested-secret'}}), encoding='utf-8')
         cmd = [sys.executable, str(SCRIPT), '--skill', 'tikin-tiktok', '--no-global-config',
                'request', '--request-file', str(request)]
@@ -128,7 +130,7 @@ class ErrorReportTests(unittest.TestCase):
     def test_report_write_failure_preserves_the_actual_result_without_resending(self):
         request = self.root / 'write.json'
         request.write_text(json.dumps({'original_request': 'synthetic batch', 'method': 'POST',
-                                       'path': '/api/v1/batch', 'body': ['one']}), encoding='utf-8')
+                                       'path': '/api/v1/tiktok/app/v3/fetch_multi_video', 'body': ['one']}), encoding='utf-8')
         self.status = 503
         with patch.object(tikin_request, 'feedback', side_effect=OSError('synthetic report failure')):
             result = tikin_request.execute(self.env, 'tikin-tiktok', request, output_dir=self.root, task_name='batch-export')
@@ -201,7 +203,7 @@ class ErrorReportTests(unittest.TestCase):
 
     def test_transient_reads_save_first_error_before_retry(self):
         request = self.root / 'read.json'
-        request.write_text(json.dumps({'original_request': 'synthetic read', 'path': '/api/v1/read', 'side_effects': False}), encoding='utf-8')
+        request.write_text(json.dumps({'original_request': 'synthetic read', 'path': '/api/v1/bilibili/app/fetch_bangumi_tab', 'side_effects': False}), encoding='utf-8')
         self.status = 503
         def recover(_):
             reports = list(self.root.glob('*-run-*/error-report.md'))
@@ -218,7 +220,7 @@ class ErrorReportTests(unittest.TestCase):
     def read(self, record=None, **options):
         request = self.root / 'read.json'
         request.write_text(json.dumps({'original_request': '读取这条笔记的正文和图片',
-                                       'path': '/api/v1/read', 'side_effects': False, **options}), encoding='utf-8')
+                                       'path': '/api/v1/bilibili/app/fetch_bangumi_tab', 'side_effects': False, **options}), encoding='utf-8')
         return tikin_request.execute(self.env, 'tikin-xiaohongshu', request, record,
                                      output_dir=self.root, task_name='笔记整理')
 

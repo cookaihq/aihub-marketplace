@@ -1,8 +1,8 @@
 ---
 name: tikin-endpoint-discovery
 metadata:
-  version: "3.4.1"
-description: v3.4.1｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
+  version: "4.0.0"
+description: v4.0.0｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
 ---
 
 # tikin — Endpoint Discovery
@@ -21,8 +21,7 @@ description: v3.4.1｜从 Tikin 支持的平台接口中查找合适的数据接
 
 每次会话首次使用本 Plugin 时，先按[默认 Skill 检查与提醒](../tikin-setup/references/default-skills.md)核对当前 Agent 的实际规则。已有等效默认规则或已关闭提醒时不询问；否则按该流程的固定顺序和推荐项提供选择；选择设为默认后直接设置，完成后展示内容。同一 Plugin 本会话只提示一次，不阻塞当前任务；禁用全局配置时跳过。
 
-This skill searches Tikin's two-tier dynamic capability catalog (`https://tikin.net/catalog/index.json` + lazy `platforms/<platform>.json` + live `https://console.tikin.net/api/pricing`, with transparent local-cache and bundled-fallback degradation), then hands off to `tikin-rest-api`.
-Read the [dynamic catalog and workflow guide](references/catalog-guide.md) for the five `body_mode` formats, pre-call parameter validation, platform prerequisites, Cookie requirements, asynchronous task workflows (YouTube captions and LinkedIn tasks), and pagination limits.
+Use the public catalog to find a supported operation, its parameters and the list price per successful request. Hand the validated request to `tikin-rest-api`.
 
 ## Runtime gate
 
@@ -46,7 +45,7 @@ Before any business API request, read [shared requests and local error reports](
 
 ## Use the dynamic catalog search CLI
 
-`scripts/tikin-find-endpoint` — bundled **inside this skill's directory** — queries Tikin's two-tier catalog (`index.json` for platform lists and keyword search, lazily fetching only the needed `platforms/<platform>.json` shard for `--describe` and overlaying live `/api/pricing` when reachable). Run it by path relative to this skill's directory (it works from any cwd; no PATH setup needed):
+Run `scripts/tikin-find-endpoint` from this Skill by path. Search reads the public index. Use `--describe` to load only the requested platform's verified parameter file.
 
 ```bash
 # list all supported platforms and counts
@@ -75,22 +74,24 @@ than silently used. Catalog lookup needs no API key and automatically falls back
 
 Output lines look like:
 ```
-POST /api/v1/tiktok/app/v3/fetch_one_video  [TikTok-App-V3-API]  body=none  price=$0.01  req: aweme_id
+POST /api/v1/tiktok/app/v3/fetch_one_video  [tiktok-app-v3]  bm=none  price=$0.001  params: aweme_id  — 获取单个作品数据
 ```
 
 The bundled fallback snapshot lives at `references/catalog/index.json` alongside per-platform shards under `references/catalog/platforms/` (inside this skill), ships with the skill for offline/sandboxed use, and is kept up to date via conditional `ETag` refresh when online.
 
 ## Map a result to a call
 
-Before constructing a request, always inspect the endpoint's live/cached parameter schema (`body_mode`, required fields, types, enums, defaults, live price, and async workflow metadata):
+Before constructing a request, always inspect the endpoint's live/cached parameter schema (`body_mode`, required fields, types, enums, defaults, constraints, price per successful call, and async workflow metadata):
 
 ```text
 uv run --frozen --project "<this-skill-dir>" python "<this-skill-dir>/scripts/tikin-find-endpoint" --describe /api/v1/tiktok/ads/get_location_list
 ```
 
-`--describe` lazily loads only that endpoint's single platform shard (verified with `spec_sha256`) and prints structured JSON including `catalog` provenance (`source`, `index_sha256`, `pricing_source`, `pricing_version`), `body_mode` (`none`, `query`, `object`, `query+object`, `array`, or `string?`), `parameters`, `request_body`, `pricing`, and `workflow` notes.
+`--describe` verifies the platform file against `spec_sha256` before returning `parameters`, `body_mode`, `request_file_example`, `price_usd`, `price_source` and `catalog` provenance. Read `constraints`, `example_warnings`, `migration_notice` and `workflow` when present. Complete blank examples using the user's input. Do not send example IDs as real requests.
 
-All `/api/v1/*` data endpoints use unified `POST` with `Content-Type: application/json` through `tikin-config request` (see `tikin-rest-api`), which also validates `body_mode`, required parameters, types, and enum values locally before sending any request. Prefer `"method": "POST"` with `"body": {...}` (4.4.0 `"method": "GET"` + `"query"` compatibility remains supported for `body_mode: "none"` / `"query"`):
+In `pricing_mode=static`, use the catalog price for estimates. No console pricing lookup or previous price overlay applies. A removed path returns a migration hint. Check input, output, pagination and price before building a replacement. A `catalog_mismatch` requires a matching index and shard before use.
+
+All `/api/v1/*` data endpoints use unified `POST` with `Content-Type: application/json` through `tikin-config request` (see `tikin-rest-api`), which also validates `body_mode`, required parameters, types, ranges, nested items and field combinations locally before sending any request. Prefer `"method": "POST"` with `"body": {...}` (4.4.0 `"method": "GET"` + `"query"` compatibility remains supported for `body_mode: "none"`):
 
 ```json
 {

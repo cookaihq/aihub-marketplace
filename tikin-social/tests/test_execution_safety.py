@@ -84,7 +84,7 @@ class ExecutionSafetyTests(unittest.TestCase):
 
     def command(self, spec, record=None, approval=None):
         path = self.root / 'request.json'
-        path.write_text(json.dumps({'original_request': 'controlled execution', 'path': '/api/v1/test', **spec}))
+        path.write_text(json.dumps({'original_request': 'controlled execution', 'path': '/api/v1/bilibili/app/fetch_bangumi_tab', **spec}))
         command = [sys.executable, str(SCRIPT), '--skill', 'tikin-rest-api', '--no-global-config',
                    'request', '--request-file', str(path)]
         if record:
@@ -123,7 +123,7 @@ class ExecutionSafetyTests(unittest.TestCase):
         value = {'schema_version': 1, 'campaign_id': 'synthetic-spec6', 'ledger_path': str(ledger),
                  'binding_path': str(binding), 'binding_sha256': self.guard_binding, 'expires_at': time.time() + 600, 'limits': limits,
                  'proof_path': str(proof), 'proof_sha256': hashlib.sha256(proof.read_bytes()).hexdigest(),
-                 'requests': {digest(['GET', self.base + '/api/v1/test', None]):
+                 'requests': {digest(['GET', self.base + '/api/v1/bilibili/app/fetch_bangumi_tab', None]):
                               {'category': category, 'price_usd': price, 'max_units': 1, 'upstream_attempts': 1,
                                'side_effects': side_effects, 'price_evidence_sha256': 'a' * 64}}}
         approval.write_text(json.dumps(value))
@@ -232,7 +232,8 @@ class ExecutionSafetyTests(unittest.TestCase):
 
     def test_tikin_http_400_does_not_replay_operations_that_may_write(self):
         self.responses = [(400, {}, RETRYABLE_400)]
-        cases = ({'method': 'POST', 'side_effects': False}, {'side_effects': True},
+        cases = ({'method': 'POST', 'path': '/api/v1/douyin/index/fetch_report_search', 'side_effects': False},
+                 {'side_effects': True},
                  {'path': '/api/v1/youtube/web_v2/get_video_captions', 'side_effects': False})
         for spec in cases:
             with self.subTest(spec=spec):
@@ -321,14 +322,14 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
     def test_explicit_json_null_keeps_body_presence_and_has_a_distinct_approval(self):
-        absent = {'method': 'POST'}
-        explicit = {'method': 'POST', 'body': None}
+        absent = {'method': 'POST', 'path': '/api/v1/tiktok/ads/get_location_list'}
+        explicit = {**absent, 'body': None}
         fingerprints = []
         for spec in (absent, explicit):
             run = subprocess.run(self.command(spec) + ['--dry-run'], env=self.env, cwd=self.root,
                                  text=True, capture_output=True, timeout=5)
             fingerprints.append(json.loads(run.stdout)['request_sha256'])
-        legacy = hashlib.sha256(json.dumps(['POST', self.base + '/api/v1/test', None],
+        legacy = hashlib.sha256(json.dumps(['POST', self.base + absent['path'], None],
                                            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         self.assertEqual(fingerprints[0], legacy)
         self.assertNotEqual(fingerprints[0], fingerprints[1])
@@ -338,9 +339,10 @@ class ExecutionSafetyTests(unittest.TestCase):
 
     def test_null_cannot_replay_an_older_ambiguous_bodyless_submission(self):
         self.responses = [(503, {}, {'error': {'code': 'unavailable'}})]
-        first = self.request({'method': 'POST'})
+        spec = {'method': 'POST', 'path': '/api/v1/tiktok/ads/get_location_list'}
+        first = self.request(spec)
         self.assertEqual(first['status'], 'submission_unknown')
-        second = self.request({'method': 'POST', 'body': None}, first['record'])
+        second = self.request({**spec, 'body': None}, first['record'])
         self.assertEqual(second['status'], 'submission_unknown')
         self.assertEqual(len(self.calls), 1)
 
@@ -522,10 +524,15 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertNotIn(cookie, Path(result['feedback']['error_report']).read_text())
 
     def test_wire_preserves_object_array_string_empty_body_and_repeated_queries(self):
-        examples = [{'nested': {'message': 'value'}, 'number': 2}, ['a', 'b'], 'raw-json-string', None]
+        examples = [
+            ('/api/v1/bilibili/huahuo/search_upper', {'nested': {'message': 'value'}, 'number': 2}),
+            ('/api/v1/tiktok/app/v3/fetch_multi_video', ['a', 'b']),
+            ('/api/v1/tiktok/ads/get_location_list', 'raw-json-string'),
+            ('/api/v1/bilibili/app/fetch_bangumi_tab', None),
+        ]
         query = {'item': ['one', 'two'], 'empty': ''}
-        for body in examples:
-            spec = {'method': 'POST', 'query': query}
+        for endpoint, body in examples:
+            spec = {'method': 'POST', 'query': query, 'path': endpoint}
             if body is not None:
                 spec['body'] = body
             result = self.request(spec)
@@ -533,10 +540,10 @@ class ExecutionSafetyTests(unittest.TestCase):
             method, path, sent = self.calls[-1]
             self.assertEqual(method, 'POST')
             if body is not None:
-                self.assertEqual(path, '/api/v1/test?item=one&item=two&empty=')
+                self.assertEqual(path, endpoint + '?item=one&item=two&empty=')
                 self.assertEqual(json.loads(sent), body)
             else:
-                self.assertEqual(path, '/api/v1/test')
+                self.assertEqual(path, endpoint)
                 self.assertEqual(json.loads(sent), query)
 
     def test_all_thirteen_migrated_post_requests_reach_the_controlled_boundary(self):
@@ -769,15 +776,24 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(res2['status'], 'ok')
         self.assertEqual(json.loads(self.calls[-1][2]), {'url': 'https://mp.weixin.qq.com/s/TSNQKkRpN1qbKsT7BvzqIw'})
 
-        # Optional locator (note_id) is omitted while required locator (comment_id on get_note_sub_comments) is kept.
+        # An empty required identifier cannot be dropped by normalization or sent.
         res3 = self.request({
             'method': 'POST',
             'side_effects': False,
             'path': '/api/v1/xiaohongshu/app_v2/get_note_sub_comments',
             'body': {'share_text': 'https://xhslink.cn/o/AbC123', 'note_id': '', 'comment_id': ''},
         })
-        self.assertEqual(res3['status'], 'ok')
-        self.assertEqual(json.loads(self.calls[-1][2]), {'share_text': 'https://xhslink.cn/o/AbC123', 'comment_id': ''})
+        self.assertEqual(res3['status'], 'invalid_parameters')
+        self.assertIn('comment_id', res3['missing_required'])
+        self.assertFalse(res3['sent'])
+        self.assertEqual(len(self.calls), 2)
+        valid = self.request({
+            'method': 'POST', 'side_effects': False,
+            'path': '/api/v1/xiaohongshu/app_v2/get_note_sub_comments',
+            'body': {'share_text': 'https://xhslink.cn/o/AbC123', 'note_id': '', 'comment_id': 'c123'},
+        })
+        self.assertEqual(valid['status'], 'ok')
+        self.assertEqual(json.loads(self.calls[-1][2]), {'share_text': 'https://xhslink.cn/o/AbC123', 'comment_id': 'c123'})
 
 
 if __name__ == '__main__':
