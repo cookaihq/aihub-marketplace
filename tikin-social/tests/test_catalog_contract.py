@@ -13,7 +13,7 @@ DISCOVERY = ROOT / 'skills/tikin-endpoint-discovery/scripts/tikin-find-endpoint'
 CATALOG_DIR = ROOT / 'skills/tikin-endpoint-discovery/references/catalog'
 INDEX_PATH = CATALOG_DIR / 'index.json'
 PLATFORMS_DIR = CATALOG_DIR / 'platforms'
-EXPECTED_INDEX_SHA256 = '3a2132bcd8f19513b38e51e3932bee69ef1628dbf38ffacd347d5e14b2d9a196'
+EXPECTED_INDEX_SHA256 = '2f7acfe484c53f53868a9cced66b353f30e5255bf1f612b977f57df3f9494a8e'
 
 
 class CatalogContractTests(unittest.TestCase):
@@ -65,6 +65,37 @@ class CatalogContractTests(unittest.TestCase):
 
         self.assertEqual(total_shard_endpoints, 1018)
         self.assertNotIn(b'tikhub', raw_index.lower())
+
+    def test_discovery_preserves_operational_notes_and_live_room_limit(self):
+        for name in ['douyin/xingtu/search_kol_v2', 'douyin/xingtu/author_homepage_videos_v1',
+                     'linkedin/web_v2/get_user_profile', 'xiaohongshu/web_v3/fetch_note_detail',
+                     'tiktok/web/fetch_batch_check_live_alive']:
+            with self.subTest(name=name):
+                path = '/api/v1/' + name
+                platform = name.split('/')[0]
+                spec = json.loads((PLATFORMS_DIR / (platform + '.json')).read_bytes())['endpoints'][path]
+                desc = self.describe(path)
+                for field in ('notes_zh', 'notes_en'):
+                    self.assertEqual(desc.get(field), spec.get(field))
+                if platform == 'tiktok':
+                    self.assertEqual(desc['parameters'][0]['maxCsvItems'], 50)
+                    if 'maxCsvItems' not in spec['parameters'][0]:
+                        self.assertEqual(desc['parameters'][0]['constraints_source'], 'catalog_description')
+
+    def test_linkedin_guide_matches_operation_specific_offsets(self):
+        guide = (CATALOG_DIR.parent / 'catalog-guide.md').read_text(encoding='utf-8')
+        for operation, second in [('get_company_posts', 10), ('search_jobs', 25)]:
+            desc = self.describe('linkedin/web_v2/' + operation)
+            start = next(p for p in desc['parameters'] if p['name'] == 'start')
+            self.assertIn(f'第 2 页 {second}', start['desc_zh'])
+            guidance = guide.split(f'`{operation}`', 1)[1].split('.', 1)[0]
+            self.assertIn('`start=0`', guidance)
+            self.assertIn(f'`start={second}`', guidance)
+        self.assertIn('Neither `start` nor `pagination_token` pages through `get_user_posts`.', guide)
+        user = self.describe('linkedin/web_v2/get_user_posts')
+        for name in ('start', 'pagination_token'):
+            field = next(p for p in user['parameters'] if p['name'] == name)
+            self.assertIn('不支持翻页', field['desc_zh'])
 
     def test_all_five_body_modes_and_optional_string_discovered_offline(self):
         cases = [

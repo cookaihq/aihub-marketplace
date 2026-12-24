@@ -50,7 +50,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** App-V3, Ads, Creator, Analytics, Shop-Web. (TikTok-Web is de-scoped — reach it via discovery.)
+This guide covers App V3, Ads, Creator, Analytics and Shop Web. Use discovery for TikTok Web, including live room status.
 
 ## Key endpoints
 
@@ -72,6 +72,12 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Product detail | `POST /api/v1/tiktok/shop/web/fetch_product_detail_v3` | `product_id`, `region` |
 
 Always inspect `--describe <path>` and the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) before calling Ads, Creator, Analytics, or Shop endpoints — some Ads routes use `body_mode: "string?"` (optional raw string body rather than a JSON object).
+
+## Live room status
+
+Check both prices with `--describe`. At the current rates, `tiktok/web/fetch_check_live_alive` costs $0.002 per `room_id`. A call to `tiktok/web/fetch_batch_check_live_alive` costs $0.05 for up to 50 rooms. For each group, individual calls cost less below 25 rooms and the two options cost the same at 25.
+
+Keep IDs as exact strings. Pass `room_ids` as one string separated by ASCII commas. For each input, match `data.results.data[].room_id_str` before reading `alive`. The numeric `room_id` can lose precision. Ignore result order. Report missing or conflicting matches as unknown and do not automatically repeat a paid lookup.
 
 ## Search migration
 

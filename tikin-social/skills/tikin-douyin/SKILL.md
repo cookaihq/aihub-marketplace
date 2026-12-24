@@ -77,10 +77,12 @@ collection ID alone is sufficient. See the [dynamic catalog and workflow guide](
 
 ## Xingtu search and author reports
 
-- Replace discontinued `xingtu/search_kol_v1` only after reviewing `POST /api/v1/douyin/xingtu/search_kol_v2` ($0.02). Start with `keyword`. Inspect its 25 added filters, including `marketingTarget`, `kolPriceType`, `audienceImage` and `authorList`. Preserve camel case and string types.
+- The old `xingtu/search_kol_v1` has retired. Availability of advanced search `POST /api/v1/douyin/xingtu/search_kol_v2` ($0.02) is unconfirmed. For basic searches, check whether `xingtu_v2/search_creator` ($0.002) provides the requested filters and result fields. Never redirect a saved search automatically.
+- Advanced search requires `keyword`. Inspect its 25 added filters, including `marketingTarget`, `kolPriceType`, `audienceImage` and `authorList`. Preserve camel case and string types. `followerRange` uses units of 10,000 followers. Separate multiple Chinese `contentTag` labels with ASCII commas.
 - For `POST /api/v1/douyin/xingtu_v2/search_creator`, `price_type=2` selects embedded videos and `71` selects custom videos. The old 21–60 second meaning of 2 has been removed along with duration bands 1 and 3. Ask what video type the user intends when migrating a duration filter. Supply the type with `price_min` or `price_max`, even when a bound is zero.
+- For creator content search, use the exact field `seach_type=3` when selecting `time_range_days`. In `persona_tags`, comma-separated IDs are alternatives and semicolon-separated groups must all match. Send `extra_filter` as a JSON array encoded once as a string. Every entry needs non-empty string values for `field_name` and `field_value`.
 - For `xingtu_v2/get_xingtu_kolid_by_sec_user_id` and `get_xingtu_kolid_by_unique_id`, obtain a non-blank `sec_user_id` or `unique_id` respectively before requesting a conversion.
-- `POST /api/v1/douyin/xingtu/author_homepage_videos_v1` takes `oAuthorId` and optional `keyword`, `startDate`, `endDate`. Distinguish this $0.02 call from `xingtu_v2/get_author_show_items` ($0.0035). Check which output the analysis needs.
+- Availability of `POST /api/v1/douyin/xingtu/author_homepage_videos_v1` ($0.02) is unconfirmed. It takes `oAuthorId` and optional `keyword`, `startDate`, `endDate`. For recent videos, check `xingtu_v2/get_author_show_items` ($0.0035) with `o_author_id`. Its filters and coverage differ.
 - No equivalent is confirmed for the retired author daily link, link score, touch distribution or excellent case category calls. Report the gap without substituting a different metric.
 
 ## Example

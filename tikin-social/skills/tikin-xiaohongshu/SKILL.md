@@ -67,7 +67,7 @@ For a known note type, use the corresponding App V2 method. For a share link of 
 | Note comments | `POST /api/v1/xiaohongshu/app_v2/get_note_comments` | `note_id`, `cursor`, `index` |
 | Note sub-comments | `POST /api/v1/xiaohongshu/app_v2/get_note_sub_comments` | `note_id`, `comment_id`, `cursor` |
 
-Web V3 accepts a share link or the original share text. Keep a supplied `xsec_token` with the matching note, and do not publish it. A token alone cannot identify a note. When the result lacks required fields, report that gap before considering a separate paid call.
+For Web V3, extract the full URL from fresh share text and keep all query parameters. Keep a supplied `xsec_token` with the matching note and private. A token alone cannot identify a note. Even with `code=200`, check `data.success`. If false, verify the link and any charge before deciding whether to pay for a follow-up.
 
 An HTTP 200 can contain a failed note lookup. On `note_unavailable`, do not export a note or try another method automatically. A request accepted by the gateway may cost $0.01 even when the note is unavailable. Reconcile `billing` against usage first.
 
@@ -112,7 +112,7 @@ Do not add an outer retry loop or resubmit an unknown operation.
 
 ## Red flags
 
-- **`share_text` 只传纯净 URL**：当用户提供 App 分享文案时，先从中提取纯净 URL（支持 `xiaohongshu.com`、`xhslink.cn`、`xhslink.com` 短链）再填入 `share_text`，不要把整段中文分享文案直接传入（共享请求助手在发送前也会做兜底提取）。
+- **`share_text` 只传完整 URL**。从 App 分享文案中提取链接，保留所有查询参数。支持 `xiaohongshu.com`、`xhslink.cn` 和 `xhslink.com`。文字紧接在链接后面且无法判断参数边界时，请用户单独粘贴链接，避免猜测或截断后付费查询。
 - 按接口要求提供 `note_id` 或 `share_text`，省略空字段。Web V3 至少需要其中一项。
 - 短链类型未知时先核对可用的定位信息和接口要求。避免为了判断类型而依次付费尝试图文和视频接口。
 - Comment paging needs both `cursor` and `index`.

@@ -103,15 +103,23 @@ class LinkedInWorkflowTests(unittest.TestCase):
         record = Path(first['record'])
         state = json.loads(record.read_text())
         state['not_before'] = 0
-        state['linkedin_polls'][hashlib.sha256(b'sd_deadline').hexdigest()]['deadline'] = time.time() + 0.6
+        # Leave time for a fresh CLI process to load the catalog on a busy host.
+        # The persisted budget still has to stop an in-flight, longer HTTP wait.
+        poll_seconds = 3
+        state['linkedin_polls'][hashlib.sha256(b'sd_deadline').hexdigest()]['deadline'] = time.time() + poll_seconds
         record.write_text(json.dumps(state))
         self.release.clear()
         self.addCleanup(self.release.set)
         start = time.monotonic()
-        result = self.request({**query, 'timeout_seconds': 3}, str(record))
+        result = self.request({**query, 'timeout_seconds': 8}, str(record))
         self.release.set()
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(time.monotonic() - start, poll_seconds + 1.5)
         self.assertNotEqual(result['status'], 'ok')
+        self.assertEqual(len(self.calls), 2)
+        exchange = json.loads(record.read_text())['exchanges'][-1]
+        self.assertEqual(exchange['failure_kind'], 'timeout')
+        self.assertGreater(exchange['timeout_ms'], 0)
+        self.assertLessEqual(exchange['timeout_ms'], poll_seconds * 1000)
         resumed = self.request(query, str(record))
         self.assertEqual(resumed['status'], 'poll_budget_exhausted')
         self.assertEqual(len(self.calls), 2)

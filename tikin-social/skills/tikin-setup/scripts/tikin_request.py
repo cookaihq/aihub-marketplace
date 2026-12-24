@@ -17,7 +17,7 @@ import uuid
 import unicodedata
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from request_reporting import DISCORD_LINK_RE, atomic_write, existing_feedback, feedback, now, record_lock, redact, secret_values, upstream_fields
 from regression import GateError, GUARD_HEADER, Regression
@@ -53,7 +53,11 @@ NON_RETRYABLE_400_CODES = (
     | PERMANENT_ERRORS['balance']
     | (PERMANENT_ERRORS['parameters'] - {'400'})
 )
-URL_EXTRACT_RE = re.compile(r'https?://[^\s\u3000-\u303f\u4e00-\u9fff\u3400-\u4dbf\uff00-\uffef<>"\'`]+', re.I)
+# Chinese text often surrounds a shared link. A query value itself may contain
+# unescaped Chinese characters followed by more fields, including xsec_token.
+URL_EXTRACT_RE = re.compile(
+    r'https?://[^\s?\u3000-\u303f\u4e00-\u9fff\u3400-\u4dbf\uff00-\uffef\u2018\u2019\u201c\u201d<>"\'`]+'
+    r'(?:\?[^\s\u3000-\u303f\uff00-\uffef\u2018\u2019\u201c\u201d<>"\'`]*)?', re.I)
 URL_TRAILING_PUNCT = '。，、！？；：）》】"\'`'
 URL_FIELDS = frozenset(('share_text', 'share_url', 'url'))
 OPTIONAL_LOCATOR_FIELDS = frozenset((
@@ -78,6 +82,34 @@ def _extract_clean_url(text: str) -> str:
     if not has_surrounding and candidate == stripped:
         return text
     return candidate
+
+
+def _note_token_values(path, query, body):
+    """Protect exactly the supplied note tokens and their URL-encoded echoes."""
+    if not path.startswith('/api/v1/xiaohongshu/'):
+        return []
+    fields = [*parse_qsl(urlsplit(path).query), *query.items()]
+    if isinstance(body, dict):
+        fields.extend(body.items())
+    tokens = set()
+    for name, value in fields:
+        if not isinstance(value, str):
+            continue
+        if name.lower() == 'xsec_token':
+            tokens.add(value)
+        elif name in URL_FIELDS:
+            # Reuse the wire parser so punctuation outside the URL is never part of a token.
+            link = _extract_clean_url(value)
+            for pair in link.partition('?')[2].partition('#')[0].split('&'):
+                key, _, raw = pair.partition('=')
+                if unquote_plus(key).lower() == 'xsec_token':
+                    tokens.add(raw)
+    spellings = set()
+    for token in tokens:
+        for item in (token, unquote(token), unquote_plus(token)):
+            if item.strip():
+                spellings.update((item, quote(item, safe=''), quote_plus(item, safe='')))
+    return sorted(spellings, key=len, reverse=True)
 
 
 def normalize_v1_payload(payload: Any, required_names: set[str] | frozenset[str] = frozenset()) -> Any:
@@ -159,14 +191,12 @@ def result_data(value, key, depth=0):
     return value
 
 
-# An online catalog may introduce unified lookup before the installed bundle.
-# Neither name makes an operation available without a verified catalog entry.
-SINGLE_NOTE_PATHS = {'/api/v1/xiaohongshu/web_v3/fetch_note_detail', '/api/v1/xiaohongshu/app_v2/get_note_detail'}
+WEB_NOTE_DETAIL = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
 
 
 def note_unavailable(body, path):
     """Only inspect known single-note envelopes, never arbitrary posts or batch members."""
-    if path not in SINGLE_NOTE_PATHS:
+    if path != WEB_NOTE_DETAIL:
         return False
     for _ in range(2):
         body = body.get('data') if isinstance(body, dict) else None
@@ -177,11 +207,25 @@ def note_unavailable(body, path):
     return False
 
 
+def lookup_error(body, path):
+    """Recognize accepted lookups with no usable result, without copying private input."""
+    if note_unavailable(body, path):
+        return {'code': 'note_unavailable',
+                'message': 'The note is unavailable. Check the record and charges before another request.'}
+    if (path == '/api/v1/linkedin/web_v2/get_user_profile' and isinstance(body, dict)
+            and body.get('code') in (200, '200')):
+        data = body.get('data')
+        if (isinstance(data, dict) and set(data) == {'error', 'error_code', 'input'}
+                and (data['error'] or data['error_code'] not in (None, 0, '0', ''))):
+            return {'code': 'profile_unavailable',
+                    'message': 'The profile is unavailable. Check the full public profile URL and charges first.'}
+    return None
+
+
 def public_result(body, key, failed, path=''):
     """Project only recognized error positions; business data and signed URLs stay usable."""
-    if failed and note_unavailable(body, path):
-        return {'error': {'code': 'note_unavailable',
-                          'message': 'The note is unavailable. Check the record and charges before another request.'}}
+    if failed and (error := lookup_error(body, path)):
+        return {'error': error}
     clean = result_data(body, key)
     if not failed:
         return clean
@@ -251,8 +295,8 @@ def business_error(body, path=''):
         code_ok = code in success_codes or (str(code).isdigit() and 200 <= int(str(code)) < 300)
     if body.get('success') is False or not code_ok:
         return {'code': code, 'message': body.get('message') or body.get('msg')}, None
-    if note_unavailable(body, path):
-        return {'code': 'note_unavailable', 'message': 'The note is unavailable.'}, None
+    if error := lookup_error(body, path):
+        return error, None
     return None, None
 
 
@@ -272,12 +316,12 @@ def billing_estimate(price, status, body, failed, not_sent=False, *, path='', ca
         basis, estimate = 'not_sent' if not_sent else 'uncharged', 0
     elif charged is True or not failed:
         basis, estimate = 'reported_charged' if charged is True else 'success', price
-    elif (status is not None and 200 <= status < 300 and note_unavailable(body, path)
+    elif (status is not None and 200 <= status < 300 and lookup_error(body, path)
           and business_error(body)[0] is None):
-        # The service accepted a single-note request, even if the note was inaccessible.
+        # The service accepted the lookup, even though the resource was unavailable.
         basis, estimate = 'accepted_with_error', price
     elif status in (400, 401, 402, 403, 404, 422, 429) or (
-            not catalog_only_batch and path not in SINGLE_NOTE_PATHS and status is not None and 200 <= status < 300
+            not catalog_only_batch and path != WEB_NOTE_DETAIL and status is not None and 200 <= status < 300
             and business_error(body)[0] is not None):
         basis, estimate = 'rejected', 0
     else:
@@ -429,7 +473,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
     else:
         wire_method, wire_url, wire_body, wire_body_present = method, url, body, body_present
     effective_query = {**(body if isinstance(body, dict) else {}), **query}
-    secrets = [key] + secret_values({'query': query, 'body': body})
+    secrets = [key, *_note_token_values(path, query, body), *secret_values({'query': query, 'body': body})]
     if canonical_path in ('/api/v1/douyin/web/fetch_query_user', '/api/v1/tiktok/ads/get_configure_safety',
                           '/api/v1/tiktok/ads/get_location_list', '/api/v1/tiktok/ads/get_top_ads_filters') and isinstance(body, str) and body:
         secrets.append(body)

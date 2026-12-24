@@ -82,6 +82,8 @@ through this same request entry. Every business attempt, including retries and
 resumption, reserves before sending. An ambiguous paid read is also not retried.
 This opt-in campaign does not impose its allowance on ordinary user requests.
 
+For `note_unavailable` and `profile_unavailable`, the requested record was unavailable even if the gateway returned HTTP 200. Do not export it or retry automatically. With `billing.basis=accepted_with_error`, budget for one call and verify actual usage before trying again. An explicit charge decision takes precedence.
+
 Read `status`, `http_status` and `response` before claiming success. A 2xx JSON envelope with `error`, `success=false`, a failing business `code`, or an asynchronous `status=failed/error` is a failure. Unknown response shapes require the endpoint's normal verification gate; do not infer success merely from a request ID. Preserve usable returned media URLs for the authorized download, but do not paste their signatures into an error report. Final media downloads use the existing bounded downloader and do not resend the data API request.
 
 `request_sha256` and `client_base_url` identify the exact attempted request; keep the

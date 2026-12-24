@@ -720,6 +720,50 @@ def _build_request_file_example(endpoint_spec: dict[str, Any]) -> dict[str, Any]
     return example
 
 
+def _complete_http_url(value: Any) -> bool:
+    if not isinstance(value, str) or any(ch.isspace() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        # Accessing port checks its numeric form and range without contacting the host.
+        return bool(parts.scheme in ('http', 'https') and parts.hostname and parts.port != 0)
+    except ValueError:
+        return False
+
+
+def _valid_creator_filters(value: Any) -> bool:
+    """Xingtu expects serialized filters, including an already serialized field_value."""
+    if not isinstance(value, str):
+        return False
+    try:
+        filters = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(filters, list) and all(
+        isinstance(item, dict) and all(isinstance(item.get(key), str) and item[key].strip()
+                                       for key in ('field_name', 'field_value'))
+        for item in filters
+    )
+
+
+def _request_parameters(endpoint_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expose the CSV rule supplied only in the live room field description."""
+    params = endpoint_spec.get('parameters')
+    if not isinstance(params, list):
+        return []
+    if endpoint_spec.get('path') != '/api/v1/tiktok/web/fetch_batch_check_live_alive':
+        return params
+    for i, field in enumerate(params):
+        if (isinstance(field, dict) and field.get('name') == 'room_ids'
+                and field.get('type') == 'string' and 'maxCsvItems' not in field
+                and field.get('desc_en') == 'Live room ID list separated by commas, up to 50 IDs'
+                and field.get('desc_zh') == '直播间ID列表，用英文逗号分隔，最多支持50个'):
+            rule = {**field, 'maxCsvItems': 50, 'constraints_source': 'catalog_description'}
+            rule.setdefault('pattern', r'^[^\s，、;；|｜]+$')
+            return [*params[:i], rule, *params[i + 1:]]
+    return params
+
+
 def _request_constraints(endpoint_spec: dict[str, Any]) -> dict:
     """Honor the two locator rules documented only in the published endpoint notes."""
     rules = endpoint_spec.get('constraints', {})
@@ -777,7 +821,7 @@ def describe_endpoint(
     ep_id = str(endpoint_spec.get('id') or path.removeprefix('/api/v1/'))
     cat_price = float(endpoint_spec.get('price_usd', 0.0))
     eff_price, price_source, online_enabled, enable_groups = _overlay_price(ep_id, cat_price, loaded)
-    params = endpoint_spec.get('parameters', [])
+    params = _request_parameters(endpoint_spec)
     required_params = [p['name'] for p in params if isinstance(p, dict) and p.get('required')]
 
     result: dict[str, Any] = {
@@ -1197,7 +1241,10 @@ def _validate_value(
             pattern = rule['pattern']
             match = re.fullmatch if pattern.startswith('^') and pattern.endswith('$') else re.search
             if not match(pattern, value):
-                errors.append(f'{label} does not match the required pattern.')
+                if rule.get('constraints_source') == 'catalog_description' and name == 'room_ids':
+                    errors.append(f'{label} requires ASCII commas between room IDs and no whitespace.')
+                else:
+                    errors.append(f'{label} does not match the required pattern.')
         if 'maxCsvItems' in rule:
             parts = value.split(',')
             if len(parts) > rule['maxCsvItems'] or any(not item.strip() for item in parts):
@@ -1257,7 +1304,7 @@ def validate_request_parameters(
     """
     path = str(endpoint_spec.get('path') or spec.get('path', ''))
     body_mode = str(endpoint_spec.get('body_mode', 'none'))
-    params = endpoint_spec.get('parameters') if isinstance(endpoint_spec.get('parameters'), list) else []
+    params = _request_parameters(endpoint_spec)
     body_present = 'body' in spec
     constraints = _request_constraints(endpoint_spec)
     errors: list[str] = []
@@ -1387,6 +1434,16 @@ def validate_request_parameters(
                     and (param.get('type') == 'integer' or re.search(r'(?:^id$|_ids?$|Ids?$)', pname))
                     and (not -(2**53 - 1) <= raw <= 2**53 - 1 or (type(raw) is float and not raw.is_integer()))):
                 errors.append(f"Parameter '{pname}' requires a safe integer or an exact decimal string.")
+                continue
+            if (path == '/api/v1/linkedin/web_v2/get_user_profile' and pname == 'url'
+                    and param.get('desc_en') == 'Full profile URL'):
+                if not _complete_http_url(scope[pname]):
+                    errors.append("Parameter 'url' requires a complete public profile URL with http:// or https://.")
+                    continue
+            if (path == CREATOR_SEARCH and pname == 'extra_filter' and param.get('type') == 'string'
+                    and not _valid_creator_filters(scope[pname])):
+                errors.append("Parameter 'extra_filter' requires a JSON array string. Each entry must contain "
+                              "non-empty field_name and field_value strings.")
                 continue
             _validate_value(pname, scope[pname], param, query_coercible, errors)
 

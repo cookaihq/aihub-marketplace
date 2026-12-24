@@ -312,6 +312,70 @@ class DynamicCatalogTests(unittest.TestCase):
         self.request_cli(spec, record=free['record'], expected_rc=0)
         self.assertEqual(len(self.peer.api_calls), 4)
 
+    def test_profile_error_envelope_is_not_a_billable_success_export(self):
+        path = '/api/v1/linkedin/web_v2/get_user_profile'
+        url = 'https://www.linkedin.com/in/synthetic-profile/'
+        spec = {'method': 'POST', 'path': path, 'side_effects': False, 'body': {'url': url}}
+        data = {'error': 'synthetic-profile-error', 'error_code': 'invalid_input', 'input': url}
+        self.peer.api_responses = [
+            (200, {}, {'code': 200, 'data': data}),
+            (200, {}, {'code': '200', 'data': {**data, 'input': {'url': url}}, 'charged': False}),
+            (200, {}, {'code': 200, 'data': data, 'charged': True}),
+            (200, {}, {'code': 200, 'data': {**data, 'name': 'Synthetic profile'}}),
+        ]
+        for i, (basis, amount) in enumerate([('accepted_with_error', 0.008), ('uncharged', 0),
+                                             ('reported_charged', 0.008)], 1):
+            _, out = self.request_cli(spec, expected_rc=1)
+            self.assertEqual(len(self.peer.api_calls), i)
+            self.assertEqual(out['status'], 'failed')
+            self.assertEqual(out['response']['error']['code'], 'profile_unavailable')
+            self.assertNotIn('synthetic-profile-error', json.dumps(out))
+            self.assertEqual(out['files'], [])
+            self.assertEqual(out['billing'], {'estimated_usd': amount, 'basis': basis, 'unit': 'request'})
+        _, out = self.request_cli(spec, expected_rc=0)
+        self.assertEqual(out['response']['data']['name'], 'Synthetic profile')
+        self.assertEqual(len(out['files']), 1)
+        self.assertEqual(len(self.peer.api_calls), 4)
+
+    def test_share_link_keeps_its_query_and_masks_token_echoes(self):
+        path = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
+        url = 'https://example.org/n?src=链接分享&xsec_token=demo%2Bprotected%3D&xsec_source=share&a=1&a=2'
+        media = 'https://media.example/test.jpg?signature=keep-this&expires=9999999999'
+        data = {'success': True, 'echo': url, 'decoded': 'demo+protected=', 'image': media}
+        self.peer.api_responses = [(200, {}, {'code': 200, 'data': data})]
+        spec = {'method': 'POST', 'path': path, 'side_effects': False,
+                'body': {'share_text': '分享 ' + url + '，请看'}}
+        _, out = self.request_cli(spec, expected_rc=0)
+        self.assertEqual(json.loads(self.peer.api_calls[0][2]), {'share_text': url})
+        record = Path(out['record'])
+        saved = json.loads(record.read_bytes())
+        exported = json.loads(Path(saved['outputs'][0]['path']).read_bytes())
+        for item in [out, saved, exported]:
+            self.assertNotIn('protected', json.dumps(item))
+        self.assertEqual(exported['data']['image'], media)
+        self.assertEqual(out['response']['data']['image'], media)
+
+    def test_note_token_spellings_stay_private_after_link_extraction(self):
+        path = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
+        token = 'demo+protected='
+        encoded = 'demo%2Bprotected%3D'
+        url = 'https://example.org/n?src=链接分享&xsec_token=' + encoded
+        echo = {'success': True, 'raw': encoded, 'decoded': token, 'link': url}
+        self.peer.api_responses = [(200, {}, {'code': 200, 'data': echo})]
+        for spec in [
+            {'path': path, 'body': {'share_text': '分享 ' + url + '！'}},
+            {'path': path, 'body': {'share_text': '\u201c' + url + '\u201d请看'}},
+            {'path': path, 'body': {'note_id': 'test', 'xsec_token': token}},
+            {'path': path + '?xsec_token=' + encoded, 'body': {'note_id': 'test'}},
+            {'path': path, 'query': {'share_text': '分享 ' + url + '】'}},
+        ]:
+            _, out = self.request_cli({'method': 'POST', 'side_effects': False, **spec}, expected_rc=0)
+            record = json.loads(Path(out['record']).read_bytes())
+            exported = json.loads(Path(record['outputs'][0]['path']).read_bytes())
+            for item in [out, record, exported]:
+                self.assertNotIn('protected', json.dumps(item))
+        self.assertEqual(json.loads(self.peer.api_calls[0][2]), {'share_text': url})
+
     def test_accepted_but_unavailable_web_note_is_not_exported_or_retried(self):
         path = '/api/v1/xiaohongshu/web_v3/fetch_note_detail'
         failure = {'success': False, 'code': 300031, 'msg': 'example-internal-message'}

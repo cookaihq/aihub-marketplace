@@ -196,6 +196,8 @@ Sum planned calls × `price_usd` for each operation, including reply pages and f
 
 On Xiaohongshu Web V3 single-note lookups the gateway can accept a request but the note can remain unavailable. Treat `note_unavailable` as a failure even with HTTP 200. The `accepted_with_error` estimate covers one call unless the service reports an explicit charge decision. Check usage before any further attempt.
 
+For `linkedin/web_v2/get_user_profile`, pass the complete public profile URL in `url`. With `code=200`, a `data` object containing only `error`, `error_code` and `input` can still represent a billed failure. On `profile_unavailable`, do not export the error as a profile. Check the URL and actual charge before deciding whether to request it again. The current list price is $0.008 per call.
+
 ## Verification gate
 
 Before claiming success:

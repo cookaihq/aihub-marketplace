@@ -24,6 +24,66 @@ def check(path, body, *, legacy=False):
 
 
 class CatalogParameters(unittest.TestCase):
+    def test_live_room_ids_follow_the_documented_csv_limit(self):
+        name = 'tiktok/web/fetch_batch_check_live_alive'
+        endpoint = SPECS['/api/v1/' + name]
+        before = json.dumps(endpoint)
+        ids = ','.join(str(7530611486784277278 + i) for i in range(50))
+        for legacy in [True, False]:
+            self.assertIsNone(check(name, {'room_ids': ids}, legacy=legacy))
+            for invalid in [ids + ',99', '12,,13', '12, ', ',13', 7530611486784277278]:
+                with self.subTest(legacy=legacy, invalid=invalid):
+                    failure = check(name, {'room_ids': invalid}, legacy=legacy)
+                    self.assertIsNotNone(failure)
+                    self.assertFalse(failure['sent'])
+            for separator in ['，', '、', ';', '；', '|', '｜', ' ', '\t', '\n', '\r\n']:
+                with self.subTest(legacy=legacy, separator=separator):
+                    invalid = (ids + ',99').replace(',', separator)
+                    failure = check(name, {'room_ids': invalid}, legacy=legacy)
+                    self.assertIsNotNone(failure)
+                    self.assertFalse(failure['sent'])
+                    self.assertIn('ASCII comma', ' '.join(failure['errors']))
+                    self.assertNotIn(invalid[:19], ' '.join(failure['errors']))
+        self.assertEqual(tikin_request.normalize_v1_payload({'room_ids': ids})['room_ids'], ids)
+        self.assertEqual(json.dumps(endpoint), before)
+        # An explicit limit in a newer catalog wins over an older field description.
+        future = {**endpoint, 'parameters': [{**endpoint['parameters'][0], 'maxCsvItems': 60}]}
+        self.assertIsNone(check(future, {'room_ids': ids + ',99'}))
+        other = {**endpoint, 'path': '/api/v1/tiktok/web/other'}
+        self.assertIsNone(check(other, {'room_ids': ids + ',99'}))
+        changed = {**endpoint, 'parameters': [{**endpoint['parameters'][0], 'desc_en': 'New room ID format'}]}
+        self.assertIsNone(check(changed, {'room_ids': ids + ',99'}))
+        request = {'body': {}, 'path': endpoint['path'] + '?room_ids=12%0A13'}
+        self.assertFalse(catalog.validate_request_parameters(endpoint, request, {}, {})['sent'])
+
+    def test_profile_url_must_be_complete_before_a_paid_lookup(self):
+        path = 'linkedin/web_v2/get_user_profile'
+        for legacy in (True, False):
+            for value in ['alice', '/in/alice', 'https:///in/alice', 'ftp://example.org/u', 'https://[',
+                          'https://example.org:no/abc', 'https://example.org:65536/abc']:
+                result = check(path, {'url': value}, legacy=legacy)
+                self.assertIsNotNone(result, value)
+                self.assertFalse(result['sent'])
+                self.assertIn('URL', ' '.join(result['errors']))
+            for value in ['https://www.linkedin.com/in/alice/', 'http://example.org/in/alice?ref=test']:
+                self.assertIsNone(check(path, {'url': value}, legacy=legacy))
+
+    def test_profile_lookup_error_is_scoped_to_the_documented_envelope(self):
+        path = '/api/v1/linkedin/web_v2/get_user_profile'
+        data = {'error': 'failed', 'error_code': 'missing', 'input': {'url': 'https://example.org'}}
+        for code in [200, '200']:
+            payload = {'code': code, 'data': data}
+            self.assertEqual(tikin_request.business_error(payload, path)[0]['code'], 'profile_unavailable')
+            self.assertIsNone(tikin_request.business_error(payload, '/api/v1/linkedin/web_v2/get_user_posts')[0])
+        for other in [{**data, 'name': 'Test'}, {**data, 'error': None, 'error_code': 0},
+                      {'error_code': 0}, [data], None]:
+            self.assertIsNone(tikin_request.business_error({'code': 200, 'data': other}, path)[0])
+
+    def test_note_share_link_keeps_query_parameters(self):
+        url = 'https://example.org/n?xsec_token=test%2B%3D&xsec_source=share&a=1&a=2'
+        for text in [url, '分享 ' + url + '，请看', '\u201c' + url + '\u201d请看', '\u2018' + url + '\u2019']:
+            self.assertEqual(tikin_request.normalize_v1_payload({'share_text': text}), {'share_text': url})
+
     def test_offline_search_finds_both_account_spellings(self):
         for term in ['账号信息', '账户信息']:
             rows = catalog.search_endpoints([term], platform='instagram', offline=True)['results']
@@ -143,9 +203,7 @@ class CatalogParameters(unittest.TestCase):
             self.assertIsNone(tikin_request.business_error({'data': payload}, path)[0])
         rejected = {'success': False, 'data': error}
         self.assertIsNone(tikin_request.billing_estimate(0.01, 200, rejected, True, path=path)['estimated_usd'])
-        dynamic = '/api/v1/xiaohongshu/app_v2/get_note_detail'
-        self.assertNotIn(dynamic, SPECS)
-        self.assertTrue(tikin_request.note_unavailable({'data': {'data': error}}, dynamic))
+        self.assertNotIn('/api/v1/xiaohongshu/app_v2/get_note_detail', SPECS)
 
     def test_offline_examples_restore_every_wire_body(self):
         for path, spec in SPECS.items():
@@ -166,6 +224,21 @@ class CatalogParameters(unittest.TestCase):
         for status in [None, 503]:
             self.assertIsNone(estimate(0.01, status, None, True)['estimated_usd'])
         self.assertEqual(estimate(0.01, 400, {'error': {'charged': True}}, True)['estimated_usd'], 0.01)
+
+    def test_creator_filters_require_a_json_array_of_string_pairs(self):
+        name = 'douyin/xingtu_v2/search_creator'
+        pair = {'field_name': 'audience', 'field_value': '["sample"]'}
+        for legacy in (False, True):
+            for value in ['[]', json.dumps([pair]), json.dumps([pair, {**pair, 'field_value': '0'}])]:
+                self.assertIsNone(check(name, {'extra_filter': value}, legacy=legacy))
+            for value in ['not-json', '{}', 'null', '["sample"]', [pair], '[{}]',
+                          json.dumps([{**pair, 'field_name': ' '}]),
+                          json.dumps([{**pair, 'field_value': 1}]),
+                          json.dumps([{**pair, 'field_value': []}])]:
+                invalid = check(name, {'extra_filter': value}, legacy=legacy)
+                self.assertIsNotNone(invalid)
+                self.assertFalse(invalid['sent'])
+                self.assertNotIn('sample', str(invalid['errors']))
 
     def test_confirmed_list_prices(self):
         for price, names in {

@@ -10,7 +10,10 @@ BODY_MODES = ('none', 'object', 'query+object', 'array', 'string', 'string?')
 
 # Guidance only. Never translate paths, values or pagination tokens automatically.
 RETIRED = {
-    '/api/v1/douyin/xingtu/search_kol_v1': '请重新核对 /api/v1/douyin/xingtu/search_kol_v2 的筛选参数。',
+    '/api/v1/douyin/xingtu/search_kol_v1': (
+        '高级搜索 /api/v1/douyin/xingtu/search_kol_v2 暂未通过可用性验证。'
+        '基础达人搜索可评估 /api/v1/douyin/xingtu_v2/search_creator，请先核对筛选条件和返回字段。'
+    ),
     '/api/v1/douyin/xingtu_v2/get_author_daily_link': None,
     '/api/v1/douyin/xingtu_v2/get_author_daily_link_score': None,
     '/api/v1/douyin/xingtu_v2/get_author_touch_distribution': None,
