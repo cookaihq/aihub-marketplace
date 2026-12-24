@@ -234,7 +234,8 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.responses = [(400, {}, RETRYABLE_400)]
         cases = ({'method': 'POST', 'path': '/api/v1/douyin/index/fetch_report_search', 'side_effects': False},
                  {'side_effects': True},
-                 {'path': '/api/v1/youtube/web_v2/get_video_captions', 'side_effects': False})
+                 {'path': '/api/v1/youtube/web_v2/get_video_captions', 'query': {'video_id': 'synthetic'},
+                  'side_effects': False})
         for spec in cases:
             with self.subTest(spec=spec):
                 before = len(self.calls)

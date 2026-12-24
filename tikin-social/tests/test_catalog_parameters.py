@@ -145,6 +145,20 @@ class CatalogParameters(unittest.TestCase):
             self.assertFalse(check('bilibili/web/fetch_video_comments', {'bv_id': 'bv', 'pn': value})['sent'])
         self.assertIsNone(check('bilibili/web/fetch_video_comments', {'bv_id': 'bv', 'pn': '1'}, legacy=True))
 
+    def test_documented_locators_in_caption_and_weibo_notes(self):
+        for name, keys in [('youtube/web_v2/get_video_captions', ['video_id', 'video_url']),
+                           ('weibo/web_v2/fetch_user_info', ['uid', 'custom'])]:
+            path = '/api/v1/' + name
+            described = catalog.describe_endpoint(path, offline=True)
+            self.assertEqual(described['constraints']['any_of'], [keys])
+            for body in [{}, {keys[0]: ' ', keys[1]: None}]:
+                out = check(name, body)
+                self.assertFalse(out['sent'])
+                self.assertEqual(out['constraints'], described['constraints'])
+            for body in [{keys[0]: 'id'}, {keys[1]: 'link'}, {keys[0]: 'id', keys[1]: 'link'}]:
+                self.assertIsNone(check(name, body))
+                self.assertIsNone(check(name, body, legacy=True))
+
     def test_bounds_nested_objects_array_items_and_csv(self):
         spec = {'body_mode': 'object', 'parameters': [
             {'name': 'n', 'type': 'integer', 'exclusiveMinimum': 0, 'maximum': 3},

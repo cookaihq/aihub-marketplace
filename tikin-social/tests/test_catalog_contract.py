@@ -13,7 +13,7 @@ DISCOVERY = ROOT / 'skills/tikin-endpoint-discovery/scripts/tikin-find-endpoint'
 CATALOG_DIR = ROOT / 'skills/tikin-endpoint-discovery/references/catalog'
 INDEX_PATH = CATALOG_DIR / 'index.json'
 PLATFORMS_DIR = CATALOG_DIR / 'platforms'
-EXPECTED_INDEX_SHA256 = '97a44f1f0493d0354f971a6e96a102f175a1a6dc64f5d6216572634bb91e6b5d'
+EXPECTED_INDEX_SHA256 = '3a2132bcd8f19513b38e51e3932bee69ef1628dbf38ffacd347d5e14b2d9a196'
 
 
 class CatalogContractTests(unittest.TestCase):

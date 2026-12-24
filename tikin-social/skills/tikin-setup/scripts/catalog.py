@@ -719,6 +719,18 @@ def _build_request_file_example(endpoint_spec: dict[str, Any]) -> dict[str, Any]
     return example
 
 
+def _request_constraints(endpoint_spec: dict[str, Any]) -> dict:
+    """Honor the two locator rules documented only in the published endpoint notes."""
+    rules = endpoint_spec.get('constraints', {})
+    locators = {
+        CAPTION_CREATE: ['video_id', 'video_url'],
+        '/api/v1/weibo/web_v2/fetch_user_info': ['uid', 'custom'],
+    }.get(endpoint_spec.get('path'))
+    if locators and not rules and set(locators).issubset(p['name'] for p in endpoint_spec.get('parameters', [])):
+        return {'any_of': [locators]}
+    return rules
+
+
 def describe_endpoint(
     path_or_id: str,
     offline: bool = False,
@@ -800,8 +812,10 @@ def describe_endpoint(
             'pricing_version': loaded['pricing_version'],
         },
     }
-    if endpoint_spec.get('constraints'):
-        result['constraints'] = endpoint_spec['constraints']
+    if constraints := _request_constraints(endpoint_spec):
+        result['constraints'] = constraints
+        if not endpoint_spec.get('constraints'):
+            result['constraints_source'] = 'catalog_notes'
     if path == CREATOR_SEARCH:
         result['migration_notice'] = PRICE_TYPE_NOTICE
     example = result['request_file_example']
@@ -1219,6 +1233,7 @@ def validate_request_parameters(
     body_mode = str(endpoint_spec.get('body_mode', 'none'))
     params = endpoint_spec.get('parameters') if isinstance(endpoint_spec.get('parameters'), list) else []
     body_present = 'body' in spec
+    constraints = _request_constraints(endpoint_spec)
     errors: list[str] = []
     missing_required: list[str] = []
 
@@ -1340,7 +1355,7 @@ def validate_request_parameters(
             _validate_value(pname, scope[pname], param, query_coercible, errors)
 
         values = wire_body if body_mode == 'object' else merged_query_and_body
-        _validate_relations(values, endpoint_spec.get('constraints', {}), errors)
+        _validate_relations(values, constraints, errors)
 
     if not errors:
         return None
@@ -1354,7 +1369,7 @@ def validate_request_parameters(
         'body_mode': body_mode,
         'price_usd': endpoint_spec.get('price_usd'),
         'missing_required': missing_required,
-        'constraints': endpoint_spec.get('constraints', {}),
+        'constraints': constraints,
         **({'migration_notice': PRICE_TYPE_NOTICE} if path == CREATOR_SEARCH else {}),
         'errors': errors,
         'required_parameters': required_parameters,

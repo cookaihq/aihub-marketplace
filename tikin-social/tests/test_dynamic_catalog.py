@@ -340,6 +340,16 @@ class DynamicCatalogTests(unittest.TestCase):
                         self.assertIn('>= 1', invalid['errors'][0])
         self.assertEqual(self.peer.api_calls, [])
 
+    def test_caption_submission_requires_a_video_before_creation(self):
+        path = '/api/v1/youtube/web_v2/get_video_captions'
+        for dry in (True, False):
+            _, invalid = self.request_cli({'method': 'POST', 'path': path, 'body': {'format': 'srt'}},
+                                          expected_rc=1, dry_run=dry)
+            self.assertFalse(invalid['sent'])
+            self.assertEqual(invalid['constraints']['any_of'], [['video_id', 'video_url']])
+        self.assertEqual(self.peer.api_calls, [])
+        self.assertFalse((self.root / 'data').exists())
+
     def test_explicit_query_cannot_encode_null_as_an_identifier(self):
         for key in ('unique_id', 'sec_user_id'):
             path = '/api/v1/douyin/xingtu_v2/get_xingtu_kolid_by_' + key

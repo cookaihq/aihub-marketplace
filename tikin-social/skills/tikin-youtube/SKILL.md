@@ -59,7 +59,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Video info by URL | `POST /api/v1/youtube/web_v2/get_video_info_v2` | `video_url` |
 | Download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` |
 | Proxy download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON: `video_id`, `proxy_url`, optional `itags`, `verify_download` |
-| Captions/subtitles | `POST /api/v1/youtube/web_v2/get_video_captions` | `video_id`, `language_code`, `format` |
+| Captions/subtitles | `POST /api/v1/youtube/web_v2/get_video_captions` | Provide `video_id` or `video_url`. Optional `language_code` and `format` |
 | Caption job result | `POST /api/v1/youtube/web_v2/get_video_captions_result` | `job_id`, `format` |
 | Video comments | `POST /api/v1/youtube/web_v2/get_video_comments` | `video_id`, `sort_by`, `continuation_token` |
 | Comment replies | `POST /api/v1/youtube/web_v2/get_video_comment_replies` | `continuation_token` |

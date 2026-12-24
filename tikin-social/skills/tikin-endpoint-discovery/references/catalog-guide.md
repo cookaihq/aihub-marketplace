@@ -15,6 +15,7 @@
 - Bilibili video comments start at `pn=1`. Kuaishou hot-board detail uses the integer `boardId` with default 1.
 - In Douyin Xingtu creator search, `price_type=2` means embedded video and `71` means custom video. The former duration categories 1, 2 (21–60 seconds) and 3 have been removed. Do not convert saved filters. Set the new type when supplying either price bound.
 - Instagram V2 account info takes exactly one of `username` and `user_id`. Xiaohongshu Web V3 note detail takes at least one of `note_id` and `share_text`.
+- YouTube caption creation requires `video_id` or `video_url`. Weibo V2 user lookup requires `uid` or `custom`. Where these requirements appear only in catalog notes, `--describe` identifies the source as `constraints_source=catalog_notes` and the same check runs before submission.
 - For a discontinued operation read its migration hint. Verify the schema, price, pagination and output before making a fresh request. Five retired operations currently have no equivalent.
 
 ### Unified `POST /api/v1/<endpoint>` Modes and Pre-Call Validation

@@ -38,7 +38,7 @@
     "tikin-endpoint-discovery/.python-version": "02e735b3dfe1c32833eb550b7ff8ffa17f5f2bc3fa1e7bae61a8f5a3883ce398",
     "tikin-endpoint-discovery/agents/openai.yaml": "88f62d40d150df11450c331fa91e0440430832adabfd335e352eaca8603d7911",
     "tikin-endpoint-discovery/pyproject.toml": "a67c9752263ba2da18ccc791509d87d26a050fbdef7af92caa10658d13f3a0b0",
-    "tikin-endpoint-discovery/references/catalog/index.json": "97a44f1f0493d0354f971a6e96a102f175a1a6dc64f5d6216572634bb91e6b5d",
+    "tikin-endpoint-discovery/references/catalog/index.json": "3a2132bcd8f19513b38e51e3932bee69ef1628dbf38ffacd347d5e14b2d9a196",
     "tikin-endpoint-discovery/references/catalog/platforms/bilibili.json": "d013273db2836377221ec9dccbac90e20de6521eb5825d327b964d6da1b9029f",
     "tikin-endpoint-discovery/references/catalog/platforms/douyin.json": "d1bc5f4f105b95eb996c9d7cb3e41d2b1d51fda49ddaa02438a7fe1a37f51b90",
     "tikin-endpoint-discovery/references/catalog/platforms/hybrid.json": "4dfaf63a1fc9099df7cdddb31ba450ed6b18fba3afd33bd2d0716e3538701ad6",
@@ -50,7 +50,7 @@
     "tikin-endpoint-discovery/references/catalog/platforms/pipixia.json": "feb48ced505bd0a5873c40a268d11735fe69ffe602cc230995cc15f5f0837fd1",
     "tikin-endpoint-discovery/references/catalog/platforms/reddit.json": "feba4dd134b25bc7f93a7066b40682f2fc414c12c5219c126894843d6fb03bdc",
     "tikin-endpoint-discovery/references/catalog/platforms/telegram.json": "d711dbcf91eb61412b7a7b81947cd6425c2dcde9d1abdca1b264b8e9eddc5332",
-    "tikin-endpoint-discovery/references/catalog/platforms/threads.json": "d553a8c9ac77c4b525a35c6c1391ee14da67b502b5fe09f8d02de9d3dccf5002",
+    "tikin-endpoint-discovery/references/catalog/platforms/threads.json": "ebaad80457e9a5715e55e94a3c74e840a07edc33e73b1b1b70182abca6a5e4e1",
     "tikin-endpoint-discovery/references/catalog/platforms/tiktok.json": "637094e9d28c9fa0bdeefdcdefdabaa5cdd5f8610aef197383c5fe1bfa03fee1",
     "tikin-endpoint-discovery/references/catalog/platforms/toutiao.json": "ad19f025a2fa39c0e631ffcfcfe91d51bc0a43141b6e4bc766bd784591026171",
     "tikin-endpoint-discovery/references/catalog/platforms/twitter.json": "e6fe827e0c56fea66ba767643b50941c09653ec4ddd1d150ac9a66873018a440",
@@ -58,11 +58,11 @@
     "tikin-endpoint-discovery/references/catalog/platforms/wechat_mp.json": "c572e9e80cd0b929c25b417b6bbfa8a12b427f3d9f9488355f4394b5c5f9b258",
     "tikin-endpoint-discovery/references/catalog/platforms/wechat_search.json": "7adb31b5f91675aefcc01c8b76b321f4218fe5bd4e6d7cd3cef695bea03d1eb9",
     "tikin-endpoint-discovery/references/catalog/platforms/weibo.json": "08777dd1bba92113556a082c5e39472b4fb3e9c3e0bcde51bdc5ad377755212a",
-    "tikin-endpoint-discovery/references/catalog/platforms/xiaohongshu.json": "3cb080de004aea32f82924b57409df12389e0e453ddb976b0d7a2dcc191cce97",
+    "tikin-endpoint-discovery/references/catalog/platforms/xiaohongshu.json": "6a5f97cadc1f36d12d2605c1de0245acc8e4a1cd10408f756be83a1bde293e3b",
     "tikin-endpoint-discovery/references/catalog/platforms/xigua.json": "6b1398cb60d0eb231c136129b39449483d07e2fcecb6ef14ef22c3df968fe6b1",
     "tikin-endpoint-discovery/references/catalog/platforms/youtube.json": "3973ebb2ac9aa9b20d6ca3c42ef01afd9751a22a14ed23eb2eaeb52efc59ea1e",
     "tikin-endpoint-discovery/references/catalog/platforms/zhihu.json": "e4775df318df1a108a153dfc02ba3fca451aeeed373e936ad018b2bdff8d918e",
-    "tikin-endpoint-discovery/references/catalog-guide.md": "17cc99fba6ebd580d475b16e339d93daf1f5716a9e6dd14172d4579df4ce5698",
+    "tikin-endpoint-discovery/references/catalog-guide.md": "d453d63589f4b7c171c5bceaedf11652e5a73c2be131d5c4f5b4f516353eba7a",
     "tikin-endpoint-discovery/scripts/tikin-find-endpoint": "6565636860da2f810384c3e009d560512eee3da7fe4344ac1e84c3dadadc583c",
     "tikin-endpoint-discovery/SKILL.md": "a6a100ec031940b89731a73e1d908ac794d1c66169557f218caedd021070fa03",
     "tikin-endpoint-discovery/uv.lock": "df53de186428adca956ebc0a02652e3258acbbe02c6daaab2456d25381907f04",
@@ -87,7 +87,7 @@
     "tikin-setup/references/requests.md": "88470ba91caf9aad31b538d5fbf88bc9fd7f08b6f55545da7f7b27cc37aaf37e",
     "tikin-setup/scripts/_runtime_bootstrap.py": "39cbf518b3f0bd06baec21d11394a0f6e5e7e51395471b7bce1bbcdf752dcf4d",
     "tikin-setup/scripts/async_tasks.py": "acee8c7163dbc44486797641192155926af07ea4bc6d0a31e71fa146f127f9cd",
-    "tikin-setup/scripts/catalog.py": "8b3222dd0058f290b575703a6f34a8f6d15642e949af1fbcab55e1d67d0b76b6",
+    "tikin-setup/scripts/catalog.py": "522897c5b89bb4e0ea4b7b82434d464f3ecd0374ff08bf73030a0eafaa629688",
     "tikin-setup/scripts/catalog_contract.py": "5d217a9325e9939dc313374c96ae0d7bcb130b7708a403ff8c9f43677be7564e",
     "tikin-setup/scripts/config_directories.py": "d2ff627eb97c3fba80f1896b9b01234d8ae4e262c7d93ad1ab2f142b76970c60",
     "tikin-setup/scripts/default_skills/__init__.py": "31146530c953bca8799540a0e0f87ab666c4f8a21f7e152a4b30972b15556e76",
@@ -147,8 +147,8 @@
     "tikin-xiaohongshu/agents/openai.yaml": "42d5adad0c7fa9937c3fab597c9442ff55f58736c6a853654d86084c14f8664b",
     "tikin-xiaohongshu/SKILL.md": "b3f1bd1604eb9dc6fa4f23b4514c53420fcca565e945f674c3f40a10e30dff6e",
     "tikin-youtube/agents/openai.yaml": "31112f8be0d028534f0fb46756b156ec7909fd968fa5d97cd700706026454786",
-    "tikin-youtube/SKILL.md": "574faa1675143db365da12f06d11e9678f0ece8ee0545927e380611a87a6080b"
+    "tikin-youtube/SKILL.md": "b15b7a6bec3098b597a89971391a7199a1281f7a7c1086b67eb1740afa2f7745"
   },
-  "suite_sha256": "d5b2dcf1373b90154097d33d2d1458e67716c3d965f69b586fcaf5d81f8248c2",
-  "index_sha256": "97a44f1f0493d0354f971a6e96a102f175a1a6dc64f5d6216572634bb91e6b5d"
+  "suite_sha256": "4be113997b25b7f3b842dc92f7aedd5e5d81ff7bb9cfadd27cbe89ba92b1ccba",
+  "index_sha256": "3a2132bcd8f19513b38e51e3932bee69ef1628dbf38ffacd347d5e14b2d9a196"
 }
