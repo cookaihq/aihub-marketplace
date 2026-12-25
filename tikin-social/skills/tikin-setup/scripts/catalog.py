@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
@@ -16,10 +17,13 @@ import tempfile
 import time
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from request_reporting import redact, secret_values
+from catalog_contract import (
+    CREATOR_SEARCH, PRICE_TYPE_NOTICE, RETIRED, SAFE_PLATFORM_RE, endpoint_error,
+    shard_matches_index, valid_index, valid_price,
+)
 
 # Preserved workflow constants (imported by async_tasks.py)
 CAPTION_CREATE = '/api/v1/youtube/web_v2/get_video_captions'
@@ -63,12 +67,10 @@ CATALOG_BUDGET_SECONDS = 25.0
 CATALOG_MAX_ATTEMPTS = 3
 CATALOG_BACKOFF_SECONDS = (1.0, 2.0)
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
-USER_AGENT = 'tikin-social/4.5.3'
+USER_AGENT = 'tikin-social/5.0.0'
 
 BUNDLED_CATALOG_DIR = Path(__file__).resolve().parents[2] / 'tikin-endpoint-discovery' / 'references' / 'catalog'
-SAFE_PLATFORM_RE = re.compile(r'^[a-z0-9_]{1,40}$')
-SAFE_SPEC_PATH_RE = re.compile(r'^platforms/[a-z0-9_]{1,40}\.json$')
-INT_STRING_RE = re.compile(r'^[+-]?\d+$')
+INT_STRING_RE = re.compile(r'^-?[0-9]+$')
 FLOAT_STRING_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
 
 _BUNDLED_INDEX_BY_PATH: dict[str, dict[str, Any]] | None = None
@@ -311,50 +313,30 @@ def resolve_pricing_url(api_base_url: str | None = None, index_doc: dict[str, An
     return DEFAULT_PRICING_URL
 
 
-def _is_valid_index(doc: Any) -> bool:
-    return (
-        isinstance(doc, dict)
-        and doc.get('schema_version') == '2.0.0'
-        and isinstance(doc.get('platforms'), list)
-        and len(doc['platforms']) > 0
-        and isinstance(doc.get('endpoints'), list)
-        and len(doc['endpoints']) > 0
-    )
-
-
-def _is_valid_shard(doc: Any, expected_platform: str) -> bool:
-    return (
-        isinstance(doc, dict)
-        and doc.get('schema_version') == '2.0.0'
-        and isinstance(doc.get('platform'), dict)
-        and doc['platform'].get('id') == expected_platform
-        and isinstance(doc.get('endpoints'), dict)
-    )
-
-
-def _read_cached_index(cache_dir: Path) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    idx_path = cache_dir / 'index.json'
-    meta_path = cache_dir / 'index.meta.json'
-    try:
-        raw = idx_path.read_bytes()
-        if len(raw) > MAX_CATALOG_BYTES:
-            return None, None, None
-        doc = json.loads(raw.decode('utf-8'))
-        if not _is_valid_index(doc):
-            return None, None, None
-        sha = _sha256_bytes(raw)
-        meta = _read_json_file(meta_path)
-        etag = meta.get('etag') if isinstance(meta, dict) and isinstance(meta.get('etag'), str) else None
-        return doc, sha, etag
-    except (OSError, ValueError, UnicodeDecodeError):
+def _read_cached_index(cache_dir: Path, binding: dict[str, str]) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    meta = _read_json_file(cache_dir / 'index.meta.json')
+    if not isinstance(meta, dict) or any(meta.get(k) != v for k, v in binding.items()):
         return None, None, None
+    try:
+        raw = (cache_dir / 'index.json').read_bytes()
+        if len(raw) <= MAX_CATALOG_BYTES and _sha256_bytes(raw) == meta.get('sha256'):
+            doc = json.loads(raw.decode('utf-8'))
+            if valid_index(doc):
+                return doc, meta['sha256'], _safe_etag(meta.get('etag'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    return None, None, None
+
+
+def _safe_etag(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r'(?:W/)?"[!#-~]*"', value) else None
 
 
 def _read_bundled_index() -> tuple[dict[str, Any], str]:
     idx_path = BUNDLED_CATALOG_DIR / 'index.json'
     raw = idx_path.read_bytes()
     doc = json.loads(raw.decode('utf-8'))
-    if not _is_valid_index(doc):
+    if not valid_index(doc):
         raise ValueError('bundled fallback catalog index.json is invalid')
     return doc, _sha256_bytes(raw)
 
@@ -370,7 +352,7 @@ def _parse_pricing_doc(doc: Any) -> tuple[dict[str, dict[str, Any]], str | None,
         if not isinstance(name, str) or not name.strip():
             continue
         price = item.get('model_price')
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price < 0:
+        if not valid_price(price):
             continue
         groups = item.get('enable_groups')
         models[name.strip()] = {
@@ -385,9 +367,12 @@ def _parse_pricing_doc(doc: Any) -> tuple[dict[str, dict[str, Any]], str | None,
     return models, (str(version) if isinstance(version, str) else None), group_ratio
 
 
-def _read_cached_pricing(cache_dir: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+def _read_cached_pricing(cache_dir: Path, binding: dict[str, str]) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
     doc = _read_json_file(cache_dir / 'pricing.json')
-    if not isinstance(doc, dict) or not isinstance(doc.get('models'), dict):
+    if (not isinstance(doc, dict) or any(doc.get(k) != v for k, v in binding.items())
+            or not isinstance(doc.get('models'), dict)
+            or any(not isinstance(model, dict) or not valid_price(model.get('price_usd'))
+                   or not isinstance(model.get('enable_groups'), list) for model in doc['models'].values())):
         return None, None
     return doc['models'], doc.get('pricing_version') if isinstance(doc.get('pricing_version'), str) else None
 
@@ -401,39 +386,41 @@ def load_catalog_index(
     """Load global catalog index + optional live pricing overlay along the fallback chain."""
     cdir = default_cache_dir(cache_dir)
     online = should_refresh_online(api_base_url=api_base_url, offline=offline)
-    cached_doc, cached_sha, cached_etag = _read_cached_index(cdir)
+    bundled_doc, bundled_sha = _read_bundled_index()
+    index_url = f'{resolve_catalog_base_url()}/index.json'
+    binding = {'bundle_sha256': bundled_sha, 'source_sha256': _sha256_bytes(index_url.encode())}
+    cached_doc, cached_sha, cached_etag = _read_cached_index(cdir, binding)
 
     index_doc: dict[str, Any] | None = None
     index_sha = ''
     index_source = 'bundled_fallback'
 
     if online:
-        index_url = f'{resolve_catalog_base_url()}/index.json'
         status, resp_headers, raw, _err = fetch_conditional(
             index_url,
             etag=cached_etag if cached_doc is not None else None,
         )
-        if status == 304 and cached_doc is not None and cached_sha is not None:
+        if status == 304 and cached_etag and cached_doc is not None and cached_sha is not None:
             index_doc = cached_doc
             index_sha = cached_sha
             index_source = 'live_304'
             new_etag = resp_headers.get('etag') or cached_etag
             _write_cache_json_atomic(
                 cdir / 'index.meta.json',
-                {'etag': new_etag, 'sha256': cached_sha, 'fetched_at': _utc_now()},
+                {**binding, 'etag': new_etag, 'sha256': cached_sha, 'fetched_at': _utc_now()},
             )
         elif status == 200 and raw:
             try:
                 parsed = json.loads(raw.decode('utf-8'))
-                if _is_valid_index(parsed):
+                if valid_index(parsed):
                     index_doc = parsed
                     index_sha = _sha256_bytes(raw)
                     index_source = 'live_200'
-                    write_cache_bytes_atomic(cdir / 'index.json', raw)
-                    _write_cache_json_atomic(
-                        cdir / 'index.meta.json',
-                        {'etag': resp_headers.get('etag'), 'sha256': index_sha, 'fetched_at': _utc_now()},
-                    )
+                    if write_cache_bytes_atomic(cdir / 'index.json', raw):
+                        _write_cache_json_atomic(
+                            cdir / 'index.meta.json',
+                            {**binding, 'etag': resp_headers.get('etag'), 'sha256': index_sha, 'fetched_at': _utc_now()},
+                        )
             except (ValueError, UnicodeDecodeError):
                 pass
 
@@ -443,16 +430,19 @@ def load_catalog_index(
             index_sha = cached_sha
             index_source = 'cache'
         else:
-            index_doc, index_sha = _read_bundled_index()
+            index_doc, index_sha = bundled_doc, bundled_sha
             index_source = 'bundled_fallback'
 
     pricing_models: dict[str, dict[str, Any]] | None = None
     pricing_version: str | None = None
     pricing_source = 'catalog'
 
-    if fetch_pricing:
+    # Only a catalog explicitly opting into live pricing can read or populate a price overlay.
+    pricing_mode = index_doc['service']['pricing_mode']
+    if fetch_pricing and pricing_mode == 'live':
+        pricing_url = resolve_pricing_url(api_base_url=api_base_url, index_doc=index_doc)
+        price_binding = {**binding, 'index_sha256': index_sha, 'pricing_url_sha256': _sha256_bytes(pricing_url.encode())}
         if online:
-            pricing_url = resolve_pricing_url(api_base_url=api_base_url, index_doc=index_doc)
             p_status, _p_headers, p_raw, _p_err = fetch_conditional(pricing_url)
             if p_status == 200 and p_raw:
                 try:
@@ -465,6 +455,7 @@ def load_catalog_index(
                     _write_cache_json_atomic(
                         cdir / 'pricing.json',
                         {
+                            **price_binding,
                             'fetched_at': _utc_now(),
                             'pricing_version': pricing_version,
                             'group_ratio': group_ratio,
@@ -472,7 +463,7 @@ def load_catalog_index(
                         },
                     )
         if pricing_models is None:
-            cached_pricing, cached_pver = _read_cached_pricing(cdir)
+            cached_pricing, cached_pver = _read_cached_pricing(cdir, price_binding)
             if cached_pricing is not None:
                 pricing_models = cached_pricing
                 pricing_version = cached_pver
@@ -490,6 +481,8 @@ def load_catalog_index(
 
     return {
         'index': index_doc,
+        **binding,
+        'pricing_mode': pricing_mode,
         'index_sha256': index_sha,
         'index_source': index_source,
         'pricing_models': pricing_models,
@@ -502,36 +495,14 @@ def load_catalog_index(
     }
 
 
-def _read_cached_shard(cache_dir: Path, platform: str) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    shard_path = cache_dir / 'platforms' / f'{platform}.json'
-    meta_path = cache_dir / 'platforms' / f'{platform}.meta.json'
+def _matching_shard(raw: bytes, platform: str, expected_sha: str, rows: dict[str, dict]) -> dict | None:
+    if len(raw) > MAX_CATALOG_BYTES or _sha256_bytes(raw) != expected_sha:
+        return None
     try:
-        raw = shard_path.read_bytes()
-        if len(raw) > MAX_CATALOG_BYTES:
-            return None, None, None
         doc = json.loads(raw.decode('utf-8'))
-        if not _is_valid_shard(doc, platform):
-            return None, None, None
-        sha = _sha256_bytes(raw)
-        meta = _read_json_file(meta_path)
-        etag = meta.get('etag') if isinstance(meta, dict) and isinstance(meta.get('etag'), str) else None
-        return doc, sha, etag
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None, None, None
-
-
-def _read_bundled_shard(platform: str) -> tuple[dict[str, Any] | None, str | None]:
-    if not SAFE_PLATFORM_RE.fullmatch(platform):
-        return None, None
-    shard_path = BUNDLED_CATALOG_DIR / 'platforms' / f'{platform}.json'
-    try:
-        raw = shard_path.read_bytes()
-        doc = json.loads(raw.decode('utf-8'))
-        if not _is_valid_shard(doc, platform):
-            return None, None
-        return doc, _sha256_bytes(raw)
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None, None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return doc if shard_matches_index(doc, platform, rows) else None
 
 
 def load_platform_shard(
@@ -540,61 +511,48 @@ def load_platform_shard(
     offline: bool = False,
     cache_dir: str | Path | None = None,
 ) -> tuple[dict[str, Any] | None, str, str | None]:
-    """Lazy-load a single platform parameter shard with If-None-Match & spec_sha256 check."""
+    """Use the same raw-byte and contract checks for remote, cached and bundled shards."""
     if not isinstance(platform, str) or not SAFE_PLATFORM_RE.fullmatch(platform):
         return None, 'unavailable', None
-
+    plat_meta = index_result['platforms_by_id'].get(platform)
+    if not plat_meta:
+        return None, 'unavailable', None
+    expected_sha = plat_meta['spec_sha256']
+    spec_path = plat_meta['spec_path']
+    rows = index_result['index_by_path']
     cdir = default_cache_dir(cache_dir if cache_dir is not None else index_result.get('cache_dir'))
-    plat_meta = index_result.get('platforms_by_id', {}).get(platform, {})
-    spec_path = plat_meta.get('spec_path') if isinstance(plat_meta, dict) else None
-    if not isinstance(spec_path, str) or not SAFE_SPEC_PATH_RE.fullmatch(spec_path):
-        spec_path = f'platforms/{platform}.json'
-    expected_sha = plat_meta.get('spec_sha256') if isinstance(plat_meta, dict) else None
-    if not isinstance(expected_sha, str) or not expected_sha:
-        expected_sha = None
+    shard_path = cdir / spec_path
+    meta_path = shard_path.with_suffix('.meta.json')
 
-    cached_doc, cached_sha, cached_etag = _read_cached_shard(cdir, platform)
-    cached_matches = cached_doc is not None and (expected_sha is None or cached_sha == expected_sha)
+    def read_local(path: Path) -> dict | None:
+        try:
+            return _matching_shard(path.read_bytes(), platform, expected_sha, rows)
+        except OSError:
+            return None
 
-    online = bool(index_result.get('online')) and not offline
-    if online:
-        shard_url = f'{resolve_catalog_base_url()}/{spec_path}'
-        status, resp_headers, raw, _err = fetch_conditional(
-            shard_url,
-            etag=cached_etag if (cached_matches and cached_etag) else None,
-        )
-        if status == 304 and cached_matches and cached_doc is not None and cached_sha is not None:
-            new_etag = resp_headers.get('etag') or cached_etag
-            _write_cache_json_atomic(
-                cdir / 'platforms' / f'{platform}.meta.json',
-                {'etag': new_etag, 'sha256': cached_sha, 'fetched_at': _utc_now()},
-            )
-            return cached_doc, 'live_304', cached_sha
+    cached = read_local(shard_path)
+    if index_result['online'] and not offline:
+        url = f'{resolve_catalog_base_url()}/{spec_path}'
+        binding = {'sha256': expected_sha, 'source_sha256': _sha256_bytes(url.encode())}
+        meta = _read_json_file(meta_path)
+        etag = None
+        if cached and isinstance(meta, dict) and all(meta.get(k) == v for k, v in binding.items()):
+            etag = _safe_etag(meta.get('etag'))
+        status, headers, raw, _err = fetch_conditional(url, etag=etag)
+        if status == 304 and cached and etag:
+            return cached, 'live_304', expected_sha
         if status == 200 and raw:
-            actual_sha = _sha256_bytes(raw)
-            if expected_sha is None or actual_sha == expected_sha:
-                try:
-                    parsed = json.loads(raw.decode('utf-8'))
-                except (ValueError, UnicodeDecodeError):
-                    parsed = None
-                if _is_valid_shard(parsed, platform):
-                    write_cache_bytes_atomic(cdir / 'platforms' / f'{platform}.json', raw)
-                    _write_cache_json_atomic(
-                        cdir / 'platforms' / f'{platform}.meta.json',
-                        {'etag': resp_headers.get('etag'), 'sha256': actual_sha, 'fetched_at': _utc_now()},
-                    )
-                    return parsed, 'live_200', actual_sha
-            # Integrity mismatch or invalid JSON: reject without overwriting valid cache.
+            doc = _matching_shard(raw, platform, expected_sha, rows)
+            if doc is not None:
+                if write_cache_bytes_atomic(shard_path, raw):
+                    _write_cache_json_atomic(meta_path, {**binding, 'etag': headers.get('etag'), 'fetched_at': _utc_now()})
+                return doc, 'live_200', expected_sha
 
-    if cached_matches and cached_doc is not None:
-        return cached_doc, 'cache', cached_sha
-
-    bundled_doc, bundled_sha = _read_bundled_shard(platform)
-    if bundled_doc is not None:
-        return bundled_doc, 'bundled_fallback', bundled_sha
-
-    if cached_doc is not None:
-        return cached_doc, 'cache', cached_sha
+    if cached is not None:
+        return cached, 'cache', expected_sha
+    bundled = read_local(BUNDLED_CATALOG_DIR / spec_path)
+    if bundled is not None:
+        return bundled, 'bundled_fallback', expected_sha
     return None, 'unavailable', None
 
 
@@ -652,6 +610,7 @@ def list_platforms(
             'index_sha256': loaded['index_sha256'],
             'index_source': loaded['index_source'],
             'pricing_source': loaded['pricing_source'],
+            'pricing_mode': loaded['pricing_mode'],
             'pricing_version': loaded['pricing_version'],
         },
     }
@@ -686,7 +645,7 @@ def search_endpoints(
         else:
             rows = [r for r in rows if str(r.get('m', '')).upper() == m_upper]
 
-    clean_terms = [t.lower() for t in terms if t.strip()]
+    clean_terms = [t.strip().lower().replace('账号', '账户') for t in terms if t.strip()]
     if clean_terms:
         scored: list[tuple[int, dict[str, Any]]] = []
         for row in rows:
@@ -697,7 +656,7 @@ def search_endpoints(
                 str(row.get('tag', '')),
                 str(row.get('p', '')),
                 ' '.join(str(req) for req in row.get('req', [])),
-            )).lower()
+            )).lower().replace('账号', '账户')
             hits = sum(1 for t in clean_terms if t in hay)
             if hits > 0:
                 scored.append((hits, row))
@@ -728,6 +687,7 @@ def search_endpoints(
             'required': row.get('req', []),
             'param_count': row.get('pc', 0),
             'side_effects': False if _is_verified_read_endpoint(ep_id) else bool(row.get('se', True)),
+            **({'migration_notice': PRICE_TYPE_NOTICE} if row['e'] == CREATOR_SEARCH else {}),
             **({'query_keys': row['qk']} if 'qk' in row else {}),
             **({'workflow': row['wf']} if 'wf' in row else {}),
         })
@@ -742,6 +702,7 @@ def search_endpoints(
             'index_sha256': loaded['index_sha256'],
             'index_source': loaded['index_source'],
             'pricing_source': loaded['pricing_source'],
+            'pricing_mode': loaded['pricing_mode'],
             'pricing_version': loaded['pricing_version'],
         },
     }
@@ -759,6 +720,62 @@ def _build_request_file_example(endpoint_spec: dict[str, Any]) -> dict[str, Any]
     return example
 
 
+def _complete_http_url(value: Any) -> bool:
+    if not isinstance(value, str) or any(ch.isspace() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        # Accessing port checks its numeric form and range without contacting the host.
+        return bool(parts.scheme in ('http', 'https') and parts.hostname and parts.port != 0)
+    except ValueError:
+        return False
+
+
+def _valid_creator_filters(value: Any) -> bool:
+    """Xingtu expects serialized filters, including an already serialized field_value."""
+    if not isinstance(value, str):
+        return False
+    try:
+        filters = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(filters, list) and all(
+        isinstance(item, dict) and all(isinstance(item.get(key), str) and item[key].strip()
+                                       for key in ('field_name', 'field_value'))
+        for item in filters
+    )
+
+
+def _request_parameters(endpoint_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expose the CSV rule supplied only in the live room field description."""
+    params = endpoint_spec.get('parameters')
+    if not isinstance(params, list):
+        return []
+    if endpoint_spec.get('path') != '/api/v1/tiktok/web/fetch_batch_check_live_alive':
+        return params
+    for i, field in enumerate(params):
+        if (isinstance(field, dict) and field.get('name') == 'room_ids'
+                and field.get('type') == 'string' and 'maxCsvItems' not in field
+                and field.get('desc_en') == 'Live room ID list separated by commas, up to 50 IDs'
+                and field.get('desc_zh') == '直播间ID列表，用英文逗号分隔，最多支持50个'):
+            rule = {**field, 'maxCsvItems': 50, 'constraints_source': 'catalog_description'}
+            rule.setdefault('pattern', r'^[^\s，、;；|｜]+$')
+            return [*params[:i], rule, *params[i + 1:]]
+    return params
+
+
+def _request_constraints(endpoint_spec: dict[str, Any]) -> dict:
+    """Honor the two locator rules documented only in the published endpoint notes."""
+    rules = endpoint_spec.get('constraints', {})
+    locators = {
+        CAPTION_CREATE: ['video_id', 'video_url'],
+        '/api/v1/weibo/web_v2/fetch_user_info': ['uid', 'custom'],
+    }.get(endpoint_spec.get('path'))
+    if locators and not rules and set(locators).issubset(p['name'] for p in endpoint_spec.get('parameters', [])):
+        return {'any_of': [locators]}
+    return rules
+
+
 def describe_endpoint(
     path_or_id: str,
     offline: bool = False,
@@ -771,11 +788,11 @@ def describe_endpoint(
     index_doc = loaded['index']
     platform = _extract_platform(path)
 
-    if not platform or platform not in loaded['platforms_by_id']:
+    if path in RETIRED or path not in loaded['index_by_path']:
         return {
             'error': 'operation_not_in_catalog',
             'path': path,
-            'hint': 'Run tikin-find-endpoint "<keywords>" to search active /api/v1/... endpoints.',
+            'hint': endpoint_error(path, False)[1],
             'catalog': {
                 'schema_version': index_doc.get('schema_version'),
                 'spec_version': index_doc.get('spec_version'),
@@ -788,10 +805,10 @@ def describe_endpoint(
     endpoint_spec = shard_doc.get('endpoints', {}).get(path) if isinstance(shard_doc, dict) else None
     if not isinstance(endpoint_spec, dict):
         return {
-            'error': 'operation_not_in_catalog',
+            'error': 'catalog_mismatch',
             'path': path,
             'platform': platform,
-            'hint': f'Run tikin-find-endpoint --platform {platform} to list active endpoints on this platform.',
+            'hint': endpoint_error(path, True)[1],
             'catalog': {
                 'schema_version': index_doc.get('schema_version'),
                 'spec_version': index_doc.get('spec_version'),
@@ -804,7 +821,7 @@ def describe_endpoint(
     ep_id = str(endpoint_spec.get('id') or path.removeprefix('/api/v1/'))
     cat_price = float(endpoint_spec.get('price_usd', 0.0))
     eff_price, price_source, online_enabled, enable_groups = _overlay_price(ep_id, cat_price, loaded)
-    params = endpoint_spec.get('parameters', [])
+    params = _request_parameters(endpoint_spec)
     required_params = [p['name'] for p in params if isinstance(p, dict) and p.get('required')]
 
     result: dict[str, Any] = {
@@ -836,9 +853,20 @@ def describe_endpoint(
             'index_source': loaded['index_source'],
             'shard_source': shard_source,
             'pricing_source': loaded['pricing_source'],
+            'pricing_mode': loaded['pricing_mode'],
             'pricing_version': loaded['pricing_version'],
         },
     }
+    if constraints := _request_constraints(endpoint_spec):
+        result['constraints'] = constraints
+        if not endpoint_spec.get('constraints'):
+            result['constraints_source'] = 'catalog_notes'
+    if path == CREATOR_SEARCH:
+        result['migration_notice'] = PRICE_TYPE_NOTICE
+    example = result['request_file_example']
+    invalid = validate_request_parameters(endpoint_spec, example, example['body'], {})
+    if invalid:
+        result['example_warnings'] = invalid['errors']
     if 'query_keys' in endpoint_spec:
         result['query_keys'] = endpoint_spec['query_keys']
     if 'notes_zh' in endpoint_spec:
@@ -881,6 +909,12 @@ def _lookup_index_entry(path: str, snapshot: dict[str, Any] | None = None) -> di
         if isinstance(index_map, dict) and path in index_map:
             return index_map[path]
     return _offline_index_by_path().get(path)
+
+
+def is_catalog_only_batch(spec: dict[str, Any]) -> bool:
+    """An online list operation may appear before its client-side recovery rules ship."""
+    return (spec['path'] not in _offline_index_by_path()
+            and any(p.get('maxCsvItems') or p.get('maxItems') for p in spec['parameters']))
 
 
 def is_read_operation(path: str, snapshot: dict[str, Any] | None = None) -> bool:
@@ -944,7 +978,7 @@ def prepare_task_catalog(
     cached_endpoints: dict[str, dict[str, Any]] = {}
     live_prices: dict[str, float] = {}
 
-    if platform and platform in loaded['platforms_by_id']:
+    if platform and canonical_path in loaded['index_by_path'] and canonical_path not in RETIRED:
         shard_doc, shard_source, _shard_sha = load_platform_shard(
             platform,
             loaded,
@@ -992,6 +1026,9 @@ def prepare_task_catalog(
         'spec_version': index_doc.get('spec_version'),
         'plugin_catalog_sha256': index_doc.get('plugin_catalog_sha256'),
         'index_sha256': loaded['index_sha256'],
+        'bundle_sha256': loaded['bundle_sha256'],
+        'source_sha256': loaded['source_sha256'],
+        'pricing_mode': loaded['pricing_mode'],
         'index_source': loaded['index_source'],
         'shard_source': shard_source,
         'pricing_source': loaded['pricing_source'],
@@ -1003,10 +1040,6 @@ def prepare_task_catalog(
         'endpoints': cached_endpoints,
     }
 
-    live_enabled_models: set[str] | None = None
-    if isinstance(loaded.get('pricing_models'), dict) and loaded['pricing_source'] == 'live':
-        live_enabled_models = set(loaded['pricing_models'].keys())
-
     return {
         'snapshot': snapshot,
         'endpoint_spec': endpoint_spec,
@@ -1016,7 +1049,6 @@ def prepare_task_catalog(
         'price_source': price_source,
         'online_enabled': online_enabled,
         'online': loaded['online'],
-        'live_enabled_models': live_enabled_models,
         'index_by_path': loaded['index_by_path'],
     }
 
@@ -1027,72 +1059,22 @@ def resolve_from_task_snapshot(
     cache_dir: str | Path | None = None,
     api_base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Reuse an existing task's verified catalog snapshot without repeating metadata HTTP calls."""
-    endpoints = snapshot.setdefault('endpoints', {})
-    live_prices = snapshot.setdefault('live_prices', {})
-    shards_verified = snapshot.setdefault('shards_verified', [])
-    platform_hashes = snapshot.get('platform_hashes') if isinstance(snapshot.get('platform_hashes'), dict) else {}
-
-    endpoint_spec = endpoints.get(canonical_path) if isinstance(endpoints, dict) else None
-    shard_source = 'task_snapshot'
-
-    if endpoint_spec is None:
-        platform = _extract_platform(canonical_path)
-        if platform and platform in platform_hashes:
-            expected_sha = platform_hashes[platform]
-            cdir = default_cache_dir(cache_dir)
-            shard_doc: dict[str, Any] | None = None
-
-            cached_doc, cached_sha, _etag = _read_cached_shard(cdir, platform)
-            if cached_doc is not None and cached_sha == expected_sha:
-                shard_doc = cached_doc
-            else:
-                bundled_doc, bundled_sha = _read_bundled_shard(platform)
-                if bundled_doc is not None and bundled_sha == expected_sha:
-                    shard_doc = bundled_doc
-                elif platform not in shards_verified and should_refresh_online(api_base_url=api_base_url):
-                    # Brand-new platform not yet on disk matching task hash: lazy-load once.
-                    fake_index = {
-                        'online': True,
-                        'cache_dir': str(cdir),
-                        'platforms_by_id': {platform: {'spec_path': f'platforms/{platform}.json', 'spec_sha256': expected_sha}},
-                    }
-                    shard_doc, shard_source, _ = load_platform_shard(platform, fake_index, cache_dir=cdir)
-                elif bundled_doc is not None:
-                    shard_doc = bundled_doc
-
-            if isinstance(shard_doc, dict):
-                if platform not in shards_verified:
-                    shards_verified.append(platform)
-                spec = shard_doc.get('endpoints', {}).get(canonical_path)
-                if isinstance(spec, dict):
-                    endpoint_spec = spec
-                    endpoints[canonical_path] = spec
-                    for sib_path in _workflow_sibling_paths(spec):
-                        sib_spec = shard_doc.get('endpoints', {}).get(sib_path)
-                        if isinstance(sib_spec, dict) and sib_path not in endpoints:
-                            endpoints[sib_path] = sib_spec
-
-    endpoint_price: float | None = None
-    if isinstance(endpoint_spec, dict):
-        ep_id = str(endpoint_spec.get('id') or canonical_path.removeprefix('/api/v1/'))
-        if ep_id in live_prices:
-            endpoint_price = float(live_prices[ep_id])
-        else:
-            endpoint_price = float(endpoint_spec.get('price_usd', 0.0))
-
-    return {
-        'snapshot': snapshot,
-        'endpoint_spec': endpoint_spec,
-        'catalog_source': 'task_snapshot',
-        'shard_source': shard_source,
-        'endpoint_price': endpoint_price,
-        'price_source': snapshot.get('pricing_source', 'catalog'),
-        'online_enabled': None,
-        'online': False,
-        'live_enabled_models': None,
-        'index_by_path': None,
-    }
+    """Read the current local contract. A record is evidence, never an endpoint allowlist."""
+    current = prepare_task_catalog(canonical_path, api_base_url=api_base_url, offline=True, cache_dir=cache_dir)
+    verified = current['snapshot']
+    if all(verified[k] == snapshot.get(k) for k in ('bundle_sha256', 'index_sha256', 'source_sha256')):
+        if current['endpoint_spec'] is not None:
+            # Only reuse a snapshot entry when it agrees with the verified local bytes.
+            saved = snapshot.get('endpoints')
+            if isinstance(saved, dict) and saved.get(canonical_path) == current['endpoint_spec']:
+                current['endpoint_spec'] = saved[canonical_path]
+                current['catalog_source'] = 'task_snapshot'
+                current['shard_source'] = 'task_snapshot'
+            return current
+    # An upgrade, evicted shard or change of origin needs fresh validation before resuming.
+    if should_refresh_online(api_base_url=api_base_url):
+        return prepare_task_catalog(canonical_path, api_base_url=api_base_url, cache_dir=cache_dir)
+    return current
 
 
 def _json_type_name(value: Any) -> str:
@@ -1146,7 +1128,7 @@ def _value_matches_single_type(value: Any, single_type: str, query_coercible: bo
             return False
         inner = t[6:-1].strip()
         return all(
-            item is None or _value_matches_type(item, inner, query_coercible=query_coercible)
+            _value_matches_type(item, inner, query_coercible=query_coercible)
             for item in value
         )
     if t == 'array':
@@ -1162,11 +1144,11 @@ def _value_matches_single_type(value: Any, single_type: str, query_coercible: bo
     if t == 'integer':
         if isinstance(value, int) and not isinstance(value, bool):
             return True
-        if query_coercible and isinstance(value, str) and bool(INT_STRING_RE.fullmatch(value.strip())):
+        if query_coercible and isinstance(value, str) and bool(INT_STRING_RE.fullmatch(value)):
             return True
         return False
     if t == 'number':
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
             return True
         if query_coercible and isinstance(value, str) and bool(FLOAT_STRING_RE.fullmatch(value.strip())):
             return True
@@ -1174,7 +1156,7 @@ def _value_matches_single_type(value: Any, single_type: str, query_coercible: bo
     if t == 'string':
         if isinstance(value, str):
             return True
-        if query_coercible and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        if query_coercible and (type(value) is int or (type(value) is float and math.isfinite(value))):
             return True
         return False
     return True
@@ -1201,10 +1183,112 @@ def _enum_matches(value: Any, allowed: list[Any], query_coercible: bool) -> bool
     return False
 
 
-def _safe_val_repr(name: str, value: Any, secrets: list[str]) -> str:
-    cleaned = redact(value, secrets, key=name)
-    text = repr(cleaned)
-    return text if len(text) <= 80 else text[:77] + '...'
+def _supplied(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return value is not None
+
+
+def _validate_value(
+    name: str, value: Any, rule: dict[str, Any], coercible: bool, errors: list[str],
+) -> None:
+    """Check the submitted shape without modifying user data or echoing field values."""
+    label = f"Parameter '{name}'"
+    ptype = rule.get('type', 'any')
+    if not _value_matches_type(value, ptype, coercible):
+        errors.append(f"{label} expects type '{ptype}', got {_json_type_name(value)}.")
+        return
+    allowed = rule.get('enum')
+    if allowed and not (value == '' and not rule.get('required') and rule.get('default') == ''):
+        values = value if isinstance(value, list) else [value]
+        if any(not _enum_matches(item, allowed, coercible) for item in values):
+            errors.append(f'{label} must be one of {allowed!r}.')
+
+    if coercible and isinstance(value, str) and ptype in ('integer', 'number'):
+        try:
+            value = int(value) if ptype == 'integer' else float(value)
+        except (ValueError, OverflowError):
+            errors.append(f'{label} must be a valid {ptype}.')
+            return
+    elif coercible and ptype == 'string' and type(value) in (int, float):
+        value = str(value)
+
+    if type(value) in (int, float):
+        if isinstance(value, float) and not math.isfinite(value):
+            errors.append(f'{label} must be finite.')
+        for key, op, invalid in (
+            ('minimum', '>=', value < rule.get('minimum', value)),
+            ('maximum', '<=', value > rule.get('maximum', value)),
+            ('exclusiveMinimum', '>', 'exclusiveMinimum' in rule and value <= rule['exclusiveMinimum']),
+            ('exclusiveMaximum', '<', 'exclusiveMaximum' in rule and value >= rule['exclusiveMaximum']),
+        ):
+            if invalid:
+                errors.append(f'{label} must be {op} {rule[key]}.')
+    if isinstance(value, (list, str)):
+        suffix = 'Items' if isinstance(value, list) else 'Length'
+        low, high = rule.get('min' + suffix), rule.get('max' + suffix)
+        if low is not None and len(value) < low:
+            errors.append(f'{label} requires min{suffix}={low}.')
+        if high is not None and len(value) > high:
+            errors.append(f'{label} exceeds max{suffix}={high}.')
+            return
+    if isinstance(value, str):
+        if 'pattern' in rule:
+            # The JSON catalog uses ECMA-262 anchors. A trailing newline
+            # cannot be skipped by a final $ as it can with Python re.search.
+            pattern = rule['pattern']
+            match = re.fullmatch if pattern.startswith('^') and pattern.endswith('$') else re.search
+            if not match(pattern, value):
+                if rule.get('constraints_source') == 'catalog_description' and name == 'room_ids':
+                    errors.append(f'{label} requires ASCII commas between room IDs and no whitespace.')
+                else:
+                    errors.append(f'{label} does not match the required pattern.')
+        if 'maxCsvItems' in rule:
+            parts = value.split(',')
+            if len(parts) > rule['maxCsvItems'] or any(not item.strip() for item in parts):
+                errors.append(f"{label} needs 1–{rule['maxCsvItems']} non-empty comma-separated values.")
+    if isinstance(value, list) and 'items' in rule:
+        note_types = {}
+        for i, item in enumerate(value):
+            if item is None or (isinstance(item, str) and not item.strip()):
+                errors.append(f"{label} item [{i}] cannot be empty.")
+            else:
+                _validate_value(f'{name}[{i}]', item, rule['items'], coercible, errors)
+                if rule.get('consistentNoteTypes') and isinstance(item, dict) and isinstance(item.get('note_id'), str):
+                    ident = item['note_id'].strip()
+                    default = rule['items']['properties']['type'].get('default', 'normal')
+                    kind = item.get('type', default)
+                    if note_types.setdefault(ident, kind) != kind:
+                        errors.append(f"{label} item [{i}] must use the same type for a repeated note_id.")
+    if isinstance(value, dict):
+        for key, nested in rule.get('properties', {}).items():
+            item = value.get(key)
+            if nested.get('required') and not _supplied(item):
+                errors.append(f"Missing required parameter '{name}.{key}'.")
+            elif key in value:
+                _validate_value(f'{name}.{key}', item, nested, False, errors)
+
+
+def _validate_relations(values: Mapping[str, Any], constraints: dict, errors: list[str]) -> None:
+    for lower, upper in constraints.get('ordered_pairs', []):
+        if _supplied(values.get(lower)) and _supplied(values.get(upper)):
+            try:
+                if Decimal(str(values[lower])) > Decimal(str(values[upper])):
+                    errors.append(f"Parameter '{upper}' must be >= '{lower}'.")
+            except (InvalidOperation, ValueError):
+                errors.append(f"Parameters '{lower}' and '{upper}' must be numbers.")
+    for rule, qualifier in [('any_of', 'at least one'), ('exactly_one', 'exactly one')]:
+        for group in constraints.get(rule, []):
+            count = sum(_supplied(values.get(name)) for name in group)
+            if count == 0 or (rule == 'exactly_one' and count != 1):
+                errors.append(f"Provide {qualifier} non-empty parameter from {', '.join(group)}.")
+    for name, required in constraints.get('requires', {}).items():
+        if _supplied(values.get(name)):
+            for key in required:
+                if not _supplied(values.get(key)):
+                    errors.append(f"Parameter '{name}' requires '{key}'.")
 
 
 def validate_request_parameters(
@@ -1218,15 +1302,26 @@ def validate_request_parameters(
 
     Returns None when valid, or an actionable structured error dict with status='invalid_parameters'.
     """
-    all_secrets = list(secrets or []) + secret_values({'query': dict(query_dict), 'body': wire_body})
     path = str(endpoint_spec.get('path') or spec.get('path', ''))
     body_mode = str(endpoint_spec.get('body_mode', 'none'))
-    params = endpoint_spec.get('parameters') if isinstance(endpoint_spec.get('parameters'), list) else []
+    params = _request_parameters(endpoint_spec)
     body_present = 'body' in spec
+    constraints = _request_constraints(endpoint_spec)
     errors: list[str] = []
     missing_required: list[str] = []
 
     url_pairs = parse_qsl(urlsplit(str(spec.get('path', ''))).query, keep_blank_values=True)
+    # Only an explicit body keeps query on the URL. Match the actual wire encoding,
+    # including repeated keys and empty lists omitted by urlencode.
+    if body_present and query_dict:
+        for value in query_dict.values():
+            items = value if isinstance(value, list) else [value]
+            if any(v is None or isinstance(v, (dict, list)) or
+                   (isinstance(v, float) and not math.isfinite(v)) for v in items):
+                errors.append("URL query values must be non-null scalars or flat arrays of non-null scalars.")
+                break
+        else:
+            url_pairs.extend(parse_qsl(urlencode(query_dict, doseq=True), keep_blank_values=True))
     url_query: dict[str, Any] = {}
     for k, v in url_pairs:
         if k in url_query:
@@ -1265,11 +1360,8 @@ def validate_request_parameters(
             if body_param and body_param.get('required') and len(wire_body) == 0:
                 missing_required.append('$body')
                 errors.append(f"Endpoint {path} requires a non-empty JSON array in 'body'.")
-            elif body_param and isinstance(body_param.get('type'), str):
-                if not _value_matches_type(wire_body, body_param['type'], query_coercible=False):
-                    errors.append(
-                        f"Body for {path} must match type '{body_param['type']}', got {_json_type_name(wire_body)}."
-                    )
+            elif body_param:
+                _validate_value('$body', wire_body, body_param, False, errors)
     elif body_mode == 'string':
         if not body_present or not isinstance(wire_body, str):
             errors.append(
@@ -1291,9 +1383,16 @@ def validate_request_parameters(
                 f"(or {{}} / null when omitted), got {_json_type_name(wire_body)}."
             )
 
-    # 2. Field-level required, type, and enum checks for object-shaped modes
+    if body_mode in ('string', 'string?') and isinstance(wire_body, str):
+        body_param = next((p for p in params if p.get('name') == '$body'), None)
+        if body_param:
+            _validate_value('$body', wire_body, body_param, False, errors)
+
+    # Validate the values that reach the service, including query+object endpoints.
     if body_mode in ('none', 'object', 'query+object') and isinstance(wire_body, dict):
-        merged_query_and_body = {**url_query, **query_dict, **wire_body}
+        # A null JSON member is skipped by the gateway and must not shadow a URL value.
+        sources = (url_query, wire_body)
+        merged_query_and_body = {k: v for source in sources for k, v in source.items() if v is not None}
         for param in params:
             if not isinstance(param, dict):
                 continue
@@ -1304,12 +1403,21 @@ def validate_request_parameters(
             if body_mode == 'none' or (body_mode == 'query+object' and location == 'query'):
                 scope = merged_query_and_body
                 query_coercible = True
+                slots = [source[pname] for source in sources if source.get(pname) is not None]
+                if str(param.get('type', '')).startswith('array'):
+                    if pname in url_query:
+                        scope[pname] = [v for slot in slots for v in (slot if isinstance(slot, list) else [slot])]
+                elif len(slots) > 1 or isinstance(url_query.get(pname), list):
+                    errors.append(f"Supply parameter '{pname}' only once across URL, query and body.")
+                    continue
             else:
                 scope = wire_body
-                query_coercible = not body_present
+                # A legacy query becomes a JSON object. Array members retain
+                # their JSON types even if the top-level body was implicit.
+                query_coercible = not body_present and not isinstance(scope.get(pname), list)
 
             is_present = pname in scope and scope[pname] is not None
-            if param.get('required') and not is_present:
+            if param.get('required') and not _supplied(scope.get(pname)):
                 missing_required.append(pname)
                 desc = param.get('desc_zh') or param.get('desc_en') or ''
                 suffix = f' ({desc})' if desc else ''
@@ -1319,29 +1427,28 @@ def validate_request_parameters(
             if not is_present:
                 continue
 
-            value = scope[pname]
-            ptype = str(param.get('type') or 'any')
-            if not _value_matches_type(value, ptype, query_coercible=query_coercible):
-                errors.append(
-                    f"Parameter '{pname}' expects type '{ptype}', got {_json_type_name(value)} "
-                    f"({_safe_val_repr(pname, value, all_secrets)})."
-                )
+            # A JSON number passes through a JavaScript Number before it
+            # becomes a query value. URL parameters already retain the digits.
+            raw = wire_body.get(pname)
+            if (body_mode == 'none' and type(raw) in (int, float)
+                    and (param.get('type') == 'integer' or re.search(r'(?:^id$|_ids?$|Ids?$)', pname))
+                    and (not -(2**53 - 1) <= raw <= 2**53 - 1 or (type(raw) is float and not raw.is_integer()))):
+                errors.append(f"Parameter '{pname}' requires a safe integer or an exact decimal string.")
                 continue
-
-            allowed = param.get('enum')
-            if isinstance(allowed, list) and allowed:
-                if not param.get('required') and value == '' and param.get('default') == '':
+            if (path == '/api/v1/linkedin/web_v2/get_user_profile' and pname == 'url'
+                    and param.get('desc_en') == 'Full profile URL'):
+                if not _complete_http_url(scope[pname]):
+                    errors.append("Parameter 'url' requires a complete public profile URL with http:// or https://.")
                     continue
-                if ptype.startswith('array<') and isinstance(value, list):
-                    invalid_items = [item for item in value if item is not None and not _enum_matches(item, allowed, query_coercible)]
-                    if invalid_items:
-                        errors.append(
-                            f"Parameter '{pname}' contains invalid enum value(s); allowed values: {allowed!r}."
-                        )
-                elif not _enum_matches(value, allowed, query_coercible):
-                    errors.append(
-                        f"Parameter '{pname}' must be one of {allowed!r}, got {_safe_val_repr(pname, value, all_secrets)}."
-                    )
+            if (path == CREATOR_SEARCH and pname == 'extra_filter' and param.get('type') == 'string'
+                    and not _valid_creator_filters(scope[pname])):
+                errors.append("Parameter 'extra_filter' requires a JSON array string. Each entry must contain "
+                              "non-empty field_name and field_value strings.")
+                continue
+            _validate_value(pname, scope[pname], param, query_coercible, errors)
+
+        values = wire_body if body_mode == 'object' else merged_query_and_body
+        _validate_relations(values, constraints, errors)
 
     if not errors:
         return None
@@ -1355,6 +1462,8 @@ def validate_request_parameters(
         'body_mode': body_mode,
         'price_usd': endpoint_spec.get('price_usd'),
         'missing_required': missing_required,
+        'constraints': constraints,
+        **({'migration_notice': PRICE_TYPE_NOTICE} if path == CREATOR_SEARCH else {}),
         'errors': errors,
         'required_parameters': required_parameters,
         'parameters': params,

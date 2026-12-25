@@ -1,25 +1,28 @@
 ## Tikin Dynamic Capability Catalog & Platform Workflow Guide
 
-`tikin-social` uses Tikin's two-tier public capability & parameter catalog together with real-time console pricing, backed by a bundled offline fallback under `skills/tikin-endpoint-discovery/references/catalog/`.
+### Finding the current contract and cost
 
-### Dynamic Catalog Refresh, Caching, and Fallback
+1. Search the [public index](https://tikin.net/catalog/index.json) by platform or keyword. A new online task uses conditional HTTP with `ETag`. A 304 reuses the matching cached bytes.
+2. Run `--describe <path>` to verify the platform file's raw `spec_sha256`, method, parameter count, required fields, body shape and list price against the index. An unmatched shard cannot be used. A retired path returns migration guidance only.
+3. Use `price_usd` for one successful call. When `service.pricing_mode=static`, the helper neither queries console pricing nor applies a cached overlay. Estimate each operation separately, including pages, replies and detail calls. Account usage is authoritative for actual spend.
+4. The public cache lives at `%LOCALAPPDATA%\tikin-social\cache\catalog` on Windows and `${XDG_CACHE_HOME:-~/.cache}/tikin-social/catalog` on macOS/Linux. Override it with `TIKIN_CATALOG_CACHE_DIR`. Offline or unreachable sources use a matching cache and then the bundled catalog. Index bytes must match the saved hash, source and installed bundle. No user key is sent for metadata.
+5. Keep the same `--record` for pagination and status checks. The helper revalidates locally without extra metadata calls when the snapshot still matches. After an upgrade it checks current operations and prices before proceeding. It preserves the original record on a local rejection.
 
-1. **Global index (`GET https://tikin.net/catalog/index.json`)**:
-   - On each new task or standalone `tikin-find-endpoint` run, the helper sends a conditional `If-None-Match` request.
-   - When unchanged, Nginx returns `HTTP 304 Not Modified` (0-byte body) and the local disk cache is reused.
-   - When updated, the helper atomically replaces the cached index file in the OS user cache directory (`%LOCALAPPDATA%\tikin-social\cache\catalog` on Windows, `${XDG_CACHE_HOME:-~/.cache}/tikin-social/catalog` on macOS/Linux) while inheriting default OS directory permissions.
-2. **Real-time pricing overlay (`GET https://console.tikin.net/api/pricing`)**:
-   - Unauthenticated public endpoint returning currently enabled per-call models and live `model_price`.
-   - Bounded timeout and finite retry apply; on network jitter or unavailability, the helper silently degrades to cached pricing or catalog list prices without blocking the business call.
-3. **Per-platform lazy parameter shards (`GET https://tikin.net/catalog/platforms/<platform>.json`)**:
-   - Loaded only when inspecting an endpoint (`tikin-find-endpoint --describe <path>`) or executing/validating a request on that platform.
-   - Uses conditional `If-None-Match` caching and verifies exact byte-level `spec_sha256` against `index.json`. Tampered or mismatched shards are rejected and never overwrite valid cache entries.
-4. **Same-task pagination reuse (`--record`)**:
-   - `tikin-config request` records the verified task catalog snapshot inside `run.json`.
-   - Follow-up pagination and async polling calls passing `--record` reuse that task snapshot with zero metadata/pricing HTTP requests.
-5. **Offline fallback order**:
-   - Remote conditional check → local OS cache directory → bundled `references/catalog/` (`index.json` + 23 platform shards).
-   - Maintainers synchronize the bundled fallback copy from the sibling `tikin-ows/catalog/` directory with `python scripts/sync-fallback-catalog.py --update-distribution`.
+### Parameter and migration checks
+
+`any_of` requires at least one value in each group. `exactly_one` requires one. `requires` maps each supplied field to its dependencies. Read nested `items` and `properties`, including lengths, limits and patterns. Zero and false count as present. Supply real task values for incomplete examples marked by `example_warnings`.
+
+Each `ordered_pairs` entry requires the first value to be at most the second when both are present. Use `maximumDecimal` to read a large integer limit without rounding. A field with `consistentNoteTypes` requires repeated note IDs to use the same type, including the default. Newly listed reads absent from the installed catalog are not automatically replayed after an uncertain submission.
+
+For IDs above `9007199254740991`, use the original decimal string when building a JSON request. Do not convert through a floating-point number. If a previous submission is uncertain, changing between a legacy query and the same POST body cannot make it safe to repeat.
+
+If a batch appears online before the installed version supports its recovery rules, an uncertain submission pauses that operation within the record, including reordered inputs. Keep the record, reconcile the outcome and charges, and check for the client update before continuing. Other operations remain available.
+
+- Bilibili video comments start at `pn=1`. Kuaishou hot-board detail uses the integer `boardId` with default 1.
+- In Douyin Xingtu creator search, `price_type=2` means embedded video and `71` means custom video. The former duration categories 1, 2 (21–60 seconds) and 3 have been removed. Do not convert saved filters. Set the new type when supplying either price bound.
+- Instagram V2 account info takes exactly one of `username` and `user_id`. Xiaohongshu Web V3 note detail takes at least one of `note_id` and `share_text`.
+- YouTube caption creation requires `video_id` or `video_url`. Weibo V2 user lookup requires `uid` or `custom`. Where these requirements appear only in catalog notes, `--describe` identifies the source as `constraints_source=catalog_notes` and the same check runs before submission.
+- For a discontinued operation read its migration hint. Verify the schema, price, pagination and output before making a fresh request. Five retired operations currently have no equivalent.
 
 ### Unified `POST /api/v1/<endpoint>` Modes and Pre-Call Validation
 
@@ -39,7 +42,7 @@ The `--describe` output returns `body_mode`, full `parameters` (`name`, `in`, `t
 | `string` / `string?` | Top-level JSON string `"..."` (or `{}` / `null` when optional `string?` is omitted) | Never wrap an optional Cookie string as `{"cookie": "..."}`. Known raw Cookie string bodies are automatically redacted from local evidence. |
 | `query+object` | JSON object `{...}` (`query_keys` may live either in `query` or flat inside `body`) | E.g. `/api/v1/zhihu/web/fetch_scholar_search_v3` (`query_keys`: `keyword`, `offset`, `limit`). |
 
-Before sending any `/api/v1/*` business call, `tikin-config request` lightly normalizes common input glitches (extracting a clean URL from share copy in `share_text`/`share_url`/`url` and omitting empty-string optional locator keys such as `"note_id": ""` when another non-empty field is supplied) and validates `body_mode`, required parameters, parameter types, and `enum` constraints locally. On mismatch it exits non-zero with `"status": "invalid_parameters"`, `"sent": false`, missing/invalid details, and `request_example` — spending zero balance.
+Before sending any `/api/v1/*` business call, `tikin-config request` lightly normalizes common input glitches (extracting a clean URL from share copy in `share_text`/`share_url`/`url` and omitting empty-string optional locator keys such as `"note_id": ""` when another non-empty field is supplied) and validates the supplied JSON, field constraints and alternative input groups locally. On mismatch it exits non-zero with `"status": "invalid_parameters"`, `"sent": false`, missing/invalid details, and `request_example` — spending zero balance.
 
 ### Retryable Uncharged `HTTP 400` vs. Client Parameter Errors
 
@@ -71,7 +74,7 @@ Before sending any `/api/v1/*` business call, `tikin-config request` lightly nor
 - **Bilibili Huahuo / Web**: Check `--describe` for `upper_mid` vs `mid`. `fetch_dynamic_comments` takes either `dynamic_id` or `oid` (`pagination_str` is a JSON string); `fetch_user_post_videos_v2` uses `pn >= 1` and `1 <= ps <= 100`.
 - **Weibo**: Followers use `page` / `next_page`; following uses returned `since_id` (`timestamp|offset`).
 - **Xiaohongshu PGY**: Strict object bodies; `get_live_blogger_list` carries prior `seed` and `page_num`.
-- **Threads**: Use `search_posts` / `search_profiles_v2` (old top/recent search routes are retired); inspect `--describe` for current pagination behavior.
-- **LinkedIn**: `get_company_posts` pages via `start` (0, 50, ...); `get_user_posts` does not support pagination even if `start`/`pagination_token` appear in optional parameters.
+- **Threads**: Use `search_posts` for posts. For `search_profiles_v2`, keep a non-blank `query` (1–512 characters) constant. While `has_more=true`, copy response `next_cursor` to request `end_cursor`. Deduplicate by `pk` across pages of up to 20. Stop on missing or repeated cursors. The initial result set expires after one hour.
+- **LinkedIn** uses different offsets per operation. For `get_company_posts`, the catalog gives `start=0` for page one and `start=10` for page two. Ignore `pagination_token`. For `search_jobs`, use `start=0` then `start=25`. Stop if the results repeat or the budget runs out. Neither `start` nor `pagination_token` pages through `get_user_posts`. Select the desired posts, comments or reactions with `type`.
 - **WeChat MP (`wechat_mp/v2/fetch_*`)**: The 11 verified read-only `wechat_mp/v2/fetch_*` endpoints (`fetch_account_articles`, `fetch_account_profile`, `fetch_account_services`, `fetch_article_ad`, `fetch_article_comments`, `fetch_article_detail`, `fetch_article_detail_h5`, `fetch_article_stats`, `fetch_article_stats_h5`, `fetch_comment_replies`, `fetch_related_articles`) are marked read-only (`side_effects: false`) and eligible for bounded retries on temporary `fetch_failed` 400/5xx responses. Prefer `wechat_mp/v2/fetch_article_detail_h5` for article details (same `$0.01` price, more stable during batch runs); if sequential calls on `wechat_mp/v2/fetch_article_detail` (~50+ articles) hit consecutive uncharged `400 (fetch_failed)` errors, switch to `wechat_mp/v2/fetch_article_detail_h5` or cool down **60–90 seconds** before retrying.
 - **TikTok Ads**: `get_location_list`, `get_configure_safety`, and `get_top_ads_filters` use `body_mode: "string?"` (pass `{}` when no Cookie is needed, or a raw JSON Cookie string when authorized). `get_top_contents_list` uses a 10-digit Unix timestamp paired with `period_dimension` (`1`=weekly, `3`=daily, `5`=long period).

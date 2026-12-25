@@ -1,8 +1,8 @@
 ---
 name: tikin-youtube
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理 YouTube 链接与数据，获取视频信息、可下载的媒体流链接、字幕、评论与回复及频道资料，执行综合搜索或 Shorts 搜索。用户提供 YouTube 链接或任务针对该平台时使用；覆盖 YouTube Web-V2 接口。
+  version: "4.3.1"
+description: v4.3.1｜通过 Tikin 处理 YouTube 链接与数据，获取视频信息、可下载的媒体流链接、字幕、评论与回复及频道资料，执行综合搜索或 Shorts 搜索。用户提供 YouTube 链接或任务针对该平台时使用；覆盖 YouTube Web-V2 接口。
 ---
 
 # YouTube (via tikin)
@@ -24,7 +24,7 @@ description: v4.3.0｜通过 Tikin 处理 YouTube 链接与数据，获取视频
 Deep coverage of YouTube via the Web-V2 API. Exhaustive endpoints via the
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform youtube`.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -59,7 +59,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Video info by URL | `POST /api/v1/youtube/web_v2/get_video_info_v2` | `video_url` |
 | Download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v2` | `video_id` \| `video_url` |
 | Proxy download streams | `POST /api/v1/youtube/web_v2/get_video_streams_v3` | JSON: `video_id`, `proxy_url`, optional `itags`, `verify_download` |
-| Captions/subtitles | `POST /api/v1/youtube/web_v2/get_video_captions` | `video_id`, `language_code`, `format` |
+| Captions/subtitles | `POST /api/v1/youtube/web_v2/get_video_captions` | Provide `video_id` or `video_url`. Optional `language_code` and `format` |
 | Caption job result | `POST /api/v1/youtube/web_v2/get_video_captions_result` | `job_id`, `format` |
 | Video comments | `POST /api/v1/youtube/web_v2/get_video_comments` | `video_id`, `sort_by`, `continuation_token` |
 | Comment replies | `POST /api/v1/youtube/web_v2/get_video_comment_replies` | `continuation_token` |
@@ -113,7 +113,7 @@ with the existing job instead of creating another one.
 }
 ```
 
-The result query is listed as zero-priced in the catalog; confirm live billing through `/api/pricing` or usage evidence when needed. The shared executor
+Budget $0.008 for a successful caption creation request. The result query is listed at $0. Confirm actual charges using account usage if needed. The shared executor
 marks it read-only, spaces waiting queries by at least 2 seconds, and preserves a
 maximum of 10 query attempts / 60 seconds per job in the same record. Retries count
 toward those limits. On `poll_budget_exhausted`, preserve the job and report waiting;

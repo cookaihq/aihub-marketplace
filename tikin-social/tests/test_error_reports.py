@@ -41,7 +41,9 @@ class ErrorReportTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(owner.payload).encode())
 
-            do_POST = do_GET
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                self.do_GET()
 
             def log_message(self, *args):
                 pass
@@ -54,11 +56,11 @@ class ErrorReportTests(unittest.TestCase):
         self.env = {**os.environ, 'TIKIN_API_KEY': 'synthetic-key-do-not-save',
                     'TIKIN_BASE_URL': f'http://127.0.0.1:{self.server.server_port}'}
 
-    def request(self, record=None, method='GET', task_name='抖音评论分析'):
+    def request(self, record=None, method='GET', task_name='抖音评论分析', keyword='private query'):
         request = self.root / 'request.json'
         request.write_text(json.dumps({'original_request': 'synthetic private user requirement',
-                                      'method': method, 'path': '/api/v1/tiktok/test',
-                                      'query': {'keyword': 'private query', 'blank': '', 'api_key': 'nested-secret'}}), encoding='utf-8')
+                                      'method': method, 'path': '/api/v1/tiktok/app/v3/fetch_general_search_result',
+                                      'query': {'keyword': keyword, 'blank': '', 'api_key': 'nested-secret'}}), encoding='utf-8')
         cmd = [sys.executable, str(SCRIPT), '--skill', 'tikin-tiktok', '--no-global-config',
                'request', '--request-file', str(request)]
         if record:
@@ -119,7 +121,12 @@ class ErrorReportTests(unittest.TestCase):
         self.assertEqual(first['status'], 'submission_unknown')
         self.assertEqual(len(self.calls), 1)
         self.status, self.payload = 200, {'code': 200, 'data': []}
-        queried = self.request(first['record'])
+        # Merely changing the legacy method still submits the same POST JSON.
+        blocked = self.request(first['record'])
+        self.assertEqual(blocked['status'], 'submission_unknown')
+        self.assertFalse(blocked['sent'])
+        self.assertEqual(len(self.calls), 1)
+        queried = self.request(first['record'], keyword='different query')
         self.assertEqual(queried['status'], 'ok')
         repeated = self.request(first['record'], method='POST')
         self.assertEqual(repeated['status'], 'submission_unknown')
@@ -128,7 +135,7 @@ class ErrorReportTests(unittest.TestCase):
     def test_report_write_failure_preserves_the_actual_result_without_resending(self):
         request = self.root / 'write.json'
         request.write_text(json.dumps({'original_request': 'synthetic batch', 'method': 'POST',
-                                       'path': '/api/v1/batch', 'body': ['one']}), encoding='utf-8')
+                                       'path': '/api/v1/tiktok/app/v3/fetch_multi_video', 'body': ['one']}), encoding='utf-8')
         self.status = 503
         with patch.object(tikin_request, 'feedback', side_effect=OSError('synthetic report failure')):
             result = tikin_request.execute(self.env, 'tikin-tiktok', request, output_dir=self.root, task_name='batch-export')
@@ -201,7 +208,7 @@ class ErrorReportTests(unittest.TestCase):
 
     def test_transient_reads_save_first_error_before_retry(self):
         request = self.root / 'read.json'
-        request.write_text(json.dumps({'original_request': 'synthetic read', 'path': '/api/v1/read', 'side_effects': False}), encoding='utf-8')
+        request.write_text(json.dumps({'original_request': 'synthetic read', 'path': '/api/v1/bilibili/app/fetch_bangumi_tab', 'side_effects': False}), encoding='utf-8')
         self.status = 503
         def recover(_):
             reports = list(self.root.glob('*-run-*/error-report.md'))
@@ -218,9 +225,56 @@ class ErrorReportTests(unittest.TestCase):
     def read(self, record=None, **options):
         request = self.root / 'read.json'
         request.write_text(json.dumps({'original_request': '读取这条笔记的正文和图片',
-                                       'path': '/api/v1/read', 'side_effects': False, **options}), encoding='utf-8')
+                                       'path': '/api/v1/bilibili/app/fetch_bangumi_tab', 'side_effects': False, **options}), encoding='utf-8')
         return tikin_request.execute(self.env, 'tikin-xiaohongshu', request, record,
                                      output_dir=self.root, task_name='笔记整理')
+
+    def test_legacy_pending_request_recognizes_json_query_and_url_forms(self):
+        path = '/api/v1/xiaohongshu/app_v2/get_image_note_detail'
+        locator = {'note_id': 'example'}
+        variants = [
+            {'method': 'POST', 'path': path, 'body': locator},
+            {'method': 'GET', 'path': path, 'query': locator},
+            {'method': 'POST', 'path': path + '?note_id=example'},
+            {'method': 'POST', 'path': path, 'body': {}, 'query': locator},
+        ]
+        for index, original in enumerate(variants):
+            self.status = 503
+            first = self.read(**original, side_effects=True)
+            self.assertEqual(first['status'], 'submission_unknown')
+            record = Path(first['record'])
+            state = json.loads(record.read_bytes())
+            state.pop('pending_transmissions')
+            if index % 2:
+                state['pending_write'] = state.pop('pending_writes')[0]
+            record.write_text(json.dumps(state), encoding='utf-8')
+            before = record.read_bytes()
+            self.status, self.payload = 200, {'code': 200, 'data': []}
+            for alternate in variants:
+                with self.subTest(original=original, alternate=alternate):
+                    blocked = self.read(str(record), **alternate, side_effects=True)
+                    self.assertEqual(blocked['status'], 'submission_unknown')
+                    self.assertFalse(blocked['sent'])
+                    self.assertEqual(before, record.read_bytes())
+            self.assertEqual(len(self.calls), index * 2 + 1)
+            other = self.read(str(record), method='POST', path=path, body={'note_id': 'other'}, side_effects=True)
+            self.assertEqual(other['status'], 'ok')
+            self.assertEqual(len(self.calls), index * 2 + 2)
+
+    def test_unsent_attempt_can_resume_after_a_budget_limited_cooldown(self):
+        request = {'method': 'POST', 'side_effects': True}
+        refused = (None, {}, None, ConnectionRefusedError(), None)
+        success = (200, {}, {'data': []}, None, None)
+        with patch.object(tikin_request, 'exchange', side_effect=[refused, success]) as exchange:
+            first = self.read(time_budget_seconds=0.1, **request)
+            self.assertEqual(first['status'], 'cooldown')
+            self.assertEqual(first['billing']['basis'], 'not_sent')
+            state = json.loads(Path(first['record']).read_bytes())
+            self.assertFalse(state['pending_writes'])
+            self.assertFalse(state['pending_transmissions'])
+            resumed = self.read(first['record'], **request)
+            self.assertEqual(resumed['status'], 'ok')
+            self.assertEqual(exchange.call_count, 2)
 
     def test_temporary_json_business_error_recovers_without_a_user_warning(self):
         temporary = (200, {}, {'error': {'code': 'service_unavailable'}}, None, None)

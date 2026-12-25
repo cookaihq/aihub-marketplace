@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "4.4.1"
-description: v4.4.1｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "5.0.0"
+description: v5.0.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -24,7 +24,7 @@ description: v4.4.1｜通过共享请求工具调用 Tikin REST API，并保存�
 Direct HTTP access to all 1,000+ tikin endpoints. Use `tikin-endpoint-discovery` to find the
 right path, then call it here.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm the current `body_mode`, required parameters, enum constraints, live price, Cookie prerequisites, and async task workflow (YouTube captions / LinkedIn tasks). `tikin-config request` validates parameters locally before sending any business HTTP request and reuses the saved `catalog_snapshot` across `--record` pagination calls with zero extra metadata requests.
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to confirm the current `body_mode`, required parameters, constraints, list price per successful call, Cookie prerequisites, and async task workflow (YouTube captions / LinkedIn tasks). `tikin-config request` validates parameters locally before sending any business HTTP request and checks the local contract again on `--record`. Unchanged pages reuse the verified snapshot without metadata HTTP.
 
 ## Runtime gate
 
@@ -54,7 +54,10 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 - **Base URL:** `https://console.tikin.net` (override with `TIKIN_BASE_URL`).
 - **Auth header:** `Authorization: Bearer $TIKIN_API_KEY`.
 - **Path scheme:** `/api/v1/{platform}/{api}/{action}` — e.g. `/api/v1/tiktok/app/v3/fetch_one_video`.
-- **Unified POST wire transport & local pre-call validation for `/api/v1/*`:** `tikin-config request` validates `body_mode`, required parameters, types, and enums against the dynamic catalog (live `tikin.net/catalog` + `/api/pricing`, cached, or bundled fallback) before sending, returning `status: "invalid_parameters"` (`sent: false`) locally on mismatch. Valid `/api/v1/*` calls are sent as `POST` with `Content-Type: application/json`. Prefer `"method": "POST", "body": {...}` (or `{}` when parameterless); for 4.4.0 compatibility, `"method": "GET", "query": {...}` on `body_mode: "none"` / `"query"` endpoints continues to be encoded as the JSON object body on the wire, while `GET /api/usage/token/` stays `GET`.
+- All `/api/v1/*` calls use `POST` and `Content-Type: application/json`. Supply `body`, using `{}` for parameterless operations. Existing GET + query files for `body_mode=none` still become a JSON object. `GET /api/usage/token/` stays GET.
+- Before sending, inspect `constraints`. Supply at least one non-blank value per `any_of` group, exactly one per `exactly_one` group and all dependencies in `requires`. Zero and false count as supplied. Check nested fields, enum, length, numeric, array and pattern limits. Use `--dry-run` to check without a business request.
+- Specify each scalar once across the URL, query and body. Recreate a former Xingtu duration filter only after choosing the current type. To request embedded video, start a fresh POST with `price_type=2` in the body. A legacy query or old task will stop locally.
+- `invalid_parameters` with `sent=false` spends no balance. Complete missing values from the user's input. On `retired_endpoint` explain the migration hint and any price or pagination change. Never forward old input automatically. On `catalog_mismatch` refresh the catalog or repair the installation. A prior record cannot authorize an unknown path.
 
 ## Action — example request files
 
@@ -120,7 +123,7 @@ Paths, methods, and parameters are exactly as returned by `tikin-find-endpoint` 
 | Instagram | `pagination_token` | pass the token from the previous response |
 | YouTube | `continuation_token` | pass to `..._replies` / next-page endpoints |
 | Twitter | `cursor` | from previous timeline response |
-| Threads | `end_cursor` | from previous response |
+| Threads profile search V2 | `end_cursor` | When `has_more=true` copy `next_cursor`, keep `query` unchanged and deduplicate by `pk`. Results expire after one hour. |
 | Xiaohongshu | `cursor` (+ `index`) | |
 
 Loop until the response's `has_more` is false or no next cursor is returned. **Each page is a
@@ -187,8 +190,13 @@ tikin bills per call against your prepaid balance. Check balance/usage anytime:
 }
 ```
 
-Prices vary per endpoint. Cap pagination and estimate a run's cost (pages × per-call price)
-before bulk pulls.
+Sum planned calls × `price_usd` for each operation, including reply pages and follow-up detail calls. In static mode use the verified catalog and do not probe console pricing. The four LinkedIn company-post, user-post, job-detail and job-search calls each cost $0.05 at the current list rate. Check the selected operation again when budgeting. Zero-priced result checks still consume request and polling limits.
+
+`billing.estimated_usd` estimates the current invocation at list rates. After retries, read `attempts`, `known_estimate_usd` and `unknown_attempts` together. Explicitly charged responses stop retries even on a temporary error. Use the usage ledger for actual charges and account multipliers. A missing response or ambiguous failure can leave the estimate null. Preserve the record and reconcile before another paid attempt.
+
+On Xiaohongshu Web V3 single-note lookups the gateway can accept a request but the note can remain unavailable. Treat `note_unavailable` as a failure even with HTTP 200. The `accepted_with_error` estimate covers one call unless the service reports an explicit charge decision. Check usage before any further attempt.
+
+For `linkedin/web_v2/get_user_profile`, pass the complete public profile URL in `url`. With `code=200`, a `data` object containing only `error`, `error_code` and `input` can still represent a billed failure. On `profile_unavailable`, do not export the error as a profile. Check the URL and actual charge before deciding whether to request it again. The current list price is $0.008 per call.
 
 ## Verification gate
 

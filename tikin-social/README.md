@@ -1,4 +1,22 @@
-# tikin Social
+## Tikin Social 5.0.0
+
+本版随包提供 23 个平台、1,018 个接口。升级会保留 API Key、路由设置、历史记录和安装方式。首次使用可以直接把下面这段话发给 Agent。
+
+> 请检查当前会话加载的 Tikin Social 版本，离线查找 Instagram V2 账号信息接口 `fetch_user_about_info`，告诉我需要提供哪个字段和每次的目录单价。只做本地检查，不调用业务接口。
+
+Instagram V2 账号信息按次计 $0.002，`username` 和 `user_id` 只填一个。旧版评论回复优先评估 V2（$0.002），如需使用 V3（$0.008）要重新核对媒体 ID 和分页方式。TikTok 的综合、用户、视频搜索改用 App V3。12 个下线接口不会自动转发，其中 5 个暂无等价替代。可让 Agent 先检查旧任务。
+
+> 请对照当前目录检查这份旧请求，列出失效接口、替代方案、分页变化和预计费用，保留原任务记录，不要实际发送。
+
+**星图筛选有变。** 达人搜索的 `price_type=2` 现指植入视频，原先表示 21～60 秒。定制视频用 `71`。旧时长选项已取消，按价格范围筛选时须明确新类型。
+
+星图高级达人搜索与主页视频列表暂未通过可用性验证。只需基础搜索或近期作品时，可以请 Agent 先比较另外两个接口的筛选条件、覆盖范围和单价。
+
+> 先离线比较星图基础达人搜索和高级搜索，再检查近期作品列表能否覆盖我需要的时间范围。不要直接重放旧请求。
+
+目录价格按请求次数估算。小红书 Web V3 笔记与 LinkedIn 个人资料即使返回 200，也可能已经计费却没有取得内容。请提供完整的新分享链接或公开主页地址，补查前先核对链接和账单。网络中断等结果不明时也要先核对账单。旧版价格缓存不会覆盖当前静态售价。
+
+Windows 原生 Codex CLI 0.178.0 已通过隔离安装、离线检索与合成请求验收。macOS 待验。此次客户端验收未发起真实业务请求。
 
 ## 4.5.3 修复未填写字段切换项目保存位置被阻断（`skill_ui` `3.0.2`）
 
@@ -20,7 +38,7 @@ Windows 原生 159 项自动化行为测试（0 跳过）、结构/清单校验�
 
 ## 4.5.0 动态能力与参数目录及调用前参数校验
 
-端点发现与共享请求工具现已接入 Tikin 两层动态能力与参数目录（轻量索引 `https://tikin.net/catalog/index.json` + 按平台懒加载 `platforms/<platform>.json`）以及实时计费接口 `https://console.tikin.net/api/pricing`，以 `ETag` / `If-None-Match`（`304` 零字节命中）维护用户本地缓存，离线或无外网环境自动静默降级至本地缓存或随包内置的两层 `catalog/`（移除旧版 5.2 MB 冻结 `openapi.json` 及历史差异清单）。
+以下记载 4.5.0 当时采用的双层目录和价格刷新机制。5.0.0 的静态定价与迁移方式见本文开头。
 
 - **调用前本地参数校验**：`tikin-config request` 在创建任务目录和发出业务请求前，按目录契约校验五种 `body_mode`（`none` / `query` / `object` / `query+object` / `array` / `string?`）、必填项、基础类型与枚举值；参数不合法时本地返回 `status: "invalid_parameters"`（`sent: false`），不发送付费请求且对敏感字段脱敏。在线目录可用时同时拦截未启用的未知 `/api/v1/*` 路径。
 - **同任务分页快照复用**：首次任务调用将当前目录快照（`catalog_snapshot`）写入 `run.json`，后续带 `--record` 的分页、状态查询或续跑零额外元数据网络请求，同时继续执行本地参数校验。
@@ -117,9 +135,9 @@ posts, profiles, comments, search results and trends, download media, and analyz
 TikTok, Douyin, Instagram, YouTube, Twitter/X, Threads, Xiaohongshu and more through
 [tikin](https://tikin.net). The `tikin-social` Plugin includes 17 `tikin-*` Skills.
 
-Plugin version: **4.5.0**. `tikin-setup` is **4.5.0**, `tikin-rest-api` is **4.4.0**, the other 14 business Skills are **4.3.0**, and `tikin-endpoint-discovery` is **3.4.0**. All 17 entries support the configuration shortcut and ship as one Plugin.
+Plugin **5.0.0** ships 17 Skills together. The [changelog](CHANGELOG.md) lists individual versions. All keep the configuration shortcut and existing routing preferences.
 
-New API runs require the Agent to supply a concise task name; existing records resume by their saved paths and reuse the saved `catalog_snapshot` without extra metadata HTTP calls. Endpoint discovery and pre-call validation use Tikin's dynamic two-tier catalog (`https://tikin.net/catalog/index.json` + lazy `platforms/<platform>.json`) overlaid with live `https://console.tikin.net/api/pricing`, falling back silently to local cache or the bundled 23-platform / 1,029-endpoint `catalog/` snapshot when offline.
+A new task needs a short name. Resume by the original record path. The helper rechecks current metadata and keeps pending submissions and cooldowns. Unchanged pagination requires no extra metadata calls. The offline catalog covers 23 platforms and 1,018 operations. A retired request stops locally with migration guidance. Check inputs, pagination and price before a new request.
 
 For the 2.0.0 task-directory update on macOS, 119 automated behavior tests, 68 structural checks
 and all 17 official Skill schemas pass. Codex 0.166.0 loads the native test Plugin and
@@ -324,7 +342,11 @@ several accounts into one shared file without choosing which account each Skill 
 
 ## Dynamic capability catalog and request validation
 
-`tikin-endpoint-discovery` and `tikin-config request` refresh Tikin's lightweight `index.json` (`ETag` / `304`) and live `/api/pricing` when online, lazily fetch only the requested platform shard (`platforms/<platform>.json`, verified via `spec_sha256`) into the user public cache (`%LOCALAPPDATA%\tikin-social\cache\catalog` on Windows or `${XDG_CACHE_HOME:-~/.cache}/tikin-social/catalog` on POSIX), and degrade silently to local cache or the bundled fallback `skills/tikin-endpoint-discovery/references/catalog/` when offline. Read the [dynamic catalog and workflow guide](skills/tikin-endpoint-discovery/references/catalog-guide.md) for the five `body_mode` formats, pre-call `invalid_parameters` validation, Cookie prerequisites, asynchronous task workflows (YouTube captions and LinkedIn tasks), and platform pagination limits.
+The client refreshes the [index](https://tikin.net/catalog/index.json) conditionally and verifies the selected platform file against its raw byte hash. Offline searches use a matching cache or the bundled catalog. A missing or mismatched parameter file stops the request. With static pricing the published catalog supplies the price per successful request, including zero-priced operations. The client ignores older price overlays. A final bill depends on actual usage and account terms.
+
+> Check the parameter constraints and estimate the cost of my planned search, including follow-up detail calls. Report any unsupported operations and unknown charges before sending anything.
+
+The [catalog guide](skills/tikin-endpoint-discovery/references/catalog-guide.md) covers input formats, alternatives, validation, pagination and asynchronous tasks.
 
 For YouTube V3, follow the [same-proxy download guide](skills/tikin-setup/references/downloads.md).
 Provide an existing authorized proxy and an explicit JSON exit-check URL; the helper

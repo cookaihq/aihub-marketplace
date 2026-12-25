@@ -73,7 +73,7 @@ def future(value: Any) -> bool:
 
 
 class Regression:
-    def __init__(self, approval_path: str, base: str, key: str, fingerprint: str, side_effects: bool):
+    def __init__(self, approval_path: str, base: str, key: str, fingerprint: str):
         self.approval_path = absolute(str(Path(approval_path).resolve()))
         self.approval_hash = sha(self.approval_path)
         self.approval = read(self.approval_path)
@@ -105,7 +105,8 @@ class Regression:
         op = self.operation
         self.category = op['category']
         require(self.category in ('paid', 'zero', 'local'), 'invalid_category')
-        require(type(op.get('side_effects')) is bool and op['side_effects'] == side_effects, 'unverified_side_effects')
+        require(type(op.get('side_effects')) is bool, 'unverified_side_effects')
+        self.effects_verified = False
         for name in ('max_units', 'upstream_attempts'):
             require(type(op.get(name)) is int and 1 <= op[name] <= 40, 'unverified_multiplicity')
         self.attempts = op['upstream_attempts']
@@ -138,7 +139,13 @@ class Regression:
                 len(self.operation['price_evidence_sha256']) == 64 and
                 self.operation['price_evidence_sha256'] == proof.get('price_evidence_sha256'), 'unverified_price')
 
+    def verify_side_effects(self, side_effects: bool) -> None:
+        """Bind the approval to the selected operation after checking the current catalog."""
+        self.effects_verified = self.operation['side_effects'] is side_effects
+        require(self.effects_verified, 'unverified_side_effects')
+
     def verify_server(self, response: Any) -> None:
+        require(self.effects_verified, 'unverified_side_effects')
         require(isinstance(response, dict), 'server_binding_unproven')
         require(response == {**self.binding_data, 'binding_sha256': self.binding}, 'server_binding_unproven')
 
@@ -156,6 +163,7 @@ class Regression:
         atomic_write(self.path, json.dumps(ledger, ensure_ascii=False, indent=2) + '\n')
 
     def reserve(self, record: Path) -> str:
+        require(self.effects_verified, 'unverified_side_effects')
         self.verify()
         with record_lock(self.path):
             ledger = self.load()

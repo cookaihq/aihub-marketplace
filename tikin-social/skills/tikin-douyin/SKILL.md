@@ -1,8 +1,8 @@
 ---
 name: tikin-douyin
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
 ---
 
 # Douyin / 抖音 (via tikin)
@@ -24,7 +24,7 @@ description: v4.3.0｜通过 Tikin 处理抖音链接与数据，获取视频、
 Deep coverage of Douyin. Exhaustive endpoints via the `tikin-endpoint-discovery` skill:
 `tikin-find-endpoint "<goal>" --platform douyin`.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, Cookie prerequisites, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, Cookie prerequisites, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -74,6 +74,16 @@ The owning-account collection operation is
 `cookie` required in its JSON body. Obtain the authorized account Cookie through
 the existing private configuration workflow; do not echo it or claim a public
 collection ID alone is sufficient. See the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and `--describe` for exact schemas (including `body_mode: "string?"` on `douyin/web/fetch_query_user`).
+
+## Xingtu search and author reports
+
+- The old `xingtu/search_kol_v1` has retired. Availability of advanced search `POST /api/v1/douyin/xingtu/search_kol_v2` ($0.02) is unconfirmed. For basic searches, check whether `xingtu_v2/search_creator` ($0.002) provides the requested filters and result fields. Never redirect a saved search automatically.
+- Advanced search requires `keyword`. Inspect its 25 added filters, including `marketingTarget`, `kolPriceType`, `audienceImage` and `authorList`. Preserve camel case and string types. `followerRange` uses units of 10,000 followers. Separate multiple Chinese `contentTag` labels with ASCII commas.
+- For `POST /api/v1/douyin/xingtu_v2/search_creator`, `price_type=2` selects embedded videos and `71` selects custom videos. The old 21–60 second meaning of 2 has been removed along with duration bands 1 and 3. Ask what video type the user intends when migrating a duration filter. Supply the type with `price_min` or `price_max`, even when a bound is zero.
+- For creator content search, use the exact field `seach_type=3` when selecting `time_range_days`. In `persona_tags`, comma-separated IDs are alternatives and semicolon-separated groups must all match. Send `extra_filter` as a JSON array encoded once as a string. Every entry needs non-empty string values for `field_name` and `field_value`.
+- For `xingtu_v2/get_xingtu_kolid_by_sec_user_id` and `get_xingtu_kolid_by_unique_id`, obtain a non-blank `sec_user_id` or `unique_id` respectively before requesting a conversion.
+- Availability of `POST /api/v1/douyin/xingtu/author_homepage_videos_v1` ($0.02) is unconfirmed. It takes `oAuthorId` and optional `keyword`, `startDate`, `endDate`. For recent videos, check `xingtu_v2/get_author_show_items` ($0.0035) with `o_author_id`. Its filters and coverage differ.
+- No equivalent is confirmed for the retired author daily link, link score, touch distribution or excellent case category calls. Report the gap without substituting a different metric.
 
 ## Example
 

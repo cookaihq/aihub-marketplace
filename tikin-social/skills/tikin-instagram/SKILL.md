@@ -1,8 +1,8 @@
 ---
 name: tikin-instagram
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
 ---
 
 # Instagram (via tikin)
@@ -24,7 +24,7 @@ description: v4.3.0｜通过 Tikin 处理 Instagram 链接与数据，获取用�
 Deep coverage of Instagram via the V2 API. Exhaustive endpoints via the
 `tikin-endpoint-discovery` skill: `tikin-find-endpoint "<goal>" --platform instagram`.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -65,9 +65,14 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Search reels | `POST /api/v1/instagram/v2/search_reels` | `keyword`, `pagination_token` |
 | Search hashtags | `POST /api/v1/instagram/v2/search_hashtags` | `keyword` |
 | Hashtag posts | `POST /api/v1/instagram/v2/fetch_hashtag_posts` | `keyword`, `feed_type`, `pagination_token` |
+| Account information | `POST /api/v1/instagram/v2/fetch_user_about_info` | Exactly one of `username` and `user_id` |
 | Post comments | `POST /api/v1/instagram/v2/fetch_post_comments` | `code_or_url`, `sort_by`, `pagination_token` |
 | Comment replies | `POST /api/v1/instagram/v2/fetch_comment_replies` | `code_or_url`, `comment_id`, `pagination_token` |
 | Shortcode → media id | `POST /api/v1/instagram/v2/shortcode_to_media_id` | `shortcode` |
+
+## Moving from V1
+
+Use V2 for account information and post comments. For replies prefer `v2/fetch_comment_replies` ($0.002) with `code_or_url`, `comment_id` and the returned `pagination_token`. If a media ID workflow requires V3, inspect `POST /api/v1/instagram/v3/get_comment_replies` ($0.008) with `media_id`, `comment_id` and `min_id`. Include each reply page in the budget. Restart pagination with the selected contract and never mix tokens. There is no confirmed replacement for section posts.
 
 ## Changed v3 username lookups
 

@@ -1,8 +1,8 @@
 ---
 name: tikin-tiktok
 metadata:
-  version: "4.3.0"
-description: v4.3.0｜通过 Tikin 处理 TikTok 链接与数据，获取视频、用户资料、作品列表，搜索内容，并查询趋势、广告洞察、创作者分析、评论关键词和商店搜索结果。用户提供 TikTok 链接或任务针对该平台时使用；覆盖 App-V3、Ads、Creator、Analytics 与 Shop 接口。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 处理 TikTok 链接与数据，获取视频、用户资料、作品列表，搜索内容，并查询趋势、广告洞察、创作者分析、评论关键词和商店搜索结果。用户提供 TikTok 链接或任务针对该平台时使用；覆盖 App-V3、Ads、Creator、Analytics 与 Shop 接口。
 ---
 
 # TikTok (via tikin)
@@ -25,7 +25,7 @@ Deep coverage of TikTok. For exhaustive endpoints use `tikin-endpoint-discovery`
 (`tikin-find-endpoint "<goal>" --platform tiktok`). For outcomes (download, analyze a creator,
 trends), hand off to the task skills noted below.
 
-Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, enum constraints, and live pricing. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
+Before constructing a request, read the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and run `tikin-find-endpoint --describe <path>` to inspect the current `body_mode`, required parameters, enum constraints, and the catalog price per successful request. All `/api/v1/*` endpoints transmit via unified `POST` JSON through `tikin-config request` (which validates parameters locally and remains compatible with 4.4.0 `GET` + `query` request files).
 
 ## Runtime gate
 
@@ -50,7 +50,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** App-V3, Ads, Creator, Analytics, Shop-Web. (TikTok-Web is de-scoped — reach it via discovery.)
+This guide covers App V3, Ads, Creator, Analytics and Shop Web. Use discovery for TikTok Web, including live room status.
 
 ## Key endpoints
 
@@ -60,6 +60,7 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Video by share URL | `POST /api/v1/tiktok/app/v3/fetch_one_video_by_share_url` | `share_url` |
 | User profile | `POST /api/v1/tiktok/app/v3/handler_user_profile` | `sec_user_id` \| `unique_id` |
 | User's videos | `POST /api/v1/tiktok/app/v3/fetch_user_post_videos` | `sec_user_id`, `max_cursor`, `count` |
+| General search | `POST /api/v1/tiktok/app/v3/fetch_general_search_result` | `keyword`, `offset`, `count` |
 | Video search | `POST /api/v1/tiktok/app/v3/fetch_video_search_result` | `keyword`, `offset`, `count`, `sort_type`, `publish_time` |
 | User search | `POST /api/v1/tiktok/app/v3/fetch_user_search_result` | `keyword`, `offset`, `count` |
 | Video comments | `POST /api/v1/tiktok/app/v3/fetch_video_comments` | `aweme_id`, `cursor`, `count` |
@@ -71,6 +72,16 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Product detail | `POST /api/v1/tiktok/shop/web/fetch_product_detail_v3` | `product_id`, `region` |
 
 Always inspect `--describe <path>` and the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) before calling Ads, Creator, Analytics, or Shop endpoints — some Ads routes use `body_mode: "string?"` (optional raw string body rather than a JSON object).
+
+## Live room status
+
+Check both prices with `--describe`. At the current rates, `tiktok/web/fetch_check_live_alive` costs $0.002 per `room_id`. A call to `tiktok/web/fetch_batch_check_live_alive` costs $0.05 for up to 50 rooms. For each group, individual calls cost less below 25 rooms and the two options cost the same at 25.
+
+Keep IDs as exact strings. Pass `room_ids` as one string separated by ASCII commas. For each input, match `data.results.data[].room_id_str` before reading `alive`. The numeric `room_id` can lose precision. Ignore result order. Report missing or conflicting matches as unknown and do not automatically repeat a paid lookup.
+
+## Search migration
+
+The three legacy Web searches for general results, users and videos have retired. Choose the matching App V3 search in the table. Start with a non-blank `keyword`, `offset=0` and the desired `count` (default 20). Use only the continuation returned by that operation. Discard old Web cursors, check filters with `--describe` and stop on a repeated or missing continuation. Recalculate page costs. Do not replay a Web request against App V3.
 
 ## Example
 
