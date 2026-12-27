@@ -1,6 +1,20 @@
-## Tikin Social 5.0.0
+## Tikin Social 5.1.0
 
-本版随包提供 23 个平台、1,018 个接口。升级会保留 API Key、路由设置、历史记录和安装方式。首次使用可以直接把下面这段话发给 Agent。
+本版的离线目录覆盖 23 个平台、1,043 个接口。新增的 25 个接口涵盖哔哩哔哩番剧和游戏、抖音播放量、Threads 帖子搜索与详情、Reddit 发现与卡片、微博视频及评论、Instagram 媒体 ID 转换。可以先请 Agent 离线比较费用。
+
+> 我有 23 个不同的抖音作品 ID。请按随包目录比较单查和批量查播放量的费用，给出调用次数。请先不发送请求。
+
+单查每次 $0.001。一次批量请求最多查询 20 个作品，每次 $0.02。20 个一组再单查 3 个，共 4 次请求，预计 $0.023。全部单查也要 $0.023，但需要 23 次请求。批量返回不完整时仍可能按整次计费。播放量不可用时，不能把它当成零参与统计。
+
+> 请按原始输入顺序核对这批已返回的结果，列出成功、重复、明确失败、缺失和无法对应的项目。保留成功结果，只估算必要补查的费用，先不要重试。
+
+需要按时间筛选、精确匹配或翻页时可用 Threads V2，每页 $0.004。先核对每个接口的游标和响应字段。Reddit 的帖子与评论使用不同的 ID 前缀，每批最多 30 条，同类去重后分别查询。
+
+Windows 原生 Codex 已通过隔离安装和离线试跑。macOS 尚待实机验收。
+
+## 从 4.x 升级
+
+5.0.0 调整了静态价格和 12 个旧接口。升级会保留 API Key、路由设置、历史记录和安装方式。首次使用可以直接把下面这段话发给 Agent。
 
 > 请检查当前会话加载的 Tikin Social 版本，离线查找 Instagram V2 账号信息接口 `fetch_user_about_info`，告诉我需要提供哪个字段和每次的目录单价。只做本地检查，不调用业务接口。
 
@@ -135,9 +149,9 @@ posts, profiles, comments, search results and trends, download media, and analyz
 TikTok, Douyin, Instagram, YouTube, Twitter/X, Threads, Xiaohongshu and more through
 [tikin](https://tikin.net). The `tikin-social` Plugin includes 17 `tikin-*` Skills.
 
-Plugin **5.0.0** ships 17 Skills together. The [changelog](CHANGELOG.md) lists individual versions. All keep the configuration shortcut and existing routing preferences.
+Plugin **5.1.0** ships 17 Skills together. The [changelog](CHANGELOG.md) lists individual versions. All keep the configuration shortcut and existing routing preferences.
 
-A new task needs a short name. Resume by the original record path. The helper rechecks current metadata and keeps pending submissions and cooldowns. Unchanged pagination requires no extra metadata calls. The offline catalog covers 23 platforms and 1,018 operations. A retired request stops locally with migration guidance. Check inputs, pagination and price before a new request.
+A new task needs a short name. Resume by the original record path. The helper rechecks current metadata and keeps pending submissions and cooldowns. Unchanged pagination requires no extra metadata calls. The offline catalog covers 23 platforms and 1,043 operations. A retired request stops locally with migration guidance. Check inputs, pagination and price before a new request.
 
 For the 2.0.0 task-directory update on macOS, 119 automated behavior tests, 68 structural checks
 and all 17 official Skill schemas pass. Codex 0.166.0 loads the native test Plugin and

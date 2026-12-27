@@ -1,8 +1,8 @@
 ---
 name: tikin-comments-analysis
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 获取并分析受支持帖子或视频链接下的评论，整理情绪分布、反复出现的话题、热门评论及值得关注的问题和投诉。适用于评论分析、讨论总结，或用户提供社交媒体帖子链接的场景。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 获取并分析受支持帖子或视频链接下的评论，整理情绪分布、反复出现的话题、热门评论及值得关注的问题和投诉。适用于评论分析、讨论总结，或用户提供社交媒体帖子链接的场景。
 ---
 
 # Comments Analysis
@@ -63,6 +63,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 5. **Deliver** a summary with cited example comments.
 
 ## Cost awareness
+
+For Bilibili game replies keep both the game ID and comment number. For episode comments deduplicate pinned and ordinary replies. For Weibo video comments carry the full video object ID and returned cursor. [Reddit compact comment cards](../tikin-endpoint-discovery/references/catalog-guide.md#batch-prices-and-additional-platforms) can omit text needed for sentiment analysis. Check text coverage before using them. Report missing rows separately and avoid treating them as neutral comments.
 
 Estimate comment pages and reply pages separately at their own catalog rates. Add keyword summaries only if needed. Warn for viral posts with huge threads. Check
 balance/usage with

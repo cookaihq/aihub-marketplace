@@ -67,7 +67,7 @@ CATALOG_BUDGET_SECONDS = 25.0
 CATALOG_MAX_ATTEMPTS = 3
 CATALOG_BACKOFF_SECONDS = (1.0, 2.0)
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
-USER_AGENT = 'tikin-social/5.0.0'
+USER_AGENT = 'tikin-social/5.1.0'
 
 BUNDLED_CATALOG_DIR = Path(__file__).resolve().parents[2] / 'tikin-endpoint-discovery' / 'references' / 'catalog'
 INT_STRING_RE = re.compile(r'^-?[0-9]+$')
@@ -747,11 +747,21 @@ def _valid_creator_filters(value: Any) -> bool:
 
 
 def _request_parameters(endpoint_spec: dict[str, Any]) -> list[dict[str, Any]]:
-    """Expose the CSV rule supplied only in the live room field description."""
+    """Add documented ID separators without changing the signed platform shard."""
     params = endpoint_spec.get('parameters')
     if not isinstance(params, list):
         return []
-    if endpoint_spec.get('path') != '/api/v1/tiktok/web/fetch_batch_check_live_alive':
+    path = endpoint_spec.get('path')
+    if path == '/api/v1/douyin/web/fetch_multi_video_play_count':
+        for i, field in enumerate(params):
+            if (isinstance(field, dict) and field.get('name') == 'aweme_ids' and field.get('type') == 'string'
+                    and field.get('maxCsvItems') == 20 and 'pattern' not in field
+                    and '用英文逗号分隔' in str(field.get('desc_zh', ''))):
+                rule = {**field, 'constraints_source': 'catalog_description',
+                        'pattern': r'^[^,\s，、;；|｜]+(?:\s*,\s*[^,\s，、;；|｜]+)*$'}
+                return [*params[:i], rule, *params[i + 1:]]
+        return params
+    if path != '/api/v1/tiktok/web/fetch_batch_check_live_alive':
         return params
     for i, field in enumerate(params):
         if (isinstance(field, dict) and field.get('name') == 'room_ids'
@@ -1241,8 +1251,8 @@ def _validate_value(
             pattern = rule['pattern']
             match = re.fullmatch if pattern.startswith('^') and pattern.endswith('$') else re.search
             if not match(pattern, value):
-                if rule.get('constraints_source') == 'catalog_description' and name == 'room_ids':
-                    errors.append(f'{label} requires ASCII commas between room IDs and no whitespace.')
+                if rule.get('constraints_source') == 'catalog_description' and name in ('room_ids', 'aweme_ids'):
+                    errors.append(f'{label} requires ASCII commas between IDs and no whitespace inside an ID.')
                 else:
                     errors.append(f'{label} does not match the required pattern.')
         if 'maxCsvItems' in rule:
@@ -1435,10 +1445,13 @@ def validate_request_parameters(
                     and (not -(2**53 - 1) <= raw <= 2**53 - 1 or (type(raw) is float and not raw.is_integer()))):
                 errors.append(f"Parameter '{pname}' requires a safe integer or an exact decimal string.")
                 continue
-            if (path == '/api/v1/linkedin/web_v2/get_user_profile' and pname == 'url'
-                    and param.get('desc_en') == 'Full profile URL'):
+            if (pname == 'url' and scope[pname] != '' and (path, param.get('desc_en')) in {
+                ('/api/v1/linkedin/web_v2/get_user_profile', 'Full profile URL'),
+                ('/api/v1/instagram/v1/fetch_media_id_by_url', 'Post URL'),
+                ('/api/v1/threads/web/fetch_post_detail_v4', 'Full post URL'),
+            }):
                 if not _complete_http_url(scope[pname]):
-                    errors.append("Parameter 'url' requires a complete public profile URL with http:// or https://.")
+                    errors.append("Parameter 'url' requires a complete URL with http:// or https://.")
                     continue
             if (path == CREATOR_SEARCH and pname == 'extra_filter' and param.get('type') == 'string'
                     and not _valid_creator_filters(scope[pname])):

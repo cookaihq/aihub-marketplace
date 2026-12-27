@@ -1,8 +1,8 @@
 ---
 name: tikin-social-listening
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 查询受支持社交平台上的品牌或关键词提及，收集帖子、分析情绪、归纳主题并生成附来源的摘要。适用于品牌舆情、关键词监测、社交聆听，或以受支持链接作为查询线索。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 查询受支持社交平台上的品牌或关键词提及，收集帖子、分析情绪、归纳主题并生成附来源的摘要。适用于品牌舆情、关键词监测、社交聆听，或以受支持链接作为查询线索。
 ---
 
 # Social Listening
@@ -64,6 +64,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
    each claim to a source URL), and 2–3 recommendations.
 
 ## Cost awareness — IMPORTANT
+
+For paged Threads posts, use [V2 search](../tikin-twitter-threads/SKILL.md#threads-endpoints) and retain identical filters on subsequent pages. Ten successful pages cost $0.04. X Web search costs $0.003 per page. Check whether each result actually mentions the term.
 
 Sum planned pages × the matching search price for each platform. Include separate profile or detail lookups. For example, ten X Web timeline pages at $0.003 total $0.03. State the call count, cost and coverage limits before running and check balance and usage.
 

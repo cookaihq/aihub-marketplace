@@ -1,8 +1,8 @@
 ---
 name: tikin-competitor-analysis
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 对比多个社交媒体账号的粉丝数、互动率、发布频率、热门内容和增长迹象。适用于账号对比，或用户提供受支持平台的账号主页链接进行竞品分析。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 对比多个社交媒体账号的粉丝数、互动率、发布频率、热门内容和增长迹象。适用于账号对比，或用户提供受支持平台的账号主页链接进行竞品分析。
 ---
 
 # Competitor Analysis
@@ -59,6 +59,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
    strategies; gaps/opportunities.
 
 ## Cost awareness
+
+Use the same eligible fields and time window for every account. For Douyin, quote full groups of 20 play counts at $0.02 and remainders at $0.001 each. Follow [batch results](../tikin-setup/references/requests.md#batch-results), deduplicate across accounts and report the number of usable observations per competitor.
 
 For each account add the profile price, post pages × page price and planned detail calls. Sum across accounts and state the total before running. A LinkedIn profile lists at $0.008 and each posts call at $0.05. Check balance/usage with
 the shared request helper with `method=GET` and `path=/api/usage/token/`.

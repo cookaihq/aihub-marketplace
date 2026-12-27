@@ -1,8 +1,8 @@
 ---
 name: tikin-bulk-data-export
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 批量获取社交媒体帖子、粉丝、搜索结果或评论，支持分页、去重及 CSV、JSON 导出。适用于获取全部帖子、构建数据集、导出数据，或从受支持平台和链接重复拉取大量数据。
 ---
 
 # Bulk Data Export
@@ -63,6 +63,15 @@ balance:
 ```
 
 For each operation multiply its planned successful calls by its own `price_usd`. Include pages, replies and detail lookups. A LinkedIn company or user post request is $0.05 in the current catalog. State the estimated calls, total list price and assumptions and get the user's go-ahead before running. Keep unknown outcomes separate until billing is reconciled.
+
+### Select the operation before splitting the input
+
+Deduplicate stable IDs first and retain input positions. Use [batch results](../tikin-setup/references/requests.md#batch-results) to review the price and incomplete results. Quote each operation at the current catalog price and respect the user's cost cap.
+
+- Douyin play counts cost $0.001 per single lookup or $0.02 per group of up to 20. Prefer full groups for fewer round trips and singles for a remainder. Exclude unavailable metrics from aggregates.
+- For compact Reddit App cards use up to 30 prefixed IDs per request. Keep posts (`t3_`) and comments (`t1_`) separate.
+
+After each batch, keep the original response and `--record`. Save verified rows before any further lookup. Report the first index of each duplicate, failed and missing positions, unresolved matches and unavailable metrics. Check costs before a targeted follow-up. Never reissue the whole selection to recover a subset.
 
 ## Step 2 — Paginate safely
 

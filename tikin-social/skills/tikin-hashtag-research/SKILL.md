@@ -1,8 +1,8 @@
 ---
 name: tikin-hashtag-research
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 研究话题标签或关键词，查询受支持平台的热度指标、热门与最新内容及相关标签。适用于话题标签研究、关联标签查询、内容选题，或用户提供受支持的话题标签链接。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 研究话题标签或关键词，查询受支持平台的热度指标、热门与最新内容及相关标签。适用于话题标签研究、关联标签查询、内容选题，或用户提供受支持的话题标签链接。
 ---
 
 # Hashtag Research
@@ -63,6 +63,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 4. **Recommend** a tag set for the user's niche.
 
 ## Cost awareness
+
+For Threads, use [V2 search](../tikin-twitter-threads/SKILL.md#threads-endpoints) when paging, time bounds or exact matching are required. Count each page at $0.004. Verify literal hashtag presence in the returned post before attributing volume, especially for X results that can match quoted or linked material.
 
 Estimate detail, listing and top-post pages separately at their catalog prices. Count related-tag lookups and warn before deep pulls. Use the shared helper for timeout and retry limits.
 

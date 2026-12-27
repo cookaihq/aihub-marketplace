@@ -225,6 +225,158 @@ class CatalogParameters(unittest.TestCase):
             self.assertIsNone(estimate(0.01, status, None, True)['estimated_usd'])
         self.assertEqual(estimate(0.01, 400, {'error': {'charged': True}}, True)['estimated_usd'], 0.01)
 
+    def test_expansion_exact_paths_and_prices(self):
+        operations = {
+            ('bilibili/web/', 0.001): 'fetch_bangumi_comments fetch_bangumi_detail fetch_game_comment_replies '
+                'fetch_game_comments fetch_game_content fetch_game_detail fetch_game_ranking fetch_game_ranking_types '
+                'fetch_game_test_schedule fetch_related_games search_game_guides search_games',
+            ('douyin/web/', 0.001): 'fetch_video_play_count',
+            ('douyin/web/', 0.02): 'fetch_multi_video_play_count',
+            ('instagram/v1/', 0.001): 'fetch_media_id_by_url',
+            ('reddit/app/', 0.001): 'fetch_explore_feed fetch_generated_comments fetch_generated_posts fetch_topic_feed',
+            ('threads/web/', 0.002): 'fetch_post_detail_v4',
+            ('threads/web/', 0.004): 'search_posts_v2 search_recent_v2 search_top_v2',
+            ('weibo/web_v2/', 0.001): 'fetch_video_comments fetch_video_detail',
+        }
+        added = {'/api/v1/' + prefix + name: price for (prefix, price), names in operations.items()
+                 for name in names.split()}
+        self.assertEqual(len(added), 25)
+        self.assertEqual(sum(len(SPECS[k]['parameters']) for k in added), 66)
+        self.assertAlmostEqual(sum(added.values()), 0.054)
+        for path, price in added.items():
+            self.assertEqual(SPECS[path]['price_usd'], price, path)
+        excluded = {
+            'threads/web/': 'search_recent search_top',
+            'twitter/web_v2/': 'fetch_post_comments fetch_search_timeline fetch_tweet_detail fetch_user_media',
+            'xiaohongshu/app_v2/': 'get_multi_note_detail get_note_detail get_notes_detail_batch',
+            'douyin/xingtu/': 'author_commerce_seed_base_info_v1 author_contract_base_info_v1 '
+                'author_display_status_v1 author_live_statistics_v1 author_live_watch_distribution_v1 '
+                'author_order_experience_v1 author_platform_channel_info_v1 author_side_base_info_v1 author_tags_v1',
+        }
+        for prefix, names in excluded.items():
+            for name in names.split():
+                self.assertNotIn('/api/v1/' + prefix + name, SPECS)
+    def test_bangumi_offset_is_opaque_and_encoded_exactly_once(self):
+        name = 'bilibili/web/fetch_bangumi_comments'
+        example = {'ep_id': 123, 'mode': 2}
+        for offset in ['', '{"offset":""}', json.dumps({'offset': '{"next":"002"}'}),
+                       '{"offset":"' + 'x' * 16371 + '"}']:
+            self.assertIsNone(check(name, {**example, 'pagination_str': offset}))
+        for offset in ['123', 'not-json', '[]', '{}', '{"offset":0}', '{"offset":true}',
+                       '{"offset":null}', '{"offset":"x","offset":"y"}', '{"offset":"x","other":0}',
+                       json.dumps({'offset': 'x' * 16384}), {'offset': 'x'}]:
+            self.assertFalse(check(name, {**example, 'pagination_str': offset})['sent'])
+        desc = catalog.describe_endpoint(name, offline=True)
+        self.assertIn('next_offset', desc['notes_en'])
+        self.assertIn('offset', next(p for p in desc['parameters'] if p['name'] == 'pagination_str')['pattern'])
+
+    def test_exact_game_id_upper_bound_does_not_rewrite_signed_shard(self):
+        maximum = (1 << 63) - 1
+        for op in ('fetch_game_comments', 'fetch_game_comment_replies', 'fetch_game_content',
+                   'fetch_game_detail', 'fetch_related_games'):
+            path = '/api/v1/bilibili/web/' + op
+            example = SPECS[path]['request_example']
+            raw = json.dumps(SPECS[path], sort_keys=True)
+            desc = catalog.describe_endpoint(path, offline=True)
+            field = next(p for p in desc['parameters'] if p['name'] == 'game_base_id')
+            self.assertEqual((field['maximum'], field['maximumDecimal']), (maximum, str(maximum)))
+            for value in [(1 << 53) - 1, str(1 << 53), str(maximum)]:
+                self.assertIsNone(check(SPECS[path], {**example, 'game_base_id': value}))
+            for value in [1 << 53, maximum, maximum + 1, str(maximum + 1), maximum + 193, 0]:
+                self.assertFalse(check(SPECS[path], {**example, 'game_base_id': value})['sent'])
+            self.assertEqual(json.dumps(SPECS[path], sort_keys=True), raw)
+
+    def test_weibo_complete_oid_and_page_limits(self):
+        valid = {'oid': '1034:123'}
+        for suffix in ('detail', 'comments'):
+            name = 'weibo/web_v2/fetch_video_' + suffix
+            self.assertIsNone(check(name, valid))
+            for oid in ['123', '1034:', '1034: ', '1000:123', '1034:foo bar', '1034:123\n']:
+                self.assertFalse(check(name, {'oid': oid})['sent'])
+        for count in [1, 20, '20']:
+            self.assertIsNone(check(name, {**valid, 'count': count}))
+        for count in [0, '21', 1.5, False]:
+            self.assertFalse(check(name, {**valid, 'count': count})['sent'])
+        path = '/api/v1/' + name
+        query = {'count': 21}
+        req = {'path': path + '?oid=1034%3A123', 'query': query, 'body': {'count': None}}
+        self.assertFalse(catalog.validate_request_parameters(SPECS[path], req, req['body'], query)['sent'])
+
+    def test_threads_time_range_is_valid_across_wire_fields(self):
+        for suffix in ('posts', 'recent', 'top'):
+            name = 'threads/web/search_' + suffix + '_v2'
+            path = '/api/v1/' + name
+            self.assertEqual(catalog.describe_endpoint(name, offline=True)['constraints']['ordered_pairs'],
+                             [['start_time', 'end_time']])
+            for valid in [{'start_time': 0, 'end_time': '0'}, {'start_time': 1}, {'end_time': 0}]:
+                self.assertIsNone(check(name, {'query': 'q', **valid}))
+            for legacy in (False, True):
+                out = check(name, {'query': 'q', 'start_time': '11', 'end_time': '9'}, legacy=legacy)
+                self.assertFalse(out['sent'])
+                self.assertIn('end_time', out['errors'][0])
+            req = {'path': path + '?query=q&start_time=10', 'body': {'end_time': '9'}}
+            self.assertFalse(catalog.validate_request_parameters(SPECS[path], req, req['body'], {})['sent'])
+
+    def test_douyin_batch_csv_uses_ascii_commas_and_exact_ids(self):
+        path = 'douyin/web/fetch_multi_video_play_count'
+        ids = ['75306114867842772' + str(i).zfill(2) for i in range(21)]
+        for legacy in (False, True):
+            for sep in [',', ', ']:
+                body = {'aweme_ids': sep.join(ids[:20])}
+                self.assertIsNone(check(path, body, legacy=legacy))
+                self.assertEqual(tikin_request.normalize_v1_payload(body), body)
+            for sep in [',', '，', ';', '；', '、', ' ', '|', '\n', '\t']:
+                failure = check(path, {'aweme_ids': sep.join(ids)}, legacy=legacy)
+                self.assertIsNotNone(failure, sep)
+                self.assertFalse(failure['sent'])
+                self.assertNotIn(ids[0], str(failure['errors']))
+
+    def test_new_post_url_fields_do_not_accept_a_number_or_relative_path(self):
+        thread = 'threads/web/fetch_post_detail_v4'
+        for path in [thread, 'instagram/v1/fetch_media_id_by_url']:
+            for legacy in (True, False):
+                for value in [123456, '123456', '/p/test/', 'https://', 'about:blank', 'https://[',
+                              'https://example.org:bad/post', 'https://example.org:65536/post']:
+                    result = check(path, {'url': value}, legacy=legacy)
+                    self.assertIsNotNone(result, (path, value))
+                    self.assertFalse(result['sent'])
+                for value in ['https://example.org/p/test/', 'http://example.org/post/abc?ref=demo']:
+                    self.assertIsNone(check(path, {'url': value}, legacy=legacy))
+        self.assertFalse(check(thread, {'post_id': 'abc', 'url': ' '})['sent'])
+        for body in [{'post_id': 'Abc_2'}, {'post_id': '3734981665899734318', 'url': ''}]:
+            self.assertIsNone(check(thread, body))
+
+    def test_new_operation_bounds_and_choices(self):
+        ids = [str(n) for n in range(20)]
+        multi = 'douyin/web/fetch_multi_video_play_count'
+        game = 'bilibili/web/fetch_game_comments'
+        season = 'bilibili/web/fetch_bangumi_detail'
+        posts = 'reddit/app/fetch_generated_posts'
+        thread = 'threads/web/fetch_post_detail_v4'
+        replies = 'reddit/app/fetch_generated_comments'
+        for operation, valid, invalid in [
+            (multi, [{'aweme_ids': ','.join(ids)}],
+             [{'aweme_ids': value} for value in ['1,,2', '1, ', ','.join(ids + ['x']), ids]]),
+            (game, [{'game_base_id': 1, 'page_num': 1, 'page_size': 20}],
+             [{'game_base_id': 1, 'page_size': 21}, {'game_base_id': 1, 'page_num': 0}]),
+            (season, [{'ep_id': 1}, {'season_id': 2}], [{}, {'ep_id': 1, 'season_id': 2}]),
+            (posts, [{'post_ids': ','.join('t3_' + str(i) for i in range(30))}],
+             [{'post_ids': 't1_abc'}, {'post_ids': ','.join('t3_' + str(i) for i in range(31))}]),
+            (thread, [{'post_id': '123'}, {'url': 'https://www.threads.com/@a/post/abc'}], [{}, {'post_id': ' '}]),
+            (replies, [{'comment_ids': 't1_1,t1_2', 'language': 'zh-CN', 'need_format': True}],
+             [{'comment_ids': 't3_1'}, {'comment_ids': 't1_a', 'language': 'invalid--tag'}]),
+        ]:
+            for body in valid:
+                self.assertIsNone(check(operation, body), operation)
+            for body in invalid:
+                self.assertFalse(check(operation, body)['sent'], operation)
+        for name in ['search_posts_v2', 'search_top_v2', 'search_recent_v2']:
+            path = 'threads/web/' + name
+            self.assertIsNone(check(path, {'query': 'x', 'end_cursor': 'next', 'exact_match': True,
+                                           'start_time': 0, 'end_time': 9999999999}))
+            for value in [{'query': ' '}, {'query': 'x', 'end_time': 10000000000}]:
+                self.assertFalse(check(path, value)['sent'])
+
     def test_creator_filters_require_a_json_array_of_string_pairs(self):
         name = 'douyin/xingtu_v2/search_creator'
         pair = {'field_name': 'audience', 'field_value': '["sample"]'}

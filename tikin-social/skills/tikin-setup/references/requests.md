@@ -59,6 +59,26 @@ Response request IDs are captured from `X-Request-Id` or `X-Oneapi-Request-Id`.
 Configuration and request validation errors are local errors, not evidence that an
 upstream service failed.
 
+## Batch results
+
+For Douyin Web multi-video play counts and Reddit App generated posts or comments, run `request --dry-run` before execution. `batch.estimated_usd` covers the whole request. Check `input_count`, `unique_count` and `duplicates` before sending. In static mode, `single_requests` compares individual lookups when applicable. The helper never changes the selected operation.
+
+Inspect `batch.status` even when the top-level request is `ok`. The batch can be `complete`, `partial`, `failed` or `unresolved`. Treat only confirmed results as usable. The original response remains available for checking fields and reconciling IDs. All indices start at zero in the original comma-separated list.
+
+| Field | Follow-up |
+|---|---|
+| `success_indices` | Keep each matched result once. |
+| `failed_indices` | Review explicit failures and price only the follow-up operations that the task still needs. |
+| `missing_indices` | An expected ID was absent. Verify the input and service result before deciding whether to look it up. |
+| `unavailable_indices` | Keep unavailable metrics out of aggregates. An available zero is valid. |
+| `unresolved_indices`, `unmatched_results` | Identity, payload or outcome remains uncertain. Do not assign results by position. Check the saved response. Conflicting values for the same ID stay unresolved. |
+| `duplicates` | Map repeated inputs to `first_index` for reporting. Avoid counting them twice. |
+| `inconsistent_response` | The row counts disagree with the reported summary or a list is malformed. Inspect the saved response before using any results. |
+
+One successful batch can cost the full unit price with missing or failed rows. Preserve the same `--record` and its successful results. The executor does not automatically replay a submitted batch after a network failure. Within that record a previously submitted batch can return `batch_already_requested` or `submission_unknown` even after reordering or removing repeated IDs. This check also covers older records with matching or inconclusive batch evidence, even when an optional default was spelled out on the second attempt. After an interruption on an older client, the record may identify only the original batch operation. Requests for that operation stay blocked until the outcome is reconciled. Stop and check the original record. Never start another record to get around that protection. If a follow-up is needed, use a corrected request or an individual operation for the affected input, subject to the remaining budget.
+
+A read-only batch keeps its original `side_effects` value for approval. Its `auto_replay` is false. Explicitly uncharged rejections and clear parameter rejections can be retried by a deliberate new invocation after correction and any `Retry-After` delay. Respect the attempt limit. Never assume a 200 response with a business error was free.
+
 ## Reliability and results
 
 The helper allows at most 3 attempts in a transient failure sequence for explicitly

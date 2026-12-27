@@ -1,8 +1,8 @@
 ---
 name: tikin-twitter-threads
 metadata:
-  version: "4.4.0"
-description: v4.4.0｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
+  version: "4.5.0"
+description: v4.5.0｜通过 Tikin 处理 Twitter/X 与 Threads 链接和数据，获取帖子详情、用户资料、用户时间线、粉丝与关注列表，搜索时间线、查询评论回复及 X 热门话题。用户提供相关链接或任务针对任一平台时使用；覆盖 Twitter-Web 与 Threads-Web 接口。
 ---
 
 # Twitter / X & Threads (via tikin)
@@ -50,7 +50,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** Twitter-Web, Threads-Web.
+Use X Web for Twitter posts and Threads Web for Threads posts.
 
 ## Twitter / X endpoints
 
@@ -65,6 +65,8 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Followers | `POST /api/v1/twitter/web/fetch_user_followers` | `screen_name`, `cursor` |
 | Following | `POST /api/v1/twitter/web/fetch_user_followings` | `screen_name`, `cursor` |
 
+Search can match quoted material, media or links. Check the returned text before labeling literal mentions.
+
 ## Threads endpoints
 
 | Goal | Method + path | Key params |
@@ -72,7 +74,13 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | User info | `POST /api/v1/threads/web/fetch_user_info` | `username` |
 | User posts | `POST /api/v1/threads/web/fetch_user_posts` | `user_id`, `end_cursor` |
 | Search posts | `POST /api/v1/threads/web/search_posts` | `query` |
+| Paged posts | `POST /api/v1/threads/web/search_posts_v2` | `query`, optional search filters and `end_cursor` |
+| Paged top results | `POST /api/v1/threads/web/search_top_v2` | Same filters |
+| Paged recent results | `POST /api/v1/threads/web/search_recent_v2` | Same filters |
+| Post detail | `POST /api/v1/threads/web/fetch_post_detail_v4` | At least one of `post_id` and `url` |
 | Search profiles | `POST /api/v1/threads/web/search_profiles_v2` | `query`, `end_cursor` |
+
+One simple post search costs $0.002. For paging, exact matching or time filters, choose the corresponding V2 search at $0.004 per page. Use `exact_match` and Unix seconds in `start_time` and `end_time`. The end must be at or after the start. Read `results[].post` for `search_posts_v2` and `threads[].thread_items[].post` for `search_top_v2` and `search_recent_v2`. Deduplicate pages by `post.pk`. Omit `end_cursor` initially. While `has_more` is true, send the returned `next_cursor` as `end_cursor` to the same operation with unchanged query and filters. Stop at an empty, repeated or expired cursor, or after one hour. V4 details cost $0.002 per post. Never switch to the unversioned top or recent operations.
 
 Profile search requires a non-blank `query` of 1–512 characters. Omit the cursor on page one. While `has_more=true`, keep `query` unchanged and copy response `next_cursor` to request `end_cursor`. Stop on a missing or repeated cursor. Deduplicate by `pk` across pages of up to 20 users. Pages cover only the initial search set, which expires after one hour. Budget a fresh search if the session expires. Budget $0.004 per successful profile search page and $0.003 for an X Web search timeline page. Recheck the selected price before a bulk pull.
 

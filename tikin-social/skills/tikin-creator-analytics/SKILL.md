@@ -1,8 +1,8 @@
 ---
 name: tikin-creator-analytics
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 分析创作者或账号的资料统计、近期内容表现、互动率、发布频率和热门内容。适用于创作者表现分析，或用户提供受支持平台的账号、频道链接或用户名。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 分析创作者或账号的资料统计、近期内容表现、互动率、发布频率和热门内容。适用于创作者表现分析，或用户提供受支持平台的账号、频道链接或用户名。
 ---
 
 # Creator Analytics
@@ -74,6 +74,8 @@ the platform skill: `tikin-tiktok`, `tikin-douyin`, `tikin-instagram`, `tikin-yo
 `tikin-twitter-threads`, `tikin-xiaohongshu`.
 
 ## Cost awareness
+
+Use [Douyin play counts](../tikin-douyin/SKILL.md#play-counts) to compare public video performance. Exclude unavailable observations from averages. Record coverage, observation time and which posts are missing.
 
 Estimate the profile price plus the number of post pages × their own price. Add detail lookups only for missing metrics. A LinkedIn profile and one post list total $0.058 at current list prices. Warn before pulling many pages. Check balance/usage when needed.
 

@@ -1,8 +1,8 @@
 ---
 name: tikin-trend-research
 metadata:
-  version: "4.3.1"
-description: v4.3.1｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
+  version: "4.4.0"
+description: v4.4.0｜通过 Tikin 发现受支持平台的热点趋势，包括热门内容、上升话题标签、热门音频和排行榜。适用于查询当前热点、生成地区或垂直领域趋势报告，或以受支持链接作为趋势研究线索。
 ---
 
 # Trend Research
@@ -67,6 +67,8 @@ platforms' trend sources, use the `tikin-endpoint-discovery` skill
 4. Deliver a trend report; optionally drill into a hot hashtag via `tikin-hashtag-research`.
 
 ## Cost awareness
+
+For Bilibili game trends, inspect [ranking types, rankings and test schedules](../tikin-endpoint-discovery/references/catalog-guide.md#batch-prices-and-additional-platforms) at $0.001 per request. Record the ranking type and collection window. Keep Reddit explore and topic feeds separate by language, sort and time range. Avoid adding engagement counts from duplicate cards.
 
 Count each trend board once at its catalog price. Estimate extra pages and detail lookups for each trend separately. Warn before deep dives. The shared helper enforces the request timeout.
 

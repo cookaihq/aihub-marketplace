@@ -1,8 +1,8 @@
 ---
 name: tikin-instagram
 metadata:
-  version: "4.4.0"
-description: v4.4.0｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
+  version: "4.5.0"
+description: v4.5.0｜通过 Tikin 处理 Instagram 链接与数据，获取用户资料和帖子，搜索用户、Reels、话题标签、音乐和地点，查询评论、回复及标签内容流。用户提供 Instagram 链接或任务针对该平台时使用；覆盖 Instagram V2 接口。
 ---
 
 # Instagram (via tikin)
@@ -49,7 +49,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** Instagram-V2. (V1 and V3 are de-scoped — reach them via discovery.)
+Use Instagram V2 for routine lookups. A full post link can be converted with V1 when a numeric media ID is required.
 
 ## Key endpoints
 
@@ -69,6 +69,9 @@ limitation and ask before selecting an alternative; do not silently fetch the or
 | Post comments | `POST /api/v1/instagram/v2/fetch_post_comments` | `code_or_url`, `sort_by`, `pagination_token` |
 | Comment replies | `POST /api/v1/instagram/v2/fetch_comment_replies` | `code_or_url`, `comment_id`, `pagination_token` |
 | Shortcode → media id | `POST /api/v1/instagram/v2/shortcode_to_media_id` | `shortcode` |
+| Post link → media ID | `POST /api/v1/instagram/v1/fetch_media_id_by_url` | `url`, $0.001 |
+
+If the next operation accepts `code_or_url`, pass the original locator directly and skip the extra conversion call. Reuse a previously confirmed media ID for the same post.
 
 ## Moving from V1
 

@@ -31,6 +31,7 @@ from catalog import (
     validate_request_parameters,
 )
 import async_tasks
+import batch_results
 import task_info
 
 MAX_ATTEMPTS = 3
@@ -321,7 +322,8 @@ def billing_estimate(price, status, body, failed, not_sent=False, *, path='', ca
         # The service accepted the lookup, even though the resource was unavailable.
         basis, estimate = 'accepted_with_error', price
     elif status in (400, 401, 402, 403, 404, 422, 429) or (
-            not catalog_only_batch and path != WEB_NOTE_DETAIL and status is not None and 200 <= status < 300
+            not catalog_only_batch and path != WEB_NOTE_DETAIL and path not in batch_results.INPUTS
+            and status is not None and 200 <= status < 300
             and business_error(body)[0] is not None):
         basis, estimate = 'rejected', 0
     else:
@@ -567,13 +569,16 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
         state = json.loads(record.read_text(encoding='utf-8'))
         if state.get('kind') != 'tikin-run' or state.get('binding') != binding or state.get('skill') != skill:
             raise ValueError('record belongs to another Skill, service or credential')
+        batch_results.preserve_interrupted_batch(state)
         return state
+
+    batch = None
 
     catalog_only_batch = False
 
     def check_catalog_parameters(cat_info: dict[str, Any], state=None) -> dict[str, Any] | None:
         nonlocal catalog_only_batch
-        nonlocal side_effects, read_only
+        nonlocal side_effects, read_only, batch
         snapshot = cat_info['snapshot']
         reviewed = catalog_side_effects(canonical_path, method, snapshot)
         side_effects = reviewed if reviewed is not None else spec.get('side_effects', True)
@@ -607,6 +612,14 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                     return {'status': 'invalid_parameters', 'error_code': 'price_type_changed', 'sent': False,
                             'path': canonical_path, 'errors': [PRICE_TYPE_NOTICE], 'hint': PRICE_TYPE_NOTICE,
                             'user_notice': PRICE_TYPE_NOTICE + ' 明确新类型后，请用 POST 请求体开始新任务。'}
+            if canonical_path in batch_results.INPUTS:
+                values = dict(parse_qsl(urlsplit(wire_url).query, keep_blank_values=True))
+                values.update((k, v) for k, v in wire_body.items() if v is not None)
+                batch = batch_results.prepare(canonical_path, values)
+                if state and batch_results.already_requested(batch, state, fingerprint):
+                    return {'status': 'batch_already_requested', 'sent': False, 'path': canonical_path,
+                            'record': str(record), 'batch': batch.summary(),
+                            'user_notice': '本任务已发送或可能已发送同一批输入。请先核对记录、费用与缺失项，勿重发整批。'}
             return None
         code, hint = endpoint_error(canonical_path, canonical_path in cat_info['index_by_path'])
         return {
@@ -642,6 +655,9 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                    'side_effects': not read_only, 'body_present': body_present}
         if cat_info and isinstance(cat_info.get('endpoint_spec'), dict):
             dry_out['catalog'] = catalog_summary(cat_info)
+            if batch:
+                rows = cat_info['index_by_path'] if cat_info['snapshot']['pricing_mode'] == 'static' else {}
+                dry_out['batch'] = batch_results.estimate(batch, cat_info['endpoint_price'], rows)
         return dry_out
 
     # Validate regression target, identity and ledger offline before any dynamic catalog network IO.
@@ -702,7 +718,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
         # An operation introduced by the live catalog can be read-only but
         # still charge per batch. Keep approval separate from automatic replay.
         new_read = is_v1 and read_only and not is_read_operation(canonical_path)
-        replay_safe = read_only and not new_read
+        replay_safe = read_only and not new_read and batch is None
         # Start business invocation time budget after local catalog preparation and record setup.
         deadline = time.monotonic() + time_budget
         pending = set(state.get('pending_writes', [state.get('pending_write')])) - {None}
@@ -763,6 +779,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 state['pending_writes'] = sorted(pending)
             if is_v1 and (not replay_safe or regression):
                 state.setdefault('pending_transmissions', {})[transmission_id()] = canonical_path
+            if batch:
+                state.setdefault('batch_requests', {})[batch.key] = fingerprint
             state['retry_attempts'][fingerprint] = attempt
             async_tasks.reserve_query(state, canonical_path, effective_query)
             state['status'] = 'in_flight'
@@ -798,7 +816,7 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             if (catalog_only_batch and failed and not not_sent and
                     (reported_charge(result_body) is True or (status is not None and 200 <= status < 300))):
                 ambiguous = True
-            if (new_read or catalog_only_batch) and failed and error is None and reported_charge(result_body) is False:
+            if (new_read or batch or catalog_only_batch) and failed and error is None and reported_charge(result_body) is False:
                 ambiguous = False
             if regression and not not_sent and error is not None:
                 ambiguous = True
@@ -816,7 +834,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
             evidence = redact({'id': str(uuid.uuid4()), 'at': at, 'method': method, 'url': url,
                                'wire_method': wire_method, 'wire_url': wire_url,
                                'elapsed_ms': elapsed_ms, 'attempt': attempt, 'max_attempts': MAX_ATTEMPTS,
-                               'retry_policy': 'new-read-no-replay' if new_read else 'read-only' if replay_safe else 'may-have-side-effects',
+                               'retry_policy': ('batch-no-replay' if batch else 'new-read-no-replay' if new_read
+                                                else 'read-only' if replay_safe else 'may-have-side-effects'),
                                'retry_scheduled': retry, 'retry_delay_ms': delay * 1000 if delay is not None else None,
                                'timeout_ms': min(timeout, remaining_time) * 1000, 'timeout_stage': timeout_stage,
                                'error_type': type(error).__name__ if error else None, 'failure_kind': kind,
@@ -829,6 +848,10 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
                 evidence['billing'] = billing_estimate(
                     cat_info['endpoint_price'], status, result_body, failed, not_sent, path=canonical_path,
                     catalog_only_batch=catalog_only_batch)
+                if batch:
+                    evidence['batch'] = batch_results.reconcile(batch, None if failed else result_body)
+                    if not_sent or (failed and not ambiguous and evidence['billing']['basis'] in ('uncharged', 'rejected')):
+                        state['batch_requests'].pop(batch.key, None)
                 billing_attempts.append(evidence['billing'])
             state['exchanges'].append(evidence)
             state['status'] = 'submission_unknown' if ambiguous else 'remote_failed' if remote_failed else 'failed' if failed else 'ok'
@@ -925,6 +948,8 @@ def execute(values, skill, request_file, record_input=None, output_dir=DEFAULT_O
         if cat_info and isinstance(cat_info.get('endpoint_spec'), dict):
             output['catalog'] = catalog_summary(cat_info)
             output['billing'] = evidence['billing']
+            if batch:
+                output['batch'] = evidence['batch']
             if len(billing_attempts) > 1:
                 unknown = sum(b['estimated_usd'] is None for b in billing_attempts)
                 known = round(sum(b['estimated_usd'] or 0 for b in billing_attempts), 10)

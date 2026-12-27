@@ -1,8 +1,8 @@
 ---
 name: tikin-rest-api
 metadata:
-  version: "5.0.0"
-description: v5.0.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
+  version: "5.1.0"
+description: v5.1.0｜通过共享请求工具调用 Tikin REST API，并保存本地错误报告。涵盖服务地址、Bearer 鉴权、统一 POST /api/v1/{platform}/... 传输、分页、限流、重试、错误处理，以及单次调用费用与余额信息；适用于直接调用 Tikin 数据接口。
 ---
 
 # tikin — REST API
@@ -134,6 +134,12 @@ billed call — every loop needs a budget** (see [Reliability](#reliability); ha
 
 **This section is the single source of truth for timeouts, retries, and pagination budgets across
 every tikin skill.** Other skills point here instead of restating the numbers.
+
+### Batch responses
+
+Before a multi-item request, inspect [batch results](../tikin-setup/references/requests.md#batch-results) and the operation's `--describe` output. The protected batch operations are Douyin Web multi-video play counts and Reddit App generated posts and comments. Run `--dry-run` to inspect the request estimate. The executor leaves the operation and original input intact. Choose the least expensive option that supplies the required fields.
+
+An accepted request can return `batch.status=partial`. Keep the successful rows. Inspect missing, failed, unavailable and unresolved input positions before planning individual follow-ups. Never replay a submitted whole batch on a timeout, transient server response or partial success. `batch_already_requested` means the same selection was already attempted within the record. Resolve the prior result before any further spend.
 
 ### Timeouts and retries
 

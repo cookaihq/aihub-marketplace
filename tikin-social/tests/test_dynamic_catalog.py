@@ -393,6 +393,150 @@ class DynamicCatalogTests(unittest.TestCase):
         self.assertEqual(record['exchanges'][0]['response']['body']['data']['code'], 300031)
         self.assertEqual(record['events'][0]['code'], 'note_unavailable')
 
+    def test_play_count_partial_result_keeps_cost_and_blocks_whole_batch_replay(self):
+        path = '/api/v1/douyin/web/fetch_multi_video_play_count'
+        spec = {'method': 'POST', 'path': path, 'side_effects': False, 'body': {'aweme_ids': '1,2,3,1,4'}}
+        self.peer.api_responses = [(200, {}, {'code': 200, 'data': {'videos': [
+            {'aweme_id': '3', 'success': True, 'is_available': False, 'play_count': 0},
+            {'aweme_id': '2', 'success': False},
+            {'aweme_id': '1', 'success': True, 'is_available': True, 'play_count': 0},
+        ]}})]
+        _, dry = self.request_cli(spec, dry_run=True, expected_rc=0)
+        self.assertFalse(dry['sent'])
+        self.assertEqual(dry['batch']['estimated_usd'], 0.02)
+        self.assertEqual(dry['batch']['single_requests']['estimated_usd'], 0.004)
+        _, out = self.request_cli(spec, expected_rc=0)
+        self.assertEqual(out['billing']['estimated_usd'], 0.02)
+        result = out['batch']
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['success_indices'], [0])
+        self.assertEqual(result['failed_indices'], [1])
+        self.assertEqual(result['unavailable_indices'], [2])
+        self.assertEqual(result['missing_indices'], [4])
+        self.assertEqual(result['duplicates'], [{'index': 3, 'first_index': 0}])
+        self.assertEqual(len(out['files']), 1)
+        record = Path(out['record'])
+        before = record.read_bytes()
+        for ids in ['1,2,3,4', '4,3,2,1,4']:
+            _, block = self.request_cli({**spec, 'body': {'aweme_ids': ids}}, record=str(record), expected_rc=1)
+            self.assertFalse(block['sent'])
+            self.assertEqual(block['status'], 'batch_already_requested')
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual(len(self.peer.api_calls), 1)
+    def test_unknown_play_count_batch_outcome_is_never_auto_replayed(self):
+        path = '/api/v1/douyin/web/fetch_multi_video_play_count'
+        spec = {'method': 'POST', 'path': path, 'body': {'aweme_ids': '1,2,3'}, 'side_effects': False}
+        self.peer.api_responses = [(503, {'Retry-After': '0'}, {}), (200, {}, {'data': {}})]
+        _, dry = self.request_cli(spec, dry_run=True, expected_rc=0)
+        self.assertEqual(dry['batch']['single_requests']['estimated_usd'], 0.003)
+        _, out = self.request_cli(spec, expected_rc=1)
+        self.assertIsNone(out['billing']['estimated_usd'])
+        self.assertEqual(out['status'], 'submission_unknown')
+        self.assertEqual(out['batch']['status'], 'unresolved')
+        self.assertEqual(len(self.peer.api_calls), 1)
+        _, blocked = self.request_cli({'path': path + '?aweme_ids=3%2C2%2C1', 'body': {}},
+                                      record=out['record'], expected_rc=1)
+        self.assertFalse(blocked['sent'])
+        self.assertEqual(len(self.peer.api_calls), 1)
+
+    def test_batch_replay_after_upgrade_from_an_unindexed_5_0_record(self):
+        path = '/api/v1/reddit/app/fetch_generated_comments'
+        spec = {'method': 'POST', 'path': path, 'body': {'comment_ids': 't1_a,t1_b'}}
+        self.peer.api_responses = [(200, {}, {'data': [{'id': 't1_a'}, {'id': 't1_b'}]})]
+        _, out = self.request_cli(spec, expected_rc=0)
+        record = Path(out['record'])
+        previous = json.loads(record.read_bytes())
+        previous['plugin_version'] = '5.0.0'
+        previous.pop('batch_requests')
+        previous['exchanges'][0].pop('batch')
+        record.write_text(json.dumps(previous), encoding='utf-8')
+        before = record.read_bytes()
+        for dry in (False, True):
+            for inputs in ['t1_a,t1_b', 't1_b,t1_a,t1_b']:
+                _, blocked = self.request_cli({**spec, 'body': {'comment_ids': inputs}},
+                                              record=str(record), dry_run=dry, expected_rc=1)
+                self.assertFalse(blocked['sent'])
+                self.assertEqual(blocked['status'], 'batch_already_requested')
+        self.assertEqual(len(self.peer.api_calls), 1)
+        self.assertEqual(record.read_bytes(), before)
+
+    def test_batch_interrupted_5_0_before_exchange_survives_reorder_and_snapshot_change(self):
+        for path, body, reordered, write in [
+            ('/api/v1/reddit/app/fetch_generated_posts', {'post_ids': 't3_a,t3_b'}, {'post_ids': 't3_b,t3_a'}, True),
+            ('/api/v1/douyin/web/fetch_multi_video_play_count', {'aweme_ids': '1,2'}, {'aweme_ids': '2,1'}, False),
+        ]:
+            spec = {'method': 'POST', 'path': path, 'body': body, 'side_effects': write}
+            _, out = self.request_cli(spec, expected_rc=0)
+            record = Path(out['record'])
+            previous = json.loads(record.read_bytes())
+            previous.pop('batch_requests')
+            previous.pop('outputs')
+            fingerprint = out['request_sha256']
+            previous.update(plugin_version='5.0.0', status='in_flight', exchanges=[],
+                            pending_writes=[fingerprint] if write else [], retry_attempts={fingerprint: 1})
+            record.write_text(json.dumps(previous), encoding='utf-8')
+            before, count = record.read_bytes(), len(self.peer.api_calls)
+            for dry in (True, False):
+                _, blocked = self.request_cli({**spec, 'body': reordered}, record=str(record), dry_run=dry, expected_rc=1)
+                self.assertFalse(blocked['sent'])
+                self.assertEqual(blocked['status'], 'batch_already_requested')
+            self.assertEqual(len(self.peer.api_calls), count)
+            self.assertEqual(record.read_bytes(), before)
+            single = {'method': 'POST', 'path': '/api/v1/douyin/web/fetch_video_play_count', 'body': {'aweme_id': '9'}}
+            self.request_cli(single, record=str(record), expected_rc=0)
+            self.assertEqual(json.loads(record.read_bytes())['interrupted_batch_paths'], [path])
+            _, blocked = self.request_cli({**spec, 'body': reordered}, record=str(record), expected_rc=1)
+            self.assertFalse(blocked['sent'])
+            self.assertEqual(len(self.peer.api_calls), count + 1)
+
+    def test_batch_reddit_explicit_defaults_and_unknown_options_cannot_duplicate_an_order(self):
+        path = '/api/v1/reddit/app/fetch_generated_posts'
+        spec = {'method': 'POST', 'path': path, 'body': {'post_ids': 't3_a,t3_b'}, 'side_effects': False}
+        self.peer.api_responses = [(200, {}, {'data': [{'id': 't3_b'}, {'id': 't3_a'}]})]
+        _, out = self.request_cli(spec, expected_rc=0)
+        for retry in [{'body': {'post_ids': 't3_b,t3_a', 'language': 'en-US', 'need_format': False}},
+                      {'body': {'post_ids': 't3_b,t3_a', 'ignored': 'one'}},
+                      {'path': path + '?post_ids=t3_a%2Ct3_b&need_format=0', 'body': {}}]:
+            _, blocked = self.request_cli({**spec, **retry}, record=out['record'], expected_rc=1)
+            self.assertEqual(blocked['status'], 'batch_already_requested')
+        self.assertEqual(len(self.peer.api_calls), 1)
+
+    def test_batch_unbilled_rejection_allows_explicit_retry_after_cooldown(self):
+        path = '/api/v1/douyin/web/fetch_multi_video_play_count'
+        spec = {'method': 'POST', 'path': path, 'body': {'aweme_ids': '1,2'}, 'side_effects': False}
+        for status, body in [(503, {'error': {'charged': False}}), (429, {'charged': False}), (422, {})]:
+            count = len(self.peer.api_calls)
+            self.peer.api_responses = [(status, {'Retry-After': '120'}, body)] * (count + 1)
+            self.peer.api_responses.append((200, {}, {'data': {'videos': []}}))
+            _, out = self.request_cli(spec, expected_rc=1)
+            self.assertEqual(out['status'], 'failed', out)
+            self.assertEqual(out['billing']['estimated_usd'], 0)
+            self.assertEqual(len(self.peer.api_calls), count + 1)
+            _, blocked = self.request_cli({**spec, 'time_budget_seconds': 1}, record=out['record'], expected_rc=1)
+            self.assertEqual(blocked['status'], 'cooldown')
+            self.assertEqual(len(self.peer.api_calls), count + 1)
+            record = Path(out['record'])
+            state = json.loads(record.read_bytes())
+            self.assertFalse(state['batch_requests'])
+            self.assertFalse(state['pending_writes'])
+            state['not_before'] = 0
+            record.write_text(json.dumps(state), encoding='utf-8')
+            _, final = self.request_cli(spec, record=out['record'], expected_rc=0)
+            self.assertEqual(final['status'], 'ok')
+            self.assertEqual(len(self.peer.api_calls), count + 2)
+
+    def test_batch_unknown_charge_is_not_a_free_retry(self):
+        spec = {'method': 'POST', 'path': '/api/v1/douyin/web/fetch_multi_video_play_count',
+                'body': {'aweme_ids': '1,2'}}
+        for status, body, estimate in [(200, {'success': False}, None), (422, {'charged': True}, 0.02)]:
+            count = len(self.peer.api_calls)
+            self.peer.api_responses = [(status, {}, body)]
+            _, out = self.request_cli(spec, expected_rc=1)
+            self.assertEqual(out['billing']['estimated_usd'], estimate)
+            _, blocked = self.request_cli(spec, record=out['record'], expected_rc=1)
+            self.assertEqual(blocked['status'], 'batch_already_requested')
+            self.assertEqual(len(self.peer.api_calls), count + 1)
+
     def test_static_catalog_never_contacts_pricing_or_uses_an_older_price(self):
         path = '/api/v1/tiktok/app/v3/fetch_one_video'
         self.serve_index('live')

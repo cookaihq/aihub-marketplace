@@ -133,6 +133,27 @@ class ExecutionSafetyTests(unittest.TestCase):
                                       'reservations': [], 'not_before': 0}))
         return approval, ledger
 
+    def test_batch_no_replay_does_not_change_approved_side_effects(self):
+        for operation, payload, price in [
+            ('douyin/web/fetch_multi_video_play_count', {'aweme_ids': '1,2'}, '0.02'),
+            ('reddit/app/fetch_generated_posts', {'post_ids': 't3_a,t3_b'}, '0.001'),
+            ('reddit/app/fetch_generated_comments', {'comment_ids': 't1_a,t1_b'}, '0.001'),
+        ]:
+            spec = {'path': '/api/v1/' + operation, 'method': 'POST', 'side_effects': False, 'body': payload}
+            dry = subprocess.run(self.command(spec) + ['--dry-run'], cwd=self.root, env=self.env,
+                                 text=True, capture_output=True, check=True, timeout=15)
+            info = json.loads(dry.stdout)
+            self.assertFalse(info['side_effects'])
+            self.assertFalse(info['batch']['auto_replay'])
+            approval, ledger = self.approval(price=price, fingerprint=info['request_sha256'])
+            count = len(self.calls)
+            out = self.request(spec, approval=approval)
+            self.assertEqual(out['status'], 'ok', out)
+            self.assertEqual(len(self.calls), count + 1)
+            self.assertEqual(len(json.loads(ledger.read_text())['reservations']), 1)
+            evidence = json.loads(Path(out['record']).read_bytes())['exchanges'][0]
+            self.assertEqual(evidence['retry_policy'], 'batch-no-replay')
+
     def test_approved_new_read_uses_the_verified_catalog_before_proof_or_reservation(self):
         from test_dynamic_catalog import DynamicCatalogPeer
         peer = DynamicCatalogPeer()

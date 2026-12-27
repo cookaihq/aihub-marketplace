@@ -13,7 +13,7 @@ DISCOVERY = ROOT / 'skills/tikin-endpoint-discovery/scripts/tikin-find-endpoint'
 CATALOG_DIR = ROOT / 'skills/tikin-endpoint-discovery/references/catalog'
 INDEX_PATH = CATALOG_DIR / 'index.json'
 PLATFORMS_DIR = CATALOG_DIR / 'platforms'
-EXPECTED_INDEX_SHA256 = '2f7acfe484c53f53868a9cced66b353f30e5255bf1f612b977f57df3f9494a8e'
+EXPECTED_INDEX_SHA256 = 'f7fcff7820462d85f46c267cb013c70dbc6b11bc58201ac89792c9a6e99b589c'
 
 
 class CatalogContractTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class CatalogContractTests(unittest.TestCase):
         index_doc = json.loads(raw_index.decode('utf-8'))
         self.assertEqual(index_doc['schema_version'], '2.0.0')
         self.assertEqual(len(index_doc['platforms']), 23)
-        self.assertEqual(len(index_doc['endpoints']), 1018)
+        self.assertEqual(len(index_doc['endpoints']), 1043)
 
         free_endpoints = [ep for ep in index_doc['endpoints'] if float(ep.get('c', 0.0)) == 0.0]
         self.assertEqual(len(free_endpoints), 6)
@@ -63,7 +63,7 @@ class CatalogContractTests(unittest.TestCase):
             self.assertEqual(len(shard_doc['endpoints']), pmeta['endpoint_count'])
             total_shard_endpoints += len(shard_doc['endpoints'])
 
-        self.assertEqual(total_shard_endpoints, 1018)
+        self.assertEqual(total_shard_endpoints, 1043)
         self.assertNotIn(b'tikhub', raw_index.lower())
 
     def test_discovery_preserves_operational_notes_and_live_room_limit(self):
@@ -149,7 +149,7 @@ class CatalogContractTests(unittest.TestCase):
 
         all_eps = self.run_cli('--limit', '2000')
         lines = [line for line in all_eps.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(lines), 1018)
+        self.assertEqual(len(lines), 1043)
         self.assertTrue(all(line.startswith('POST /api/v1/') for line in lines))
 
         legacy_get_filter = json.loads(self.run_cli('one video', '--platform', 'tiktok', '--method', 'GET', '--json').stdout)

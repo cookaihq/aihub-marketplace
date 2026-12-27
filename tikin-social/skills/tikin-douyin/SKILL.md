@@ -1,8 +1,8 @@
 ---
 name: tikin-douyin
 metadata:
-  version: "4.4.0"
-description: v4.4.0｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
+  version: "4.5.0"
+description: v4.5.0｜通过 Tikin 处理抖音链接与数据，获取视频、用户资料、作品列表和视频评论，并使用抖音专用搜索接口搜索视频、用户或综合内容。用户提供抖音链接或任务针对抖音时使用；覆盖 App-V3 与抖音搜索系列接口。
 ---
 
 # Douyin / 抖音 (via tikin)
@@ -49,9 +49,7 @@ without blocking this task. Before the first tikin API call for the current user
 If the loader reports a missing key or there is evidence of a configuration problem, follow the linked credential flow. If the user declines tikin, explain the
 limitation and ask before selecting an alternative; do not silently fetch the original page.
 
-**Coverage:** App-V3 (video/user/comments) and the dedicated Douyin **Search** series.
-(Douyin-Web, Douyin-Creator, Douyin-Index, Xingtu, and Billboard are de-scoped — reach them via
-discovery.)
+Use App V3 for videos, users and comments, the dedicated search operations for discovery, Web for play counts and Xingtu for creator searches.
 
 > **Search note:** Douyin has its own specialized search series (`/douyin/search/...`, POST with a
 > JSON body). Prefer it over the App-V3 search endpoints.
@@ -74,6 +72,12 @@ The owning-account collection operation is
 `cookie` required in its JSON body. Obtain the authorized account Cookie through
 the existing private configuration workflow; do not echo it or claim a public
 collection ID alone is sufficient. See the [dynamic catalog and workflow guide](../tikin-endpoint-discovery/references/catalog-guide.md) and `--describe` for exact schemas (including `body_mode: "string?"` on `douyin/web/fetch_query_user`).
+
+## Play counts
+
+Use `POST /api/v1/douyin/web/fetch_video_play_count` with one `aweme_id` at $0.001. For up to 20 IDs, `POST /api/v1/douyin/web/fetch_multi_video_play_count` accepts one `aweme_ids` string at $0.02 per request. Keep all digits of each ID and use ASCII commas. Deduplicate first. A full group of 20 ties the price of 20 individual calls and needs one round trip. Singles cost less for a smaller group.
+
+Match `videos[]` by `aweme_id`. Inspect `success` and `is_available` separately. If availability is false, record the metric as unavailable and exclude it from averages even when `play_count` is 0. A successful available zero is a valid measurement. Follow the [batch verification rules](../tikin-setup/references/requests.md#batch-results) before any further call.
 
 ## Xingtu search and author reports
 

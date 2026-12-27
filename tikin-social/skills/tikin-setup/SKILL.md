@@ -1,8 +1,8 @@
 ---
 name: tikin-setup
 metadata:
-  version: "5.0.0"
-description: v5.0.0｜安装、更新或修复 Tikin 套件，管理平台路由和默认 Skill 提醒，通过本套件配置中心填写、更换或修复接口密钥。
+  version: "5.1.0"
+description: v5.1.0｜安装、更新或修复 Tikin 套件，管理平台路由和默认 Skill 提醒，通过本套件配置中心填写、更换或修复接口密钥。
 ---
 
 # tikin Setup
@@ -194,6 +194,8 @@ Supported policy slugs are `tiktok`, `douyin`, `instagram`, `youtube`, `twitter`
 `xiaohongshu`. A platform override wins over `routing.default`; an explicit instruction in the
 current user request wins over both. In `confirm` mode, ask once per user task, group all affected
 platforms/actions into that prompt, and do not ask again for pagination within the approved task.
+
+For batch work, follow [batch results](references/requests.md#batch-results). Check the estimated request price, preserve successful rows and separate explicit failures from missing or unmatched rows. A second copy of the same batch can be blocked within the original task.
 
 ## Route the task
 

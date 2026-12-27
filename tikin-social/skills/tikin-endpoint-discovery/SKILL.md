@@ -1,8 +1,8 @@
 ---
 name: tikin-endpoint-discovery
 metadata:
-  version: "4.0.0"
-description: v4.0.0｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
+  version: "4.1.0"
+description: v4.1.0｜从 Tikin 支持的平台接口中查找合适的数据接口。适用于已知目标但不清楚接口路径，或 LinkedIn、Reddit、哔哩哔哩、微博、微信、快手、知乎、Lemon8 等没有专属 Skill 的平台；检索随包索引并对应到 REST 调用。
 ---
 
 # tikin — Endpoint Discovery
@@ -78,6 +78,10 @@ POST /api/v1/tiktok/app/v3/fetch_one_video  [tiktok-app-v3]  bm=none  price=$0.0
 ```
 
 The bundled fallback snapshot lives at `references/catalog/index.json` alongside per-platform shards under `references/catalog/platforms/` (inside this skill), ships with the skill for offline/sandboxed use, and is kept up to date via conditional `ETag` refresh when online.
+
+## Choose a batch or a single lookup
+
+Compare operation-specific fields, limits and list prices using the [catalog guide](references/catalog-guide.md#batch-prices-and-additional-platforms). Check the [batch verification rules](../tikin-setup/references/requests.md#batch-results) with the actual caller. A batch can charge the full request price even when fewer items are returned.
 
 ## Map a result to a call
 
