@@ -506,10 +506,19 @@ class ExecutionSafetyTests(unittest.TestCase):
         approval, ledger = self.approval(price='0.001')
         self.release.clear()
         try:
-            result = self.request({'side_effects': False, 'timeout_seconds': 0.1}, approval=approval)
+            # The binding probe shares this timeout. Give it time to finish on a
+            # busy host while the handler holds only the actual request for 10s.
+            result = self.request({'side_effects': False, 'timeout_seconds': 1.5}, approval=approval)
         finally:
             self.release.set()
-        self.assertEqual(result['status'], 'submission_unknown')
+        self.assertEqual(result['status'], 'submission_unknown', result.get('reason'))
+        self.assertTrue(self.received.is_set())
+        exchanges = json.loads(Path(result['record']).read_bytes())['exchanges']
+        self.assertEqual(len(exchanges), 1)
+        self.assertEqual(exchanges[0]['timeout_ms'], 1500)
+        self.assertEqual(exchanges[0]['failure_kind'], 'timeout')
+        self.assertEqual(exchanges[0]['timeout_stage'], 'request_before_response_headers')
+        self.assertFalse(exchanges[0]['retry_scheduled'])
         entries = json.loads(ledger.read_text())['reservations']
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]['reserved_usd'], '0.001')
