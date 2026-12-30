@@ -1,8 +1,8 @@
 ---
 name: aihub-music
 metadata:
-  version: "7.1.5"
-description: v7.1.5｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
+  version: "7.1.6"
+description: v7.1.6｜通过 AIhub 进行音乐创作与后续制作，支持 Suno 全套动作链（生成、续写、翻唱、分轨、音色、MV 等）、ElevenLabs Music 与 Lyria，结合实时价格与能力选型。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -63,4 +63,4 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" run --skill aihub-music --request-f
 
 完成生成后，CLI 会自动对交付音频与文本产物执行纯本地确定性校验（`delivery_check`：文件可读性、SHA-256、时长与音轨等），不调用外部模型，也不因校验差异自动重生成。若发现硬性输出条件不符，交付已有文件并说明具体差异，由用户决定是否调整或重做。
 
-调用异常（含 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)，保留已有确认与提交保护。
+调用异常（含上游 404/403/503 API Key 分组错误 `key_group_issue` 与 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)；遇分组错误须首轮直接告知原因、生效 Key 位置与控制台同格式脱敏 Key、前往 <https://api.aihubmax.com/keys> 或 `aihub-setting` 修改分组以及 `auto` + 完整「全局 Auto」指引，保留已有确认与提交保护。

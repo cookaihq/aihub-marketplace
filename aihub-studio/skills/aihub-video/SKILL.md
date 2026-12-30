@@ -1,8 +1,8 @@
 ---
 name: aihub-video
 metadata:
-  version: "5.1.5"
-description: v5.1.5｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
+  version: "5.1.6"
+description: v5.1.6｜通过 AIhub 生成视频、口型同步与数字人，结合实时按秒/按次价格与能力选择 Seedance、MiniMax H3、MAGI-2、Midjourney Video、Sync 3 或 Fabric 1.0，支持断点恢复与文件校验交付。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, ffprobe on PATH, AIhub API access.
 ---
 
@@ -75,4 +75,4 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" continue --skill aihub-video \
 
 完成生成后，CLI 会自动对交付视频执行纯本地确定性校验（`delivery_check`：文件可读性、SHA-256、数量、时长、分辨率、比例、音轨等），不调用外部模型，也不因校验差异自动重生成。若发现硬性输出条件不符，交付已有文件并说明具体差异，由用户决定是否调整或重做；如需检查视频画面内容，由用户查看或结合宿主可用能力处理。
 
-调用异常（含 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)，保留已有确认与提交保护，绝不自动改参重试付费请求。
+调用异常（含上游 404/403/503 API Key 分组错误 `key_group_issue` 与 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)；遇分组错误须首轮直接告知原因、生效 Key 位置与控制台同格式脱敏 Key、前往 <https://api.aihubmax.com/keys> 或 `aihub-setting` 修改分组以及 `auto` + 完整「全局 Auto」指引，保留已有确认与提交保护，绝不自动改参重试付费请求。

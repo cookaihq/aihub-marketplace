@@ -1,4 +1,5 @@
 import { redactEvidence } from './diagnosticEvidence.js';
+import { buildUnavailableGroupGuidance, classifyKeyGroupError, formatKeyGroupGuidance } from './keyGroupError.js';
 function record(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
@@ -18,8 +19,18 @@ function currentEvidence(output, events, stages) {
         stage: failure.stage ?? event?.stage, source: failure.source };
 }
 /** Only current, structured evidence can explain the current outcome. Raw errors stay in the local report. */
-function cause(output, events, stages) {
-    const { code, http_status: http } = currentEvidence(output, events, stages);
+function cause(output, events, stages, keySource, maskedKey) {
+    const { code, http_status: http, message } = currentEvidence(output, events, stages);
+    const groupMatch = classifyKeyGroupError({
+        httpStatus: typeof http === 'number' ? http : undefined,
+        code,
+        message,
+        model: typeof output.model === 'string' ? output.model : undefined,
+    });
+    if (groupMatch) {
+        const guidance = formatKeyGroupGuidance(groupMatch, { keySource, maskedKey });
+        return { reason: guidance.reason, advice: guidance.advice };
+    }
     const authentication = {
         reason: '服务拒绝了当前密钥的认证。',
         advice: '由 Agent 核对实际配置来源；需要更换密钥时，请你在配置中心修复，再核对原任务状态。',
@@ -85,7 +96,7 @@ function cause(output, events, stages) {
 const STAGES = { registry: '查询模型清单与媒体能力', upload: '上传素材', submission: '提交请求',
     query: '查询原任务', remote_execution: '远端模型执行', local_inspection: '本地文件检查',
     other: '核对请求证据', unknown: '尚未确定' };
-function operationContext(output, events, keySource) {
+function operationContext(output, events, keySource, maskedKey) {
     const evidence = currentEvidence(output, events);
     const status = String(output.status ?? '');
     const model = typeof output.model === 'string' && output.model ? output.model : undefined;
@@ -100,6 +111,7 @@ function operationContext(output, events, keySource) {
         model: model ?? null, model_state: model ? submitted ? 'submitted' : uncertain ? 'submission_unknown' : 'planned'
             : taskKnown ? 'unknown' : 'not_selected',
         ...(keySource ? { key_source: keySource } : {}),
+        ...(maskedKey ? { masked_key: maskedKey } : {}),
         ...(hasError ? { error: redactEvidence({ code: evidence.code, http_status: evidence.http_status,
                 message: evidence.message, source: evidence.source }) } : {}) };
 }
@@ -112,7 +124,7 @@ function contextNotice(context) {
         (code || http ? `${http ? '服务响应' : '错误记录'}：${[code, http].filter(Boolean).join('，')}。` : '');
 }
 /** Presentation only: never executes a retry, changes a request, or treats saved errors as current failures. */
-export function summarizeFeedback(output, events, skill, keySource) {
+export function summarizeFeedback(output, events, skill, keySource, maskedKey) {
     const task = TASK_NAMES[skill ?? ''] ?? '本次任务';
     const detail = record(output.result);
     const topStatus = String(output.status ?? 'unknown');
@@ -134,25 +146,25 @@ export function summarizeFeedback(output, events, skill, keySource) {
         return finish(`${task}已完成。`, '由 Agent 交付已有结果；如需确认画面或音视频内容，可自行查看或另行要求检查。');
     }
     if (status === 'availability_unknown') {
-        const explanation = cause(current, events, ['registry']);
-        return finish(`${task}的可用模型清单未能查到，当前可用范围尚未确认。`, (explanation.advice === INVESTIGATE ? '' : explanation.advice) + '由 Agent 核对本次模型查询的请求证据，按原查询规则继续处理；不能据此认定所有模型都不可用。', explanation.reason, operationContext(current, events, keySource));
+        const explanation = cause(current, events, ['registry'], keySource, maskedKey);
+        return finish(`${task}的可用模型清单未能查到，当前可用范围尚未确认。`, (explanation.advice === INVESTIGATE ? '' : explanation.advice) + '由 Agent 核对本次模型查询的请求证据，按原查询规则继续处理；不能据此认定所有模型都不可用。', explanation.reason, operationContext(current, events, keySource, maskedKey));
     }
     if (status === 'submission_unknown' || status === 'upload_unknown' || (status === 'not_submitted' && record(current.failure).ambiguous === true)) {
         const action = status === 'upload_unknown' ? '素材上传' : '任务提交';
-        const explanation = cause(current, events, [status === 'upload_unknown' ? 'upload' : 'submission']);
+        const explanation = cause(current, events, [status === 'upload_unknown' ? 'upload' : 'submission'], keySource, maskedKey);
         const knownTask = typeof output.task_id === 'string' || typeof current.task_id === 'string';
         return finish(`${task}的${action}结果尚未确认，服务可能已接收请求。`, knownTask
             ? '由 Agent 使用已取得的任务编号查询原任务，避免重复提交；目前不能确认是否计费。'
-            : '由 Agent 核对已有请求记录；没有可用任务编号时，需服务管理员协助确认原请求结果，避免重复提交。目前不能确认是否计费。', explanation.reason, operationContext(current, events, keySource));
+            : '由 Agent 核对已有请求记录；没有可用任务编号时，需服务管理员协助确认原请求结果，避免重复提交。目前不能确认是否计费。', explanation.reason, operationContext(current, events, keySource, maskedKey));
     }
     if (status === 'query_failed') {
-        const explanation = cause(current, events, ['query']);
-        return finish(`${task}的最新进度未能查到，当前是否完成尚未确认。`, (explanation.advice === INVESTIGATE ? '' : explanation.advice) + '由 Agent 按原任务恢复规则继续查询原任务，保留已取得的结果；不创建替代任务。', explanation.reason, operationContext(current, events, keySource));
+        const explanation = cause(current, events, ['query'], keySource, maskedKey);
+        return finish(`${task}的最新进度未能查到，当前是否完成尚未确认。`, (explanation.advice === INVESTIGATE ? '' : explanation.advice) + '由 Agent 按原任务恢复规则继续查询原任务，保留已取得的结果；不创建替代任务。', explanation.reason, operationContext(current, events, keySource, maskedKey));
     }
     if (status === 'download_failed' || status === 'download_pending')
         return finish(`${task}的服务处理已完成，但结果尚未成功保存到本机。`, '由 Agent 核对原任务的结果地址、本地存储和文件状态，只继续取得缺失文件；不重新生成。', '下载或保存未完成的具体原因，以本地文件检查和下载证据为准。');
     if (status === 'partial') {
-        const explanation = cause(current, events);
+        const explanation = cause(current, events, undefined, keySource, maskedKey);
         return finish(`${task}只完成了一部分；已取得的结果会保留。`, '由 Agent 交付可用部分，说明缺失内容及其影响，并按原任务恢复规则继续处理未完成部分。' +
             (explanation.advice === INVESTIGATE ? '' : explanation.advice), explanation.reason);
     }
@@ -163,7 +175,7 @@ export function summarizeFeedback(output, events, skill, keySource) {
     if (status === 'persistence_failed')
         return finish(`${task}的本地恢复记录未能保存完整；这不代表远端任务失败。`, '由 Agent 保留已知任务编号和已有结果，修复存储后查询原任务，避免重复提交。');
     if (status === 'recovery_failed') {
-        const explanation = cause(current, events);
+        const explanation = cause(current, events, undefined, keySource, maskedKey);
         return finish(`${task}本次续接未完成，原任务结果仍需核对。`, '由 Agent 检查原记录、账号及已有任务编号，修复后继续原任务，避免重新提交。' +
             (explanation.advice === INVESTIGATE ? '' : explanation.advice), explanation.reason);
     }
@@ -174,7 +186,19 @@ export function summarizeFeedback(output, events, skill, keySource) {
     }
     const stages = status === 'remote_failed' ? ['remote_execution']
         : status === 'preflight_failed' ? ['registry'] : status === 'upload_rejected' ? ['upload'] : undefined;
-    const explanation = cause(current, events, stages);
+    let explanation = cause(current, events, stages, keySource, maskedKey);
+    if (status === 'no_compatible_model' && explanation.advice === INVESTIGATE) {
+        const attempts = Array.isArray(output.attempts) ? output.attempts : [];
+        const groupSkipped = current.reason_code === 'key_group_unavailable'
+            || attempts.some(item => record(record(item).result).reason_code === 'key_group_unavailable');
+        if (groupSkipped) {
+            const targetModel = typeof current.model === 'string'
+                ? current.model
+                : typeof output.model === 'string' ? output.model : undefined;
+            const guidance = buildUnavailableGroupGuidance(targetModel, { keySource, maskedKey });
+            explanation = { reason: '', advice: guidance };
+        }
+    }
     const recovery = status === 'upload_rejected' && typeof output.run_record === 'string'
         ? '已完成的片段会保留。由 Agent 核验本片的已有上传回执，或在拒绝原因解决后为本片登记显式重传，然后继续同一转写。'
         : '';
@@ -188,5 +212,5 @@ export function summarizeFeedback(output, events, skill, keySource) {
         no_compatible_model: `${task}未找到满足当前要求的可用模型。`,
         attempt_limit: `${task}已达到本次允许的模型尝试次数，尚未取得完整结果。`,
     };
-    return finish(outcomes[status] ?? `${task}尚未完成，需要核对当前结果。`, explanation.advice + recovery, explanation.reason, operationContext({ ...current, ...(current.model ? {} : { model: output.model }) }, events.filter(e => !stages || stages.includes(e.stage)), keySource));
+    return finish(outcomes[status] ?? `${task}尚未完成，需要核对当前结果。`, explanation.advice + recovery, explanation.reason, operationContext({ ...current, ...(current.model ? {} : { model: output.model }) }, events.filter(e => !stages || stages.includes(e.stage)), keySource, maskedKey));
 }

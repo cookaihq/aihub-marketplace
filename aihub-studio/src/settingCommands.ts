@@ -13,7 +13,7 @@ import { AccountClient, type AccountToken, type AutoGroupsConfig, type SystemSta
 import {
   PLUGIN_NAME,
   credentialId,
-  maskSecret,
+  maskApiKey,
   maskWebhookUrl,
   resolveConfiguration,
   type LoadedAccountConfig,
@@ -82,11 +82,14 @@ function diagnoseToken(token: AccountToken, quotaPerUnit?: number) {
   if (token.group === 'auto' && token.cross_group_retry !== true) {
     warnings.push('未开启跨分组失败重试（cross_group_retry=false），建议开启以提高高可用性与低价兜底成功率。');
   }
+  if (token.group === 'auto' && Array.isArray(token.auto_groups) && token.auto_groups.length > 0) {
+    warnings.push('当前使用自定义「自动分组顺序」（非完整「全局 Auto」），若部分模型（如音频、视频或音色库）报 404，可在控制台点击「恢复全局 Auto」或通过 key-update 将 auto_groups 恢复为 []（保持 group="auto"、cross_group_retry=true）。');
+  }
   const needsAutoMigration = deprecatedUsed.length > 0 || removedUsed.length > 0;
   return {
     id: token.id,
     name: token.name,
-    masked_key: token.key ? maskSecret(token.key.startsWith('sk-') ? token.key : `sk-${token.key}`) : undefined,
+    masked_key: token.key ? maskApiKey(token.key.startsWith('sk-') ? token.key : `sk-${token.key}`) : undefined,
     status: token.status === 1 ? 'enabled' : token.status === 2 ? 'disabled' : `status_${token.status}`,
     group: token.group || '(empty)',
     auto_groups: token.auto_groups ?? [],
@@ -485,7 +488,7 @@ export async function keyCreateCommand(
     }
 
     const fullKey = await client.revealTokenKey(tokenObj.id);
-    const maskedKey = maskSecret(fullKey);
+    const maskedKey = maskApiKey(fullKey);
 
     let savedEnvPath: string | undefined;
     let verifiedSource: string | undefined;
@@ -652,7 +655,7 @@ export async function keyRevealCommand(
     status: 'ok',
     key_id: token!.id,
     key_name: token!.name,
-    masked_key: maskSecret(fullKey),
+    masked_key: maskApiKey(fullKey),
     target_directory: targetDirectory,
     target_path: targetPath,
     security_notice: 'API Key 明文已以私有文件权限保存至目标路径，未在终端或对话输出明文；请妥善保管并在使用后及时清理。',

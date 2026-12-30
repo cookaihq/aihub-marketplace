@@ -308,7 +308,10 @@ export async function runTranscription(cfg: LoadedConfig, options: {
         }
       } catch (error) {
         if (error instanceof TaskPersistenceError) part.result = error.output();
-        else return finish(part.task_record ? 'recovery_failed' : 'preprocessing_failed', { error: (error as Error).message });
+        else return finish(part.task_record ? 'recovery_failed' : 'preprocessing_failed', {
+          error: (error as Error).message,
+          ...(error instanceof ApiError ? { failure: failureInfo(error, cfg) } : {}),
+        });
       }
       await save();
       if (typeof part.result.model === 'string' && part.result.model.length > 0 && part.result.model !== options.model) return finish('merge_failed', { error: 'The remote task reported a different model; its result and task ID were retained without resubmission.' });

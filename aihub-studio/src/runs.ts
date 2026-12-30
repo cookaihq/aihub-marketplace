@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AihubmaxClient, ApiError } from './apiClient.js';
-import { credentialId, sanitized, type LoadedConfig } from './config.js';
+import { credentialId, maskApiKey, sanitized, type LoadedConfig } from './config.js';
+import { buildUnavailableGroupGuidance } from './keyGroupError.js';
 import { selectionPlan, type Candidate, type SelectionPlan, type SelectionPlanOptions } from './selection.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord } from './state.js';
 import { isRealSubpath, sameRealPath } from './pathIdentity.js';
@@ -106,17 +107,18 @@ function output(run: RunRecord, record: string): Record<string, unknown> {
   };
 }
 
-async function available(client: AihubmaxClient, candidate: Candidate): Promise<string | undefined> {
+async function available(client: AihubmaxClient, candidate: Candidate, cfg: LoadedConfig): Promise<string | undefined> {
   if (candidate.protocol === 'gemini-native' && candidate.model === 'lyria-3-pro-preview') return undefined;
   const live = await client.listLiveModels();
   if (generationModelAvailable(live, candidate.model, candidate.params ?? {})) return undefined;
+  const keyCtx = { keySource: cfg.sources.AIHUB_API_KEY, maskedKey: maskApiKey(cfg.apiKey) };
   try {
     const pricing = await client.getPricing();
     if (canAttemptModelExecution(live, pricing, candidate.model, candidate.params ?? {})) return undefined;
-    const diag = diagnoseUnavailableModel(candidate.model, pricing.models.get(candidate.model), live);
+    const diag = diagnoseUnavailableModel(candidate.model, pricing.models.get(candidate.model), live, keyCtx);
     if (diag) return `${diag.reason} ${diag.next_step}`;
-  } catch { /* Fall back to generic message if /api/pricing is unreachable. */ }
-  return 'The model is not visible to the current API key (/v1/models). Check key groups with aihub-setting.';
+  } catch { /* Fall back to unified key-group guidance if /api/pricing is unreachable. */ }
+  return buildUnavailableGroupGuidance(candidate.model, keyCtx);
 }
 
 /** A terminal task failure is distinct from a failed request, query or download. */
@@ -270,16 +272,28 @@ export async function continueRun(cfg: LoadedConfig, recordInput: string, waitSe
         run.attempts.push(attempt);
       }
       let rejection = candidate.rejection;
+      let rejectedByAvailability = false;
       if (!rejection) {
-        try { rejection = await available(client, candidate); }
-        catch (error) {
+        try {
+          rejection = await available(client, candidate, cfg);
+          rejectedByAvailability = Boolean(rejection);
+        } catch (error) {
           attempt.result = { status: 'preflight_failed', model: candidate.model, error: (error as Error).message, failure: failureInfo(error, cfg) };
           return finish('preflight_failed');
         }
       }
       if (rejection) {
         attempt.state = 'skipped';
-        attempt.result = { status: 'incompatible_or_unavailable', model: candidate.model, reason: rejection };
+        attempt.result = {
+          status: 'incompatible_or_unavailable',
+          model: candidate.model,
+          reason: rejection,
+          ...(rejectedByAvailability ? {
+            reason_code: 'key_group_unavailable',
+            key_source: cfg.sources.AIHUB_API_KEY,
+            masked_key: maskApiKey(cfg.apiKey),
+          } : {}),
+        };
         run.cursor++;
         await saveRun(cfg, record, run);
         continue;

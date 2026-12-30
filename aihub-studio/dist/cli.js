@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { ACCOUNT_SETUP_HINT, BUNDLED_SKILLS, CREDENTIAL_SETUP_HINT, ConfigurationError, inspectConfig, loadAccountConfig, loadConfig, redact, sanitized, } from './config.js';
+import { ACCOUNT_SETUP_HINT, BUNDLED_SKILLS, CREDENTIAL_SETUP_HINT, ConfigurationError, inspectConfig, loadAccountConfig, loadConfig, maskApiKey, redact, sanitized, } from './config.js';
 import { checkMediaTools } from './download.js';
 import { models, describe } from './models.js';
 import { AihubmaxClient, ApiError } from './apiClient.js';
+import { buildKeyGroupIssue, classifyKeyGroupError } from './keyGroupError.js';
 import { AccountApiError } from './accountClient.js';
 import { downloadElevenlabsCatalogue } from './voiceLibrary.js';
 import { generate, createVoice, resume, adoptTask, upload, nativeMusic, TaskPersistenceError, failureInfo } from './workflow.js';
@@ -378,7 +379,12 @@ async function mainWithDiagnostics(argv, events) {
             else if (command === 'models') {
                 output = {
                     schema_version: 1,
-                    ...await models(new AihubmaxClient(cfg), flags.media ? media(flags) : undefined, flags.keyword, { refresh: flags['refresh-catalog'] === true, includeNonEntry: flags['include-non-entry'] === true }),
+                    ...await models(new AihubmaxClient(cfg), flags.media ? media(flags) : undefined, flags.keyword, {
+                        refresh: flags['refresh-catalog'] === true,
+                        includeNonEntry: flags['include-non-entry'] === true,
+                        keySource: cfg.sources.AIHUB_API_KEY,
+                        maskedKey: maskApiKey(cfg.apiKey),
+                    }),
                     model_selection: cfg.modelSelection,
                 };
             }
@@ -499,13 +505,45 @@ async function mainWithDiagnostics(argv, events) {
         }
         output = sanitized(output, secrets());
     }
-    const failure = output.failure ?? output.result?.failure;
+    const resultObj = output.result && typeof output.result === 'object' && !Array.isArray(output.result)
+        ? output.result : undefined;
+    const nestedResultObj = resultObj?.result && typeof resultObj.result === 'object' && !Array.isArray(resultObj.result)
+        ? resultObj.result : undefined;
+    const failure = (output.failure ?? resultObj?.failure ?? nestedResultObj?.failure);
     if (cfg && failure?.http_status === 401) {
         output.configuration_issue = {
             reason: 'authentication_rejected', http_status: 401,
             keys: ['AIHUB_API_KEY'], sources: { AIHUB_API_KEY: cfg.sources.AIHUB_API_KEY }, service_url: cfg.baseUrl,
             next_step: `Check the key's account access to the reported service. ${CREDENTIAL_SETUP_HINT} Repair the effective source file. Do not replay a business request automatically.`,
         };
+    }
+    if (cfg && failure && !['delivered', 'ok', 'ready', 'upload_recovery_ready'].includes(String(output.status))) {
+        const failureDetails = failure.details && typeof failure.details === 'object' && !Array.isArray(failure.details)
+            ? failure.details : undefined;
+        const messageCandidates = [
+            failureDetails?.message,
+            failure.message,
+            typeof resultObj?.error === 'string' ? resultObj.error : undefined,
+            typeof output.error === 'string' ? output.error : undefined,
+        ].find(v => typeof v === 'string' && v.trim());
+        const modelCandidate = [
+            resultObj?.model,
+            output.model,
+            parsed?.command === 'voices' ? 'elevenlabs/public-voices' : undefined,
+            parsed?.command === 'upload' ? 'aihub-file-upload' : undefined,
+        ].find(v => typeof v === 'string' && v.trim());
+        const groupMatch = classifyKeyGroupError({
+            httpStatus: typeof failure.http_status === 'number' ? failure.http_status : undefined,
+            code: failure.code ?? failureDetails?.code,
+            message: messageCandidates,
+            model: modelCandidate,
+        });
+        if (groupMatch) {
+            output.key_group_issue = sanitized(buildKeyGroupIssue(groupMatch, {
+                keySource: cfg.sources.AIHUB_API_KEY,
+                maskedKey: maskApiKey(cfg.apiKey),
+            }), secrets());
+        }
     }
     const activityRecord = output.run_record ?? output.creation_record ?? output.record ?? output.design_record;
     if (cfg && typeof activityRecord === 'string' && (!caught || output.status === 'persistence_failed'))

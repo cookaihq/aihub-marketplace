@@ -39,7 +39,7 @@ AIHUB_MODEL_MAX_ATTEMPTS=2
   2. `per_call`：支持多图张数叠加、`multiplier`（如 Suno `max_mode: true` × 2）、参考图附加费（`seedream-5.5` 每图每张加 `$0.012`、`grok-imagine-image-2.0` `low`/`medium` 画质与每图 `$0.01`）、`billing_plugin_variants` 多通道独立估价（如 `seedream-5.5` 在 `seedream-cheap` 单张 1.5K/2K/4K PNG 按 `$0.028/次`，`1k`/`jpeg`/`transparent`/多图批量自动回退 `bytedance`），以及 2 首部分折算提示与按秒/-c 按次对比。
   3. `per_credit`：支持按图积分（Kling 4.0 生图、Midjourney）与按秒视频积分（Kling 4.0 视频 × 时长、`omni-video` 含视频/主体输入 `0.6x` 系数及 `1080p`/`4k` `hdr` 附加费）。
   4. `per_token` / `per_character` / `per_page` / `free`：按 Unicode 字符数/页数/token（含 `gemini-3*` 与 `mai-image-2.7*`）或免费（`$0`）计算。
-- **分组倍率区间与免责声明**：`Auto` Key 同时输出「最低优惠组估算」与「标准/兜底组估算」区间，并固定附带 `is_estimate: true` 与「仅供参考，最终扣费以服务端账单为准，任务失败全额退还」。若检测到当前 Key 绑定已下线分组（`image`/`seedance` 等）、即将退役分组（`default`/`Official`/`Enterprise`）或缺少目标模型分组，主动提示使用 `aihub-setting` 迁移至 `Auto`。
+- **分组倍率区间与免责声明**：`Auto` Key 同时输出「最低优惠组估算」与「标准/兜底组估算」区间，并固定附带 `is_estimate: true` 与「仅供参考，最终扣费以服务端账单为准，任务失败全额退还」。若检测到当前 Key 绑定已下线分组（`image`/`seedance` 等）、即将退役分组（`default`/`Official`/`Enterprise`）、自定义「自动分组顺序」未覆盖或缺少目标模型分组，主动输出生效 Key 位置与控制台同格式脱敏 Key（`sk-xxxx**********yyyy`），提示前往 <https://api.aihubmax.com/keys> 或使用 `aihub-setting` 的 `key-update` 修改为 `auto` 并恢复完整「全局 Auto」（`group="auto"`、`auto_groups=[]`、`cross_group_retry=true`）。
 
 ### 多步动作链与有状态实体衔接
 
@@ -102,7 +102,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" continue --skill "${AIHUB_CALLER}" 
 | `submitted` / `waiting` / `query_failed` / `download_failed` / `partial` | 用 `continue` 恢复原任务；部分成功先交付已通过检查的文件。 |
 | `preflight_failed` | 修复预检或缺失分组问题后继续；模型清单查询失败不等于某模型不可用。 |
 | `submission_unknown` / `persistence_failed` | 保留全部记录及已知任务 ID；先核对原提交或按内层 `result.next_action` 恢复，严禁重发。 |
-| `failed` / `no_compatible_model` / `attempt_limit` | 当前计划停止。报告 `attempts`、`excluded`、`error.hint` 和已知任务 ID。 |
+| `failed` / `no_compatible_model` / `attempt_limit` | 当前计划停止。报告 `attempts`、`excluded`、`error.hint`、`key_group_issue`（如有）和已知任务 ID；若为分组未配置或当前 Key 不可见，首轮直接告知生效 Key 位置、脱敏 Key 及修改为 `auto` + 完整「全局 Auto」的步骤。 |
 
 ### ElevenLabs 预置音色库与默认音色
 

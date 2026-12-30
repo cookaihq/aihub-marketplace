@@ -12,4 +12,6 @@
 
 目录按供应方、实际网关账号及固定查询条件隔离，保存在本机私有缓存中。首次下载与主动重新下载统一通过 `POST /v3/task/submit`（`model: "elevenlabs/public-voices"`、`limit: 500`、`offset: 0` 起始）按 `data.has_more` 与 `data.next_offset` 顺序拉取全部页面；全部页面拉取完整且总数一致后才原子替换本地目录缓存。任何网络、认证或结构失败均保留旧缓存，不写入半截目录。
 
+若 `voices` CLI 或配置中心音色库遇到上游分组错误（如 HTTP `404` `Model elevenlabs/public-voices is not configured for any group available to this request`、HTTP `403` 分组无权访问/已弃用或 HTTP `503` `auto groups is not enabled`），程序会直接返回清晰中文指引，标明当前生效 `AIHUB_API_KEY` 所在位置与控制台同格式脱敏 Key（`sk-xxxx**********yyyy`），指引前往 <https://api.aihubmax.com/keys> 或通过 `aihub-setting` 的 `key-update` 将分组调整为 `auto` 并恢复完整「全局 Auto」（控制台点击「恢复全局 Auto」，或设置 `group="auto"`、`auto_groups=[]`、`cross_group_retry=true`）。浏览器端绝不透传完整明文 Key 或上游原始错误响应体；CLI 场景 Agent 须首轮直接完整告知上述四要素，不得仅笼统回复“AIhub 返回了 404”。
+
 页面空闲 60 分钟到期，按 `scripts/ui.py start|status|stop --page configuration` 核对并重开同一项目的实例。交付链接时按 UI 生命周期规则提供实际期限、重开请求以及 FRP / Tailscale 跨设备提示；不默认开隧道。

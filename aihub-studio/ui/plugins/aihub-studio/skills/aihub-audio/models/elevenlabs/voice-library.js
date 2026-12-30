@@ -128,7 +128,7 @@
         if(!current())return;
         this.message(error.message,true);
         if(!this.rows.length){
-          this.dialog.querySelector('#el-list').innerHTML=`<div class="el-empty"><span class="el-empty-icon">${icon('info')}</span><h3>音色库暂时没有加载成功</h3><p>请检查网络后重试，已保存的音色与收藏会保留。</p><button data-el="refresh">重新下载</button></div>`;
+          this.dialog.querySelector('#el-list').innerHTML=`<div class="el-empty"><span class="el-empty-icon">${icon('info')}</span><h3>音色库暂时没有加载成功</h3><p>请按上方提示检查网络或 API Key 分组后重试，已保存的音色与收藏会保留。</p><button data-el="refresh">重新下载</button></div>`;
         }
       }finally{
         if(current()){this.loading=false;this.paintCache();if(this.loaded)this.renderRows();this.paintFooter();}

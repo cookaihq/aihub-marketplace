@@ -1,8 +1,8 @@
 ---
 name: aihub-audio
 metadata:
-  version: "8.0.6"
-description: v8.0.6｜通过 AIhub 合成语音、多音色对话、音效、人声分离、变声、配音与大录音分片转写，支持 ElevenLabs 音色库与音色设计及实时价格/能力选型。
+  version: "8.0.7"
+description: v8.0.7｜通过 AIhub 合成语音、多音色对话、音效、人声分离、变声、配音与大录音分片转写，支持 ElevenLabs 音色库与音色设计及实时价格/能力选型。
 compatibility: Claude Code, Codex, WorkBuddy and Hermes; Node.js 18 or newer, FFmpeg and ffprobe on PATH for transcription, AIhub API access.
 ---
 
@@ -81,4 +81,4 @@ Paraformer 分片上传被拒时，含旧版 6.5/6.6 记录，按 [分片上传�
 
 完成生成或转写后，CLI 会自动对交付文件执行纯本地确定性校验（`delivery_check`：文件可读性、SHA-256、音频时长与音轨、转写产物完整性等），不调用外部模型，也不因校验差异自动重生成。若发现硬性条件不符，交付已有文件并说明具体差异，由用户决定是否调整或重做。
 
-调用异常（含 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)，保留已有确认与提交保护。
+调用异常（含上游 404/403/503 API Key 分组错误 `key_group_issue` 与 V3 `error.hint` 参数建议）、结果待确认、部分完成或恢复时，读取并遵守[调用异常反馈与本地报告](../../references/error-reports.md)；遇分组错误（包括 `voices` / `elevenlabs/public-voices`、分片上传 `aihub-file-upload` 或合成模型报 404/403/503 分组未配置/受限）须首轮直接告知原因、生效 Key 位置与控制台同格式脱敏 Key、前往 <https://api.aihubmax.com/keys> 或 `aihub-setting` 修改分组以及 `auto` + 完整「全局 Auto」指引（控制台点击「恢复全局 Auto」或设置 `group="auto"`、`auto_groups=[]`、`cross_group_retry=true`），禁止仅笼统回复“AIhub 返回了 404”，保留已有确认与提交保护。

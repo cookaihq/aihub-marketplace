@@ -4,11 +4,12 @@ import { readFile, rename, stat, unlink, mkdir, writeFile } from 'node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AihubmaxClient, ApiError, PollBudgetExceededError, } from './apiClient.js';
-import { credentialId, sanitized } from './config.js';
+import { credentialId, maskApiKey, sanitized } from './config.js';
+import { buildUnavailableGroupGuidance } from './keyGroupError.js';
 import { findIndexModel, loadBundledFallbackIndex, loadPricingIndex } from './catalog.js';
 import { checkMediaTools, downloadAssets, downloadJsonAssets, validateLocalMedia } from './download.js';
 import { extractProducedEntities } from './entities.js';
-import { canAttemptModelExecution, generationModelAvailable, validateGeneration } from './models.js';
+import { canAttemptModelExecution, diagnoseUnavailableModel, generationModelAvailable, validateGeneration } from './models.js';
 import { createPrivateFile } from './privateFile.js';
 import { isRealSubpath, sameRealPath } from './pathIdentity.js';
 import { speechParameters } from './speech.js';
@@ -811,15 +812,24 @@ async function generateJob(cfg, options) {
     try {
         const live = await client.listLiveModels();
         let allowed = generationModelAvailable(live, options.model, cleanInput);
+        let pricingEntry;
+        let pricingLoaded = false;
         if (!allowed) {
             try {
                 const pricing = await client.getPricing();
+                pricingLoaded = true;
+                pricingEntry = pricing.models.get(options.model);
                 allowed = canAttemptModelExecution(live, pricing, options.model, cleanInput);
             }
             catch { /* Offline or legacy mocks without /api/pricing fall back to /v1/models check. */ }
         }
         if (!allowed) {
-            throw new Error('The model is not visible in the current key /v1/models list. Run models or check key groups via aihub-setting. No generation was submitted.');
+            const keyCtx = { keySource: cfg.sources.AIHUB_API_KEY, maskedKey: maskApiKey(cfg.apiKey) };
+            const diag = pricingLoaded ? diagnoseUnavailableModel(options.model, pricingEntry, live, keyCtx) : undefined;
+            const detail = diag
+                ? `${diag.reason} ${diag.next_step}`
+                : buildUnavailableGroupGuidance(options.model, keyCtx);
+            throw new Error(`${detail} 本次未提交生成请求。`);
         }
     }
     catch (error) {

@@ -1,6 +1,7 @@
 /** Route C model discovery, executable intersection, group diagnostics, describe, and dynamic validation. */
 import { ApiError } from './apiClient.js';
 import { AIHUB_CATALOG_BASE_URL } from './config.js';
+import { AIHUB_KEYS_CONSOLE_URL, formatKeyIdentity } from './keyGroupError.js';
 import { findIndexModel, loadBundledFallbackIndex, loadModelApiSpec, loadModelDetailDoc, loadPricingIndex, resolveExecutionProtocol, retiredOrHiddenModelHint, } from './catalog.js';
 import { DEPRECATED_GROUPS, REMOVED_GROUPS, estimateModelCost } from './pricing.js';
 import { ELEVEN_ALL_V3_MODELS, VOICE_CREATE_MODEL, validateElevenLabsV3 } from './elevenlabs.js';
@@ -92,15 +93,20 @@ export function canAttemptModelExecution(live, pricingTable, model, params = {})
     return groups.length === 0 || groups.some(g => activeGroups.has(g) || !groupsWithCanaries.has(g));
 }
 /** Diagnose why a model present in `/api/pricing` is absent from the current Key's `/v1/models`. */
-export function diagnoseUnavailableModel(modelId, pricingEntry, liveModels) {
+export function diagnoseUnavailableModel(modelId, pricingEntry, liveModels, keyCtx) {
     if (liveModels.has(modelId))
         return undefined;
+    const keyIdentity = formatKeyIdentity(keyCtx);
+    const keySource = keyCtx?.keySource?.trim() || undefined;
+    const maskedKey = keyCtx?.maskedKey?.trim() || undefined;
     if (!pricingEntry) {
         return {
-            reason: `模型 ${modelId} 当前未在平台 /api/pricing 中启用。`,
+            reason: `模型 ${modelId} 当前未在平台 /api/pricing 中启用。如为手动指定模型，也请核对模型 ID 是否拼写正确。`,
             enable_groups: [],
             deprecated_groups_involved: [],
-            next_step: '请通过 models 查询当前平台已启用的可用模型。',
+            ...(keySource ? { key_source: keySource } : {}),
+            ...(maskedKey ? { masked_key: maskedKey } : {}),
+            next_step: `${keyIdentity}请通过 models 查询当前平台已启用的可用模型。`,
         };
     }
     const enableGroups = pricingEntry.enable_groups ?? [];
@@ -112,11 +118,13 @@ export function diagnoseUnavailableModel(modelId, pricingEntry, liveModels) {
         ? `；注意原旧分组（${removedGroups.join('、')}）已拆分为独立厂商/优惠分组，若旧 Key 仍写死旧分组将触发 403`
         : '';
     return {
-        reason: `模型 ${modelId} 已在平台启用（所属分组：${groupList || '未声明'}），但不在当前 API Key 的 /v1/models 可见清单中。可能原因：当前 Key 未包含对应分组、仍绑定即将退役分组（default/Official/Enterprise）或未开启 Auto 自动分组${legacyNote}。`,
+        reason: `模型 ${modelId} 已在平台启用（所属分组：${groupList || '未声明'}），但不在当前 API Key 的 /v1/models 可见清单中。可能原因：当前 Key 未包含对应分组、选用了 auto 但自定义「自动分组顺序」未覆盖该模型、仍绑定即将退役分组（default/Official/Enterprise）或未开启完整「全局 Auto」自动分组${legacyNote}。`,
         enable_groups: enableGroups,
         deprecated_groups_involved: deprecatedGroups,
         ...(removedGroups.length ? { removed_groups_involved: removedGroups } : {}),
-        next_step: '请使用 aihub-setting 查看并修改当前 API Key 分组（建议迁移至 Auto），或新建一把默认 Auto 分组的 API Key。',
+        ...(keySource ? { key_source: keySource } : {}),
+        ...(maskedKey ? { masked_key: maskedKey } : {}),
+        next_step: `${keyIdentity}请前往 AIhub 控制台 ${AIHUB_KEYS_CONSOLE_URL} 修改该 API Key 的分组，或使用 aihub-setting 的 key-update 修改；如不熟悉分组配置，建议将分组修改为 auto，并将「自动分组顺序」设置为完整「全局 Auto」（控制台点击「恢复全局 Auto」，或通过 aihub-setting 设置 group="auto"、auto_groups=[]、cross_group_retry=true）。`,
     };
 }
 /**
@@ -160,7 +168,16 @@ export async function models(client, media, keyword, opts = {}) {
             models: [],
             catalog_only: fallbackRows,
             error: error.message,
-            ...(error instanceof ApiError ? { failure: { http_status: error.status, ambiguous: error.ambiguous } } : {}),
+            ...(error instanceof ApiError ? {
+                failure: {
+                    http_status: error.status,
+                    code: error.code,
+                    type: error.type,
+                    request_id: error.requestId,
+                    ambiguous: error.ambiguous,
+                    ...(error.details ? { details: error.details } : {}),
+                },
+            } : {}),
         };
     }
     // Normalize Fabric billing variants (fabric-1.0[480p], fabric-1.0[720p]) across live & pricing maps.
@@ -201,7 +218,10 @@ export async function models(client, media, keyword, opts = {}) {
         const pluginBillingInferred = isOmittedFromV1ModelsByPluginBilling(pricingEntry)
             && ((pricingEntry.enable_groups ?? []).some(g => activeGroups.has(g)) || effectiveLive.size === 0);
         if (!visibleInV1 && !pluginBillingInferred) {
-            const diag = diagnoseUnavailableModel(id, pricingEntry, effectiveLive);
+            const diag = diagnoseUnavailableModel(id, pricingEntry, effectiveLive, {
+                keySource: opts.keySource,
+                maskedKey: opts.maskedKey,
+            });
             if (diag && (kw === id.toLowerCase() || unavailableDiagnostics.length < 20)) {
                 unavailableDiagnostics.push({ model: id, media: entryMedia, ...diag });
             }
@@ -304,7 +324,7 @@ export async function describe(model, opts = {}) {
         ...(entry.pricingNote ? { pricing_note: entry.pricingNote } : {}),
         ...(entry.detailDoc ? { detail_doc_url: modelDetailUrl(model) } : {}),
         ...(docResult?.doc ? { detail_doc: docResult.doc } : {}),
-        note: '参数规格按需从定价元数据加载，不代表当前 Key 已开通对应分组权限；正式提交前请结合 models 与 plan 校验可用性与费用估算。',
+        note: `参数规格按需从定价元数据加载，不代表当前 Key 已开通对应分组权限；正式提交前请结合 models 与 plan 校验可用性与费用估算。若提交时返回分组未配置或受限错误（如 404/403），请前往 ${AIHUB_KEYS_CONSOLE_URL} 或通过 aihub-setting 修改当前 API Key 分组（建议设为 auto 并恢复完整「全局 Auto」）。`,
     };
 }
 function checkParamTypes(parameters, params, model) {

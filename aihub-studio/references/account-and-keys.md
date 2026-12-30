@@ -9,7 +9,7 @@ Windows 原生环境统一用 `& "<Plugin目录>/scripts/aihub.ps1"` 替换示�
 `AIHUB_ACCESS_TOKEN` 与可选 `AIHUB_FEISHU_WEBHOOK_URL` 默认保存在 **`~/.config/aihub-studio/.env`**（与 `AIHUB_API_KEY` 同文件合并，保留无关行；同样支持进程环境变量优先、项目四层配置及 `--no-global-config`）。
 
 - **严禁混发凭据**：`AIHUB_ACCESS_TOKEN` 仅用于 `/api/user/*`、`/api/token/*`、`/api/status`；`AIHUB_API_KEY` 仅用于 `/v1/models`、`/v3/task/*`、`/v1beta/*`。
-- **脱敏约定**：所有 CLI 输出、日志与诊断记录统一使用 `head4****tail4` 脱敏密钥，隐藏飞书 Webhook URL 尾部 token 段。
+- **脱敏约定**：业务 `AIHUB_API_KEY`（`sk-` 前缀）与 `aihub-setting` 的 `masked_key` 统一按 AIhub 控制台同格式脱敏展示（如 `sk-dhjE**********k8Dy`），便于直接对照控制台定位对应密钥；PAT（`AIHUB_ACCESS_TOKEN`）与其他非 `sk-` 密钥保持 `head4****tail4` 脱敏，并隐藏飞书 Webhook URL 尾部 token 段。绝不在输出、日志或诊断中回显完整明文密钥。
 - **创建最小权限 PAT**：打开 <https://api.aihubmax.com/security>（左侧「个人 → 安全与访问」），在「访问令牌」卡片右上角点击 **「+ 创建访问令牌」**，建议选择 30 天 / 90 天 / 180 天过期时间（不建议点「全选」），在「权限 → 个人」中按场景点亮按钮（其余「用量 / 钱包 / 账户安全」保持不选）：
 
 | 使用场景 | 控制台勾选（「权限 → 个人」） | 对应权限标识（排查参考） |
@@ -58,6 +58,7 @@ node "<Plugin目录>/scripts/aihub.mjs" key-inspect --skill aihub-setting --key-
 
 - **已下线旧分组（`image`、`seedance`、`seedance-cheap`、`seedance-face`）** 已拆分为 `bytedance`、`seedream-cheap`、`openai`、`microsoft`、`xai`、`xai-cheap`、`seedance-cheap1`、`seedance-cheap2`、`seedance-call` 等独立分组，旧 Key 若仍写死上述旧组将直接返回 `403`。
 - **`default`、`Official`、`Enterprise` 分组**即将退役。检查结果会自动标出仍绑定已下线分组、即将退役分组或未开启 `cross_group_retry` 的旧 Key，并附带 `key-update` 原地迁移至 `Auto` 的建议。
+- **自定义「自动分组顺序」（非完整「全局 Auto」）提示**：当某把 Key 为 `group: "auto"` 且设置了非空 `auto_groups` 时，`key-list` / `key-inspect` 会给出温和诊断提示，说明其仅覆盖所选子集、并非完整「全局 Auto」；若调用音频、视频或音色库等模型遇到 404 分组未配置错误，可在控制台 <https://api.aihubmax.com/keys> 点击「恢复全局 Auto」，或通过 `key-update` 将其调整为 `group: "auto"`、`auto_groups: []`、`cross_group_retry: true`。
 
 ### API Key 创建（个人 / 团队 / Agent / 自定义 / 批量）
 

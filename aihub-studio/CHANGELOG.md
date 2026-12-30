@@ -1,3 +1,11 @@
+## 8.1.6 — 2026-12-30
+
+- **控制台同格式 API Key 脱敏展示（`maskApiKey`）**：`src/config.ts` 新增专用 `maskApiKey()` 对齐 AIhub 控制台脱敏格式（`sk-` 前缀下按主体长度 `<=4` 全 `*`、`<=8` `2+****+2`、`>8` `4+**********+4`，例如 `sk-dhjE**********k8Dy`，非 `sk-` 回退 `maskSecret()`）；`AIHUB_API_KEY` 配置检查与 `aihub-setting` 的 `masked_key` 统一切换至 `maskApiKey()`，PAT 等非 `sk-` 密钥保持 `head4****tail4` 原行为。
+- **上游 API Key 分组错误精准识别与四要素提示**：新增纯确定性分组错误分类器与提示构造器（`src/keyGroupError.ts`，零额外网络请求），精准识别三类上游分组错误（HTTP `404` `model_not_found` 分组未配置模型、HTTP `403` 分组无权访问/已弃用、HTTP `503` `auto groups is not enabled`），不误伤普通 404 或通用 403/额度/内容审核错误；`src/apiClient.ts`、`src/userFeedback.ts`、`src/diagnostics.ts`、`src/cli.ts`（顶层 `failure`、内层 `result.failure` 与分片上传 `upload_rejected` 内层 `failure` 统一输出结构化 `key_group_issue`）、`src/models.ts`、`src/runs.ts`、`src/workflow.ts`、`src/audioRun.ts` 完整透出原因、当前生效 Key 位置与控制台同格式脱敏 Key、前往 `https://api.aihubmax.com/keys` 或使用 `aihub-setting` `key-update` 修改步骤，以及 `auto` + 完整「全局 Auto」（`group="auto"`、`auto_groups=[]`、`cross_group_retry=true`）指引；`diagnostics.ts` `PUBLIC_CODES` 新增 `model_not_found` 且 `issue-draft.md` 严格不写入本机路径 `key_source` 或 `masked_key` 指纹。
+- **`aihub-setting` 与 ElevenLabs 音色库同步**：`settingCommands.ts` 为 `group="auto"` 且自定义非空 `auto_groups` 的 Key 增加温和 404 排查诊断；`scripts/voice-library.mjs` 复用分组分类器向配置中心音色库返回清晰脱敏中文指引（严禁透传完整明文 Key 或上游原始响应体），同步微调 `voice-library.js` 空态副标题并经 `sync_ui.py` 更新 `aihub-studio/ui/`；同步更新全套 `references/`、5 个 `SKILL.md` 与 `README.md`。
+- **内置 Skill 版本**：Image `5.1.6`、Video `5.1.6`、Audio `8.0.7`、Music `7.1.6`、Setting `1.0.6`。
+- **验收状态**：Windows 原生全量单测、UI 同步测试、`skill-schema`（`standard` + `workspace`）5 Skill 校验及隔离 `CODEX_HOME` 下 Windows 原生 Codex 实测通过（本地 mock 复现 `elevenlabs/public-voices` 404，零真实付费调用）；按 2026-12-02 规则不使用 WorkBuddy 测试；**macOS 实机验收待接续**。
+
 ## 8.1.5 — 2026-12-08
 
 - **配置中心与账户页共用 UI 升级至 `skill_ui` `3.0.2`（修复空字段范围切换阻断与误弹兜底框）**：修复在 `--page configuration` 与 `--page account` 中未填写 `AIHUB_API_KEY` / `AIHUB_ACCESS_TOKEN` 时点击左侧“项目”卡片或可写文件因发起空 `switches` 而报错阻断并连带误触发 L1/L2/L3 保存失败兜底框的问题；无生效来源空字段改为本地直接改选保存位置并展开文件详情（标记“已选保存位置”），点击不可写文件仍只查看详情；补充清空输入时清理残留空 `switchIntents`、增量重载保留目标及后端 `ScopePlanner` 三类 `blocked` 精确归因。

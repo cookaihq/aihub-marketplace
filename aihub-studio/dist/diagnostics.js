@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { credentialId, sanitized } from './config.js';
+import { credentialId, maskApiKey, sanitized } from './config.js';
 import { assertOutsideInstallation, withJobLock, writePrivateRecord, writePrivateText } from './state.js';
 import { jsonBlock, localLink, redactEvidence, upstreamEvidence } from './diagnosticEvidence.js';
 import { summarizeFeedback } from './userFeedback.js';
@@ -126,14 +126,15 @@ function errorDetails(error) {
     return Object.fromEntries(['type', 'hint', 'unsupported_parameters', 'suggested_remove_parameters']
         .filter(key => error?.[key] !== undefined).map(key => [key, redactEvidence(error[key])]));
 }
-const PUBLIC_CODES = new Set(['model_unavailable', 'model_not_support_capability', 'content_policy_violation', 'timeout',
+const PUBLIC_CODES = new Set(['model_unavailable', 'model_not_found', 'model_not_support_capability', 'content_policy_violation', 'timeout',
     'requested_options_unavailable', 'unsupported_parameters',
     'service_unavailable', 'network_error', 'ambiguous', 'invalid_response', 'insufficient_quota', 'invalid_api_key',
     'rate_limit_exceeded', 'authentication_error', 'permission_denied']);
 /** An update error must not hide usable files from an earlier observation. Never link a missing file. */
 export async function existingFeedback(output, skill) {
     const c = context.getStore();
-    const summary = sanitized(summarizeFeedback(output, c?.events ?? [], skill ?? c?.cfg?.skill, c?.cfg?.sources.AIHUB_API_KEY), c?.cfg ? [c.cfg.apiKey] : []);
+    const maskedKey = c?.cfg?.apiKey ? maskApiKey(c.cfg.apiKey) : undefined;
+    const summary = sanitized(summarizeFeedback(output, c?.events ?? [], skill ?? c?.cfg?.skill, c?.cfg?.sources.AIHUB_API_KEY, maskedKey), c?.cfg ? [c.cfg.apiKey] : []);
     const warning = '本轮排障报告更新失败，已有记录可能未包含最新结果；原任务结果仍保留。';
     const notice = { ...summary, show_notice: true, warning,
         user_notice: [summary?.user_notice, warning].filter(Boolean).join('') };
@@ -151,7 +152,8 @@ export async function existingFeedback(output, skill) {
 }
 export async function feedback(cfg, output, events) {
     const c = context.getStore();
-    const summary = sanitized(summarizeFeedback(output, events, cfg.skill, cfg.sources.AIHUB_API_KEY), [cfg.apiKey]);
+    const maskedKey = cfg.apiKey ? maskApiKey(cfg.apiKey) : undefined;
+    const summary = sanitized(summarizeFeedback(output, events, cfg.skill, cfg.sources.AIHUB_API_KEY, maskedKey), [cfg.apiKey]);
     const notice = summary ? { ...summary, show_notice: true, ...(c?.warning ? { warning: c.warning } : {}) } : undefined;
     const hasRecord = c?.record || [output.run_record, output.source_record, output.record].some(v => typeof v === 'string');
     if (!events.length && !hasRecord)

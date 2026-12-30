@@ -18,10 +18,21 @@
 
 ## 模型访问与本次 API Key 的核查
 
-模型访问或权限问题，**先核查本次配置并实际生效的 AIhub API Key 对该模型的调用权限**，不从“当前账号”推导这把 Key 的授权，也不直接要求管理员给账号开通模型。
+模型访问或权限问题，**先核查本次配置并实际生效的 AIhub API Key 对该模型的调用权限与分组配置**，不从“当前账号”推导这把 Key 的授权，也不直接要求管理员给账号开通模型。
 
-1. Agent 保持原业务 cwd、调用方 Skill、进程覆盖与全局开关，使用真实 `config-check`／`doctor` 来源报告核对 `AIHUB_API_KEY` 的生效来源。`feedback.context.key_source` 是本次加载来源线索；不展示完整 Key，不在聊天中索要 Key，不因排查而保存、迁移或替换凭证。恢复任务还须核对原任务绑定的 Key；来源文件相同不证明值未轮换。
-2. 使用同一把生效 Key 核对本次具体接口错误，以及路线 C 实时可见清单（`/v1/models` 与 `/api/pricing` 的 `enable_groups` 交集）。若模型在 `/api/pricing` 启用但不在当前 Key 的 `/v1/models` 中，明确指出当前 Key 缺少对应分组（例如仍绑定即将退役的 `default` / `Official` / `Enterprise` 或未开启 `Auto`），并引导通过 `aihub-setting` 迁移或新建 `Auto` Key。记录查询成功、失败与候选是否收录；目录有模型、清单收录或缺项都不等于调用授权；查询失败也不能证明模型不可用。只做已授权诊断，不为探测权限创建生成请求。
+### 上游 API Key 分组错误（首轮必答要求）
+
+当命令输出包含结构化 `key_group_issue`，或服务端返回以下三类明确分组错误时（HTTP `404` `model_not_found` `Model <m> is not configured for any group available to this request` / 中文同义提示、HTTP `403` 分组无权访问或已弃用、HTTP `503` `auto groups is not enabled`），**Agent 必须在首轮回复中直接向用户讲清以下四要素，严禁只笼统回复“AIhub 返回了 404”或“当前账号无法获取”**：
+
+1. **明确原因**：说明当前生效的 API Key 所属分组未配置该模型、选用了 `auto` 但自定义的「自动分组顺序」未覆盖该模型，或绑定的分组受限／已弃用（非固定内置模型附一句温和提醒：如为手动指定模型，也请核对模型 ID 是否拼写正确）。
+2. **定位具体 Key**：同时展示**当前生效 API Key 所在位置**（`key_group_issue.key_source` / `feedback.context.key_source`，具体文件路径或进程环境变量 `environment`）与**控制台同格式脱敏 API Key**（`key_group_issue.masked_key` / `feedback.context.masked_key`，形如 `sk-xxxx**********yyyy`），严禁展示完整明文 Key。
+3. **给出操作入口**：指引用户前往 AIhub 控制台 <https://api.aihubmax.com/keys> 找到对应 API Key 修改分组，或通过 `aihub-setting` 的 `key-update` 就地修改。
+4. **给出推荐设置**：对不熟悉分组配置的用户，明确建议**将分组修改为 `auto`，并将「自动分组顺序」设置为完整「全局 Auto」**（在控制台点击「恢复全局 Auto」，或通过 `aihub-setting` 设置 `group="auto"`、`auto_groups=[]`、`cross_group_retry=true`）。
+
+上述三类错误由本地程序按服务端契约确定性识别，不发起额外 `/api/pricing` 探测，也不自动重试或自动切换付费请求。
+
+1. Agent 保持原业务 cwd、调用方 Skill、进程覆盖与全局开关，使用真实 `config-check`／`doctor` 来源报告核对 `AIHUB_API_KEY` 的生效来源。`feedback.context.key_source` 与 `feedback.context.masked_key` 是本次加载来源与控制台同格式脱敏线索；不展示完整明文 Key，不在聊天中索要 Key，不因排查而保存、迁移或替换凭证。恢复任务还须核对原任务绑定的 Key；来源文件相同不证明值未轮换。
+2. 使用同一把生效 Key 核对本次具体接口错误，以及路线 C 实时可见清单（`/v1/models` 与 `/api/pricing` 的 `enable_groups` 交集）。若模型在 `/api/pricing` 启用但不在当前 Key 的 `/v1/models` 中，明确指出当前 Key 缺少对应分组（例如未包含对应分组、选用了 `auto` 但自定义「自动分组顺序」未覆盖、仍绑定即将退役的 `default` / `Official` / `Enterprise` 或未开启完整「全局 Auto」），并引导前往 <https://api.aihubmax.com/keys> 或通过 `aihub-setting` 的 `key-update` 迁移至 `auto` + 完整「全局 Auto」。记录查询成功、失败与候选是否收录；目录有模型、清单收录或缺项都不等于调用授权；查询失败也不能证明模型不可用。只做已授权诊断，不为探测权限创建生成请求。
 3. 仅有通用 HTTP 403 或 `permission_denied` 时，说明服务拒绝了本次访问，Key 的模型授权与其他访问限制仍待核实。有明确指向这把 Key、这个模型和本次调用的授权拒绝证据时，才说 Key 受限，并引用具体依据。鉴权拒绝、账号额度、能力不支持、服务异常、网络问题分别解释，不能因其中一项而要求更换 Key。
 4. 接口无法确认 Key 授权时，说明已查到什么及仍缺什么，请用户到 **AIhub 控制台检查这把 Key 的模型使用权限**。确认受限后，说明需调整这把 Key 的具体模型授权，或按既有凭证选择、模型切换与确认规则，选用有权限的 Key／模型；持久修改仍须遵守配置流程。
 5. 保留已有成品和原任务记录。修复后先查询已有或结果不明的请求，不重新生成成品。更换 Key 不能绕过原任务身份保护。
@@ -48,6 +59,6 @@
 
 ## 公开反馈
 
-本地报告包含私密提示词、素材定位和原始 ID，不直接用作公开 Issue 正文。`issue-draft.md` 继续只保留公开白名单字段，排除原文、私密链接、路径、定位 ID、凭证指纹及原始响应。需要公开反馈时提供草稿供用户检查；只有用户明确要求发送时才提交 Issue 或联系管理员。
+本地报告包含私密提示词、素材定位和原始 ID，不直接用作公开 Issue 正文。`issue-draft.md` 继续只保留公开白名单字段（允许记录 `model_not_found` 等公开错误类别），严格排除原文、私密链接、本机路径 `key_source`、脱敏 Key 指纹 `masked_key`、定位 ID 及原始响应。需要公开反馈时提供草稿供用户检查；只有用户明确要求发送时才提交 Issue 或联系管理员。
 
 `AIHUB_ERROR_REPORT_THRESHOLD` 仍可读取旧配置，但不再延迟首错保存和提示。`AIHUB_SUPPORT_URL` 沿用已有服务支持入口；没有配置时只说联系当前服务管理员，不虚构联系方式。报告模块不改变网络重试、模型切换、确认或费用策略。

@@ -61,7 +61,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" describe --skill "${AIHUB_CALLER}" 
 ```
 
 - `--media` 仅接受 `image`、`video`、`audio`（`--media understanding` 与 `understand` 命令已在 8.0.0 移除）。
-- **三源交集与缓存**：`models` 在线融合 `GET https://aihubmax.com/models/data/index.json`（15 分钟本地磁盘缓存，带 `ETag`/`If-None-Match`，位置在 `%LOCALAPPDATA%/aihub-studio/cache/metadata` 或 `$XDG_CACHE_HOME/aihub-studio/metadata`）、`GET /api/pricing`（实时 `enable_groups`、`group_ratio`、`billing_expr`）与 `GET /v1/models`（当前 Key 实时可见清单），仅将 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 纳入可执行候选；缺项但平台已启用的模型会诊断当前 Key 缺失的分组（如仍绑定退役 `default`/`Official`/`Enterprise` 或未开启 `Auto`）并引导使用 `aihub-setting` 迁移。
+- **三源交集与缓存**：`models` 在线融合 `GET https://aihubmax.com/models/data/index.json`（15 分钟本地磁盘缓存，带 `ETag`/`If-None-Match`，位置在 `%LOCALAPPDATA%/aihub-studio/cache/metadata` 或 `$XDG_CACHE_HOME/aihub-studio/metadata`）、`GET /api/pricing`（实时 `enable_groups`、`group_ratio`、`billing_expr`）与 `GET /v1/models`（当前 Key 实时可见清单），仅将 `in(/api/pricing) ∧ in(/v1/models) ∧ ¬in(hiddenModels)` 纳入可执行候选；缺项但平台已启用的模型会诊断当前 Key 缺失分组或自定义「自动分组顺序」未覆盖问题，附带生效 Key 位置与控制台同格式脱敏 Key（`sk-xxxx**********yyyy`），引导前往 <https://api.aihubmax.com/keys> 或使用 `aihub-setting` 的 `key-update` 迁移至 `auto` + 完整「全局 Auto」（`group="auto"`、`auto_groups=[]`、`cross_group_retry=true`）。
 - **按需懒加载规格**：`describe` 按需加载单模型的 `data/models/<slug>.json`（加 `--include-doc` 时再加载 `data/docs/<slug>.md`），离线或网络受阻时按 `在线实时 → 未过期缓存 → 过期缓存(stale_cache) → 随包兜底(bundled_fallback)` 降级。
 - **四类标准协议（彻底移除 `/e/v1`）**：
   1. `v3-async-task`：`POST /v3/task/submit`、`GET /v3/task/{id}`、`POST /v3/task/fetch`（1–50 条批量刷新）；提交、单查和批查中的 `model` 对应提交时选定的模型。收到 `SUBMITTED`、`QUEUED`、`IN_PROGRESS` 时保留原 ID 轮询，`FAILURE` 时读取 `fail_reason`。submit 直接返回 `status: "SUCCESS"` 时立即提取产物落盘。
@@ -127,7 +127,7 @@ node "${AIHUB_PLUGIN_DIR}/scripts/aihub.mjs" task --skill "${AIHUB_CALLER}" \
 | `recovery_failed` | 恢复命令的配置、记录读取、退役 `/e/v1` 防护或锁检查失败；保留已有记录，不能盲目重新生成。 |
 | `persistence_failed` | 远端任务已知，但本地记录保存失败；保留 `task_id`，按 `next_action: task` 恢复，不能重新提交。 |
 | `submission_unknown` | 写请求结果不明（`ambiguous: true`）；报告结果不明并保留记录，严禁自动重新生成。 |
-| `not_submitted` | 本次提交未成功；若响应含 `error.hint` 参数降级建议，展示给用户后再由其决定是否修改重提。 |
+| `not_submitted` | 本次提交未成功；若响应含 `key_group_issue`（上游 404/403/503 分组错误），首轮即直接告知原因、生效 Key 位置与控制台同格式脱敏 Key、`https://api.aihubmax.com/keys` 或 `aihub-setting` `key-update` 步骤及 `auto` + 完整「全局 Auto」推荐；若含 `error.hint` 参数降级建议，展示给用户后再由其决定是否修改重提。 |
 | `remote_failed` | 远端任务终态 `FAILURE`；旧单模型入口报告 ID、原因与 `error.hint`，新 run 按保存策略决定是否切换。 |
 | `download_pending` / `download_failed` | 已有结果待下载或全部下载校验失败；用 `resume` 继续下载。 |
 | `partial` | 只有部分文件下载并校验成功；交付 `files`，列出 `failed`，继续恢复原记录。 |

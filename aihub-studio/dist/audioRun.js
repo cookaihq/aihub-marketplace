@@ -319,7 +319,10 @@ export async function runTranscription(cfg, options) {
                 if (error instanceof TaskPersistenceError)
                     part.result = error.output();
                 else
-                    return finish(part.task_record ? 'recovery_failed' : 'preprocessing_failed', { error: error.message });
+                    return finish(part.task_record ? 'recovery_failed' : 'preprocessing_failed', {
+                        error: error.message,
+                        ...(error instanceof ApiError ? { failure: failureInfo(error, cfg) } : {}),
+                    });
             }
             await save();
             if (typeof part.result.model === 'string' && part.result.model.length > 0 && part.result.model !== options.model)

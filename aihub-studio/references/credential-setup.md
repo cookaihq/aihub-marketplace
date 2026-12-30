@@ -19,7 +19,7 @@ AIhub Studio 8.0.1 提供两个职责分离、运行时隔离的配置页面：
 & "<Plugin实体>/scripts/aihub.ps1" config-check --skill <实际业务Skill> --credentials-only
 ```
 
-AIhub 的 macOS/Linux 入口使用 `node scripts/aihub.mjs`；Windows 用随包 PowerShell 入口。无真实 caller 的共享检查使用 `--plugin-only`，不借用其他 Skill。业务禁用全局时检查和页面都传 `--no-global-config`。退出 3 表示缺项/不可读；其他执行错误不等同缺 Key。402/403/429、网络和权限问题分别核对，不直接要求换 Key。
+AIhub 的 macOS/Linux 入口使用 `node scripts/aihub.mjs`；Windows 用随包 PowerShell 入口。无真实 caller 的共享检查使用 `--plugin-only`，不借用其他 Skill。业务禁用全局时检查和页面都传 `--no-global-config`。`config-check` 对 `AIHUB_API_KEY` 仅输出生效来源与控制台同格式脱敏 Key（`sk-xxxx**********yyyy`），不输出完整明文 Key。退出 3 表示缺项/不可读；其他执行错误不等同缺 Key。402/403/429、网络和权限问题分别核对，不直接要求换 Key；遇到上游 404/403/503 分组错误（含 `key_group_issue`）时，直接指引前往 <https://api.aihubmax.com/keys> 或通过 `aihub-setting` 的 `key-update` 修改当前生效 Key 的分组（建议设为 `auto` 并恢复完整「全局 Auto」），无需盲目重新填写配置。
 
 ### 实际打开页面
 

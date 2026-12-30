@@ -1,9 +1,11 @@
 /** HTTP contracts for AIhub Studio 8.0.0: V3 unified task protocol + Gemini Native + OpenAI Image + Pricing metadata. */
-import { AIHUB_SERVICE_URL } from './config.js';
+import { AIHUB_SERVICE_URL, maskApiKey } from './config.js';
 import { randomUUID } from 'node:crypto';
 import { observeExchange, observeRequestError, observeTerminalTask } from './diagnostics.js';
 import { redactEvidence } from './diagnosticEvidence.js';
 import { FILE_UPLOAD_ENDPOINT, FileUploadBody, prepareFileUpload, UPLOAD_TIMEOUT_MS, verifiedReceipt } from './fileUpload.js';
+import { AIHUB_KEYS_CONSOLE_URL, buildKeyGroupIssue, classifyKeyGroupError, formatKeyGroupGuidance, } from './keyGroupError.js';
+export { AIHUB_KEYS_CONSOLE_URL, buildKeyGroupIssue, classifyKeyGroupError, formatKeyGroupGuidance, };
 /** ambiguous=true means the caller must not submit the same write again automatically. */
 export class ApiError extends Error {
     status;
@@ -337,6 +339,16 @@ export class AihubmaxClient {
             422: '参数或模型不可用，请重新查询模型与参数说明。',
             429: '服务端限流。',
         };
+        const groupMatch = classifyKeyGroupError({ httpStatus: status, code, message });
+        if (groupMatch) {
+            const cfgSources = this.cfg.sources;
+            const guidance = formatKeyGroupGuidance(groupMatch, {
+                keySource: cfgSources?.AIHUB_API_KEY,
+                maskedKey: this.cfg.apiKey ? maskApiKey(this.cfg.apiKey) : undefined,
+            });
+            const effectiveAmbiguous = groupMatch.kind === 'auto_groups_not_enabled' ? false : ambiguous;
+            return new ApiError(this.redact(`请求失败（HTTP ${status}）：${message}${hintText}。${guidance.reason}${guidance.next_step}`), status, type, code ?? groupMatch.code, requestId ? this.redact(requestId) : undefined, effectiveAmbiguous, false, details, retryNotBefore);
+        }
         return new ApiError(this.redact(`请求失败（HTTP ${status}）：${hints[status] ?? ''}${message}${hintText}` +
             (ambiguous ? ' 写入结果不明，请勿自动重新提交。' : '')), status, type, code, requestId ? this.redact(requestId) : undefined, ambiguous, !ambiguous && (status === 429 || status >= 500), details, retryNotBefore);
     }

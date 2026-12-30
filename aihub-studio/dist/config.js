@@ -43,6 +43,28 @@ export function maskSecret(value) {
         return '****';
     return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
 }
+/**
+ * Mask an AIhub API Key matching the AIhub Console format (new-api token.go:70-78 + `sk-` prefix):
+ * - body len <= 4: all `*`
+ * - body len <= 8: `body[:2] + "****" + body[-2:]`
+ * - body len > 8:  `body[:4] + "**********" + body[-4:]` (e.g. `sk-dhjE**********k8Dy`)
+ * Non-`sk-` values fall back to `maskSecret()` to preserve PAT and generic secret masking.
+ */
+export function maskApiKey(value) {
+    const trimmed = value.trim();
+    if (!trimmed)
+        return '';
+    if (!trimmed.startsWith('sk-'))
+        return maskSecret(trimmed);
+    const body = trimmed.slice(3);
+    if (!body.length)
+        return '****';
+    if (body.length <= 4)
+        return `sk-${'*'.repeat(body.length)}`;
+    if (body.length <= 8)
+        return `sk-${body.slice(0, 2)}****${body.slice(-2)}`;
+    return `sk-${body.slice(0, 4)}**********${body.slice(-4)}`;
+}
 export function maskWebhookUrl(raw) {
     const trimmed = raw.trim();
     if (!trimmed)
@@ -231,7 +253,7 @@ export function resolveConfiguration(options) {
     const fields = Object.fromEntries(KEYS.map(key => [key, {
             source: sources[key] ?? 'missing',
             present: Boolean(values[key]),
-            ...(values[key] ? { masked: maskSecret(values[key]) } : {}),
+            ...(values[key] ? { masked: maskApiKey(values[key]) } : {}),
         }]));
     for (const key of ACCOUNT_KEYS) {
         const val = values[key];
